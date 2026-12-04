@@ -1,0 +1,894 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Brand" xml:space="preserve">
+    <value>Generals Online</value>
+  </data>
+  <data name="Page.Title" xml:space="preserve">
+    <value>{0} · Generals Online</value>
+  </data>
+  <data name="Skip" xml:space="preserve">
+    <value>Skip to content</value>
+  </data>
+  <data name="Language" xml:space="preserve">
+    <value>Language</value>
+  </data>
+  <data name="Expired.Title" xml:space="preserve">
+    <value>Request expired</value>
+  </data>
+  <data name="Expired.Body" xml:space="preserve">
+    <value>The page expired. Please go back and try again.</value>
+  </data>
+  <data name="Continue" xml:space="preserve">
+    <value>Continue</value>
+  </data>
+  <data name="Field.Email" xml:space="preserve">
+    <value>Email</value>
+  </data>
+  <data name="Field.Password" xml:space="preserve">
+    <value>Password</value>
+  </data>
+  <data name="Field.PlayerName" xml:space="preserve">
+    <value>Player name</value>
+  </data>
+  <data name="Field.DisplayName" xml:space="preserve">
+    <value>Player name</value>
+  </data>
+  <data name="Field.Code" xml:space="preserve">
+    <value>Code</value>
+  </data>
+  <data name="SignIn.Title" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="SignIn.Description" xml:space="preserve">
+    <value>Sign in to play Generals Online.</value>
+  </data>
+  <data name="SignIn.Submit" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="SignIn.OrContinue" xml:space="preserve">
+    <value>Or continue with</value>
+  </data>
+  <data name="SignIn.WithProvider" xml:space="preserve">
+    <value>Sign in with {0}</value>
+  </data>
+  <data name="SignIn.NoAccount" xml:space="preserve">
+    <value>Don’t have an account yet?</value>
+  </data>
+  <data name="SignIn.SignUpLink" xml:space="preserve">
+    <value>Register now</value>
+  </data>
+  <data name="SignIn.WrongCredentials" xml:space="preserve">
+    <value>Wrong email or password.</value>
+  </data>
+  <data name="SignIn.Unavailable.Title" xml:space="preserve">
+    <value>Sign-in unavailable</value>
+  </data>
+  <data name="SignIn.Unavailable.Body" xml:space="preserve">
+    <value>No sign-in method is configured for this environment.</value>
+  </data>
+  <data name="Refused.Title" xml:space="preserve">
+    <value>Sign-in refused</value>
+  </data>
+  <data name="Refused.Blocked" xml:space="preserve">
+    <value>This account is blocked.</value>
+  </data>
+  <data name="Refused.Deactivated" xml:space="preserve">
+    <value>This account is deactivated.</value>
+  </data>
+  <data name="TwoFactor.Title" xml:space="preserve">
+    <value>Two-factor sign-in</value>
+  </data>
+  <data name="TwoFactor.Description" xml:space="preserve">
+    <value>Enter the code from your authenticator app.</value>
+  </data>
+  <data name="TwoFactor.CodeLabel" xml:space="preserve">
+    <value>Code from your authenticator app</value>
+  </data>
+  <data name="TwoFactor.RecoveryLabel" xml:space="preserve">
+    <value>Or a recovery code</value>
+  </data>
+  <data name="TwoFactor.WrongCode" xml:space="preserve">
+    <value>Wrong code.</value>
+  </data>
+  <data name="TwoFactor.PasswordOnly" xml:space="preserve">
+    <value>Two-factor sign-in is for accounts that sign in with an email address and a password.</value>
+  </data>
+  <data name="TwoFactor.IsOn" xml:space="preserve">
+    <value>Two-factor sign-in is on.</value>
+  </data>
+  <data name="TwoFactor.IsOff" xml:space="preserve">
+    <value>Two-factor sign-in is off.</value>
+  </data>
+  <data name="TwoFactor.OnTitle" xml:space="preserve">
+    <value>Two-factor sign-in is on</value>
+  </data>
+  <data name="TwoFactor.OffTitle" xml:space="preserve">
+    <value>Two-factor sign-in is off</value>
+  </data>
+  <data name="TwoFactor.TurnOn" xml:space="preserve">
+    <value>Turn two-factor sign-in on</value>
+  </data>
+  <data name="TwoFactor.TurnOff" xml:space="preserve">
+    <value>Turn two-factor sign-in off</value>
+  </data>
+  <data name="TwoFactor.StaffKeeps" xml:space="preserve">
+    <value>Staff accounts keep two-factor sign-in.</value>
+  </data>
+  <data name="TwoFactor.Setup.Title" xml:space="preserve">
+    <value>Set up two-factor sign-in</value>
+  </data>
+  <data name="TwoFactor.Setup.Intro" xml:space="preserve">
+    <value>Add this account to your authenticator app with the link or the key, then enter the code it shows.</value>
+  </data>
+  <data name="TwoFactor.Setup.Key" xml:space="preserve">
+    <value>Key: {0}</value>
+  </data>
+  <data name="TwoFactor.Setup.Scan" xml:space="preserve">
+    <value>Scan the code with your authenticator app, or type the key below — either way works.</value>
+  </data>
+  <data name="TwoFactor.Setup.QrLabel" xml:space="preserve">
+    <value>Authenticator setup QR code</value>
+  </data>
+  <data name="TwoFactor.RecoveryCodes" xml:space="preserve">
+    <value>Keep these recovery codes somewhere safe. Each signs in once without the app; they are not shown again.</value>
+  </data>
+  <data name="TwoFactor.Manage" xml:space="preserve">
+    <value>Manage two-factor sign-in</value>
+  </data>
+  <data name="SignUp.Title" xml:space="preserve">
+    <value>Create an account</value>
+  </data>
+  <data name="SignUp.Description" xml:space="preserve">
+    <value>Sign up with an email address and a password.</value>
+  </data>
+  <data name="SignUp.Agree.Both" xml:space="preserve">
+    <value>By creating an account you agree to the {0} and the {1}.</value>
+  </data>
+  <data name="SignUp.Agree.Rules" xml:space="preserve">
+    <value>By creating an account you agree to the {0}.</value>
+  </data>
+  <data name="SignUp.Agree.Terms" xml:space="preserve">
+    <value>By creating an account you agree to the {1}.</value>
+  </data>
+  <data name="SignUp.Agree.RulesName" xml:space="preserve">
+    <value>Rules</value>
+  </data>
+  <data name="SignUp.Agree.Tick" xml:space="preserve">
+    <value>I agree</value>
+  </data>
+  <data name="SignUp.Agree.Required" xml:space="preserve">
+    <value>Tick the box to agree before creating your account.</value>
+  </data>
+  <data name="SignUp.Submit" xml:space="preserve">
+    <value>Create account</value>
+  </data>
+  <data name="SignUp.HaveAccount" xml:space="preserve">
+    <value>Already have an account?</value>
+  </data>
+  <data name="SignUp.InvalidEmail" xml:space="preserve">
+    <value>Enter a valid email address.</value>
+  </data>
+  <data name="SignUp.EmailDenied" xml:space="preserve">
+    <value>This email address cannot be used.</value>
+  </data>
+  <data name="SignUp.EmailTaken" xml:space="preserve">
+    <value>An account with this email address already exists.</value>
+  </data>
+  <data name="SignUp.PasswordTooShort" xml:space="preserve">
+    <value>Passwords must be at least {0} characters.</value>
+  </data>
+  <data name="SignUp.PasswordTooLong" xml:space="preserve">
+    <value>Passwords must be at most {0} characters.</value>
+  </data>
+  <data name="SignUp.Failed" xml:space="preserve">
+    <value>Sign-up failed.</value>
+  </data>
+  <data name="SignUp.CaptchaFailed" xml:space="preserve">
+    <value>The check that you are not a robot failed. Try again.</value>
+  </data>
+  <data name="SignUp.RateLimited.Title" xml:space="preserve">
+    <value>Too many sign-up attempts</value>
+  </data>
+  <data name="SignUp.RateLimited.Body" xml:space="preserve">
+    <value>Too many accounts were created from this address recently. Try again later.</value>
+  </data>
+  <data name="Name.Invalid" xml:space="preserve">
+    <value>This name has characters that are not allowed.</value>
+  </data>
+  <data name="Name.Length" xml:space="preserve">
+    <value>Names must be {0} to {1} characters.</value>
+  </data>
+  <data name="Name.Whitespace" xml:space="preserve">
+    <value>Names cannot start or end with a space.</value>
+  </data>
+  <data name="Name.Reserved" xml:space="preserve">
+    <value>This name contains a reserved word.</value>
+  </data>
+  <data name="Name.Taken" xml:space="preserve">
+    <value>This name is taken. Please choose another.</value>
+  </data>
+  <data name="Welcome.Title" xml:space="preserve">
+    <value>Choose your player name</value>
+  </data>
+  <data name="Welcome.Description" xml:space="preserve">
+    <value>This is the name other players see.</value>
+  </data>
+  <data name="Welcome.NameReset" xml:space="preserve">
+    <value>A moderator reset your player name. Choose a new one to continue.</value>
+  </data>
+  <data name="Welcome.NameResetReason" xml:space="preserve">
+    <value>A moderator reset your player name: {0}. Choose a new one to continue.</value>
+  </data>
+  <data name="Welcome.Intro" xml:space="preserve">
+    <value>This is the name other players see. Choose your own; you can change it later.</value>
+  </data>
+  <data name="Upstream.Failed.Title" xml:space="preserve">
+    <value>Sign-in failed</value>
+  </data>
+  <data name="Upstream.Failed.Body" xml:space="preserve">
+    <value>The sign-in could not be completed. Please try again.</value>
+  </data>
+  <data name="Upstream.NoSignUp" xml:space="preserve">
+    <value>No account is linked to this sign-in, and sign-up is closed.</value>
+  </data>
+  <data name="Upstream.Conflict" xml:space="preserve">
+    <value>Another sign-in of this provider is already linked to the account. Please contact support.</value>
+  </data>
+  <data name="Upstream.Other" xml:space="preserve">
+    <value>The sign-in could not be completed.</value>
+  </data>
+  <data name="SignedOut.Title" xml:space="preserve">
+    <value>Signed out</value>
+  </data>
+  <data name="SignedOut.Body" xml:space="preserve">
+    <value>You are signed out.</value>
+  </data>
+  <data name="SignOut" xml:space="preserve">
+    <value>Sign out</value>
+  </data>
+  <data name="Consent.Title" xml:space="preserve">
+    <value>Allow {0}?</value>
+  </data>
+  <data name="Consent.Expired" xml:space="preserve">
+    <value>The page expired. Please start the sign-in again from the application.</value>
+  </data>
+  <data name="Consent.Asks" xml:space="preserve">
+    <value>{0} is not made by Generals Online. It asks to:</value>
+  </data>
+  <data name="Consent.SignedInAs" xml:space="preserve">
+    <value>Signed in as {0}.</value>
+  </data>
+  <data name="Consent.Allow" xml:space="preserve">
+    <value>Allow</value>
+  </data>
+  <data name="Consent.Deny" xml:space="preserve">
+    <value>Deny</value>
+  </data>
+  <data name="Scope.OpenId" xml:space="preserve">
+    <value>Know who you are</value>
+  </data>
+  <data name="Scope.Profile" xml:space="preserve">
+    <value>See your player name</value>
+  </data>
+  <data name="Scope.OfflineAccess" xml:space="preserve">
+    <value>Stay signed in until you sign out</value>
+  </data>
+  <data name="Scope.Game" xml:space="preserve">
+    <value>Play online as you: lobbies, matchmaking and chat</value>
+  </data>
+  <data name="Account.Title" xml:space="preserve">
+    <value>Account</value>
+  </data>
+  <data name="Account.Admin" xml:space="preserve">
+    <value>Admin</value>
+  </data>
+  <data name="Account.Renamed" xml:space="preserve">
+    <value>Your name is now {0}.</value>
+  </data>
+  <data name="Account.RolePlayer" xml:space="preserve">
+    <value>player</value>
+  </data>
+  <data name="Account.PlayerId" xml:space="preserve">
+    <value>GenID {0}</value>
+  </data>
+  <data name="Account.TagHint" xml:space="preserve">
+    <value>Your tag follows the name: switching back to an earlier name brings back its tag.</value>
+  </data>
+  <data name="Account.Save" xml:space="preserve">
+    <value>Save changes</value>
+  </data>
+  <data name="Account.Profile.Title" xml:space="preserve">
+    <value>Profile</value>
+  </data>
+  <data name="Account.Profile.Description" xml:space="preserve">
+    <value>The name other players see. The tag after the # keeps it unique.</value>
+  </data>
+  <data name="Account.Email.Confirmed" xml:space="preserve">
+    <value>confirmed</value>
+  </data>
+  <data name="Account.Email.NotConfirmed" xml:space="preserve">
+    <value>not confirmed</value>
+  </data>
+  <data name="Account.Security.Title" xml:space="preserve">
+    <value>Sign-in and security</value>
+  </data>
+  <data name="Account.Security.Description" xml:space="preserve">
+    <value>How you sign in to Generals Online on this environment.</value>
+  </data>
+  <data name="Account.Security.LinkedOnly" xml:space="preserve">
+    <value>You sign in with the accounts linked below.</value>
+  </data>
+  <data name="Account.Linked.Title" xml:space="preserve">
+    <value>Linked sign-ins</value>
+  </data>
+  <data name="Account.Linked.Description" xml:space="preserve">
+    <value>The accounts you can sign in with.</value>
+  </data>
+  <data name="Account.Linked.None" xml:space="preserve">
+    <value>No other sign-in is linked.</value>
+  </data>
+  <data name="Account.Linked.When" xml:space="preserve">
+    <value>linked {0}</value>
+  </data>
+  <data name="Account.Linked.WhenUsed" xml:space="preserve">
+    <value>linked {0}, last used {1}</value>
+  </data>
+  <data name="Mail.Confirmation.Subject" xml:space="preserve">
+    <value>Confirm your email address</value>
+  </data>
+  <data name="Mail.PasswordReset.Subject" xml:space="preserve">
+    <value>Reset your Generals Online password</value>
+  </data>
+  <data name="SignIn.Forgot" xml:space="preserve">
+    <value>Forgot your password?</value>
+  </data>
+  <data name="Link.Invalid.Title" xml:space="preserve">
+    <value>Link not valid</value>
+  </data>
+  <data name="Link.SendNew" xml:space="preserve">
+    <value>Send a new link</value>
+  </data>
+  <data name="Mail.TooMany" xml:space="preserve">
+    <value>Too many mails were asked for. Please try again in a few minutes.</value>
+  </data>
+  <data name="Mail.SendFailed" xml:space="preserve">
+    <value>The mail could not be sent. Please try again later.</value>
+  </data>
+  <data name="CheckEmail.Title" xml:space="preserve">
+    <value>Check your email</value>
+  </data>
+  <data name="Confirm.Invalid" xml:space="preserve">
+    <value>This confirmation link is not valid or has expired.</value>
+  </data>
+  <data name="Confirm.Done.Title" xml:space="preserve">
+    <value>Email address confirmed</value>
+  </data>
+  <data name="Confirm.Done.Body" xml:space="preserve">
+    <value>Thanks, {0} is confirmed.</value>
+  </data>
+  <data name="Confirm.Pending.Body" xml:space="preserve">
+    <value>We sent a link to {0}. Open it to confirm your address, then continue here.</value>
+  </data>
+  <data name="Confirm.Pending.Description" xml:space="preserve">
+    <value>Confirm your email address to play.</value>
+  </data>
+  <data name="Confirm.Resend" xml:space="preserve">
+    <value>Send the link again</value>
+  </data>
+  <data name="Confirm.Resent" xml:space="preserve">
+    <value>A new link is on its way.</value>
+  </data>
+  <data name="Reset.Request.Title" xml:space="preserve">
+    <value>Reset your password</value>
+  </data>
+  <data name="Reset.Request.Description" xml:space="preserve">
+    <value>We mail a link to choose a new password.</value>
+  </data>
+  <data name="Reset.Request.Submit" xml:space="preserve">
+    <value>Send the link</value>
+  </data>
+  <data name="Reset.Request.Remember" xml:space="preserve">
+    <value>Remember it?</value>
+  </data>
+  <data name="Reset.Sent" xml:space="preserve">
+    <value>If an account uses this address, we sent it a link to choose a new password.</value>
+  </data>
+  <data name="Reset.Invalid" xml:space="preserve">
+    <value>This password reset link is not valid or has expired. Each link works once, for one hour.</value>
+  </data>
+  <data name="Reset.Title" xml:space="preserve">
+    <value>Choose a new password</value>
+  </data>
+  <data name="Reset.Description" xml:space="preserve">
+    <value>Every other sign-in of the account ends.</value>
+  </data>
+  <data name="Field.NewPassword" xml:space="preserve">
+    <value>New password</value>
+  </data>
+  <data name="Reset.Submit" xml:space="preserve">
+    <value>Change password</value>
+  </data>
+  <data name="Reset.Failed" xml:space="preserve">
+    <value>The password could not be changed.</value>
+  </data>
+  <data name="Reset.Done.Title" xml:space="preserve">
+    <value>Your password is changed</value>
+  </data>
+  <data name="Reset.Done.Body" xml:space="preserve">
+    <value>Sign in with your new password. Every other sign-in of this account has ended.</value>
+  </data>
+  <data name="Agreements.Rules.Title" xml:space="preserve">
+    <value>The rules</value>
+  </data>
+  <data name="Agreements.Rules.Description" xml:space="preserve">
+    <value>Read them once and agree to all of them.</value>
+  </data>
+  <data name="Agreements.Agree" xml:space="preserve">
+    <value>Agree</value>
+  </data>
+  <data name="Agreements.ReadRules" xml:space="preserve">
+    <value>Read the full rules</value>
+  </data>
+  <data name="Agreements.RulesChanged" xml:space="preserve">
+    <value>The rules changed on {0}.</value>
+  </data>
+  <data name="Agreements.RulesChangedNoDate" xml:space="preserve">
+    <value>The rules changed.</value>
+  </data>
+  <data name="Agreements.TermsChanged" xml:space="preserve">
+    <value>The Terms of Service changed on {0}.</value>
+  </data>
+  <data name="Agreements.TermsChangedNoDate" xml:space="preserve">
+    <value>The Terms of Service changed.</value>
+  </data>
+  <data name="Agreements.Terms.Title" xml:space="preserve">
+    <value>Terms of Service</value>
+  </data>
+  <data name="Agreements.Terms.Description" xml:space="preserve">
+    <value>One last step before you play.</value>
+  </data>
+  <data name="Agreements.Terms.Intro" xml:space="preserve">
+    <value>Read the Terms of Service and the Privacy Policy before you start playing.</value>
+  </data>
+  <data name="Agreements.Terms.Tick" xml:space="preserve">
+    <value>I agree to the Terms of Service</value>
+  </data>
+  <data name="Agreements.Terms.Required" xml:space="preserve">
+    <value>Tick the box to agree to the Terms of Service.</value>
+  </data>
+  <data name="Agreements.TermsLink" xml:space="preserve">
+    <value>Terms of Service</value>
+  </data>
+  <data name="Agreements.PrivacyLink" xml:space="preserve">
+    <value>Privacy Policy</value>
+  </data>
+  <data name="Agreements.Start" xml:space="preserve">
+    <value>Start playing</value>
+  </data>
+  <data name="Rules.respect.Title" xml:space="preserve">
+    <value>Respect</value>
+  </data>
+  <data name="Rules.respect.Intro" xml:space="preserve">
+    <value>Treat every player with respect, whether they are your teammate, your opponent or new to the game.</value>
+  </data>
+  <data name="Rules.respect.1" xml:space="preserve">
+    <value>No racism, hate or discrimination.</value>
+  </data>
+  <data name="Rules.respect.2" xml:space="preserve">
+    <value>No politics or religion.</value>
+  </data>
+  <data name="Rules.respect.3" xml:space="preserve">
+    <value>No harassment.</value>
+  </data>
+  <data name="Rules.respect.4" xml:space="preserve">
+    <value>No threats.</value>
+  </data>
+  <data name="Rules.respect.5" xml:space="preserve">
+    <value>No doxxing.</value>
+  </data>
+  <data name="Rules.chat.Title" xml:space="preserve">
+    <value>Chat, names and clan tags</value>
+  </data>
+  <data name="Rules.chat.Intro" xml:space="preserve">
+    <value>Keep chat readable and your name fit for everyone to see.</value>
+  </data>
+  <data name="Rules.chat.1" xml:space="preserve">
+    <value>No spamming.</value>
+  </data>
+  <data name="Rules.chat.2" xml:space="preserve">
+    <value>No disruptive behaviour.</value>
+  </data>
+  <data name="Rules.chat.3" xml:space="preserve">
+    <value>No offensive names or clan tags.</value>
+  </data>
+  <data name="Rules.fair_play.Title" xml:space="preserve">
+    <value>Fair play</value>
+  </data>
+  <data name="Rules.fair_play.Intro" xml:space="preserve">
+    <value>Win with your own skill.</value>
+  </data>
+  <data name="Rules.fair_play.1" xml:space="preserve">
+    <value>No cheating.</value>
+  </data>
+  <data name="Rules.fair_play.2" xml:space="preserve">
+    <value>A sanction applies to every account you hold.</value>
+  </data>
+  <data name="Rules.fair_play.3" xml:space="preserve">
+    <value>No win trading or boosting.</value>
+  </data>
+  <data name="Rules.fair_play.4" xml:space="preserve">
+    <value>No throwing.</value>
+  </data>
+  <data name="Rules.match.Title" xml:space="preserve">
+    <value>Match behaviour</value>
+  </data>
+  <data name="Rules.match.Intro" xml:space="preserve">
+    <value>Play the match through.</value>
+  </data>
+  <data name="Rules.match.1" xml:space="preserve">
+    <value>No quitting on purpose.</value>
+  </data>
+  <data name="Rules.match.2" xml:space="preserve">
+    <value>No bug or disconnect abuse.</value>
+  </data>
+  <data name="Rules.match.3" xml:space="preserve">
+    <value>Respect the host and lobby rules.</value>
+  </data>
+  <data name="Rules.accounts.Title" xml:space="preserve">
+    <value>Accounts</value>
+  </data>
+  <data name="Rules.accounts.Intro" xml:space="preserve">
+    <value>Your account is yours, and you are responsible for what happens on it.</value>
+  </data>
+  <data name="Rules.accounts.1" xml:space="preserve">
+    <value>No sharing accounts.</value>
+  </data>
+  <data name="Rules.accounts.2" xml:space="preserve">
+    <value>No impersonation.</value>
+  </data>
+  <data name="Rules.accounts.3" xml:space="preserve">
+    <value>No ban evasion.</value>
+  </data>
+  <data name="Rules.service.Title" xml:space="preserve">
+    <value>The service</value>
+  </data>
+  <data name="Rules.service.Intro" xml:space="preserve">
+    <value>Generals Online is run by volunteers. Help us keep it running.</value>
+  </data>
+  <data name="Rules.service.1" xml:space="preserve">
+    <value>No attacks on the service.</value>
+  </data>
+  <data name="Rules.service.2" xml:space="preserve">
+    <value>Found a security problem? Tell us privately.</value>
+  </data>
+  <data name="Account.Agreements.Title" xml:space="preserve">
+    <value>Agreements</value>
+  </data>
+  <data name="Account.Agreements.Description" xml:space="preserve">
+    <value>The rules and terms you agreed to on this environment.</value>
+  </data>
+  <data name="Account.Agreements.Rules" xml:space="preserve">
+    <value>Rules</value>
+  </data>
+  <data name="Account.Agreements.Terms" xml:space="preserve">
+    <value>Terms of Service</value>
+  </data>
+  <data name="Account.Agreements.Agreed" xml:space="preserve">
+    <value>Version {0}, agreed on {1}</value>
+  </data>
+  <data name="Account.Agreements.NotAgreed" xml:space="preserve">
+    <value>Not agreed</value>
+  </data>
+  <data name="Account.Agreements.NewVersion" xml:space="preserve">
+    <value>Version {0} waits for your agreement</value>
+  </data>
+  <data name="Account.Agreements.Read" xml:space="preserve">
+    <value>Read</value>
+  </data>
+  <data name="Account.Agreements.Agree" xml:space="preserve">
+    <value>Agree now</value>
+  </data>
+  <data name="Footer.Rules" xml:space="preserve">
+    <value>Rules</value>
+  </data>
+  <data name="Footer.Label" xml:space="preserve">
+    <value>Documents</value>
+  </data>
+  <data name="Steps.Label" xml:space="preserve">
+    <value>Steps</value>
+  </data>
+  <data name="Steps.Name" xml:space="preserve">
+    <value>Name</value>
+  </data>
+  <data name="Steps.Rules" xml:space="preserve">
+    <value>Rules</value>
+  </data>
+  <data name="Steps.Ready" xml:space="preserve">
+    <value>Ready</value>
+  </data>
+  <data name="BackToSignIn" xml:space="preserve">
+    <value>Back to sign in</value>
+  </data>
+  <data name="Account.Back" xml:space="preserve">
+    <value>Back to your account</value>
+  </data>
+  <data name="Account.Area" xml:space="preserve">
+    <value>Your account</value>
+  </data>
+  <data name="Account.EditProfile" xml:space="preserve">
+    <value>Edit profile</value>
+  </data>
+  <data name="Account.MenuLabel" xml:space="preserve">
+    <value>Account menu, {0}</value>
+  </data>
+  <data name="TwoFactor.UseRecovery" xml:space="preserve">
+    <value>Use a recovery code instead</value>
+  </data>
+  <data name="TwoFactor.NoApp" xml:space="preserve">
+    <value>No access to your app?</value>
+  </data>
+  <data name="TwoFactor.UseApp" xml:space="preserve">
+    <value>Use your authenticator app instead</value>
+  </data>
+  <data name="TwoFactor.CodeHint" xml:space="preserve">
+    <value>The code changes every 30 seconds.</value>
+  </data>
+  <data name="TwoFactor.RecoveryHint" xml:space="preserve">
+    <value>Each recovery code works once.</value>
+  </data>
+  <data name="SignIn.Heading" xml:space="preserve">
+    <value>Sign in to Generals Online</value>
+  </data>
+  <data name="SignIn.WithEmail" xml:space="preserve">
+    <value>Sign in with email</value>
+  </data>
+  <data name="SignIn.OtherWay" xml:space="preserve">
+    <value>Use another way to sign in</value>
+  </data>
+  <data name="SignIn.Or" xml:space="preserve">
+    <value>or</value>
+  </data>
+  <data name="Name.TagLabel" xml:space="preserve">
+    <value>Your tag is {0}</value>
+  </data>
+  <data name="Name.Seen" xml:space="preserve">
+    <value>Others see you as {0}.</value>
+  </data>
+  <data name="Name.Range" xml:space="preserve">
+    <value>{0} to {1} characters.</value>
+  </data>
+  <data name="Back" xml:space="preserve">
+    <value>Back</value>
+  </data>
+  <data name="Account.StaffTools" xml:space="preserve">
+    <value>Admin</value>
+  </data>
+  <data name="Social.Friends.Title" xml:space="preserve">
+    <value>Friends</value>
+  </data>
+  <data name="Social.Friends.Intro" xml:space="preserve">
+    <value>Changes here show in the game right away.</value>
+  </data>
+  <data name="Social.Requests.Count" xml:space="preserve">
+    <value>{0} friend requests</value>
+  </data>
+  <data name="Social.Add.Title" xml:space="preserve">
+    <value>Add a friend</value>
+  </data>
+  <data name="Social.Add.Placeholder" xml:space="preserve">
+    <value>Name#0000 or player id</value>
+  </data>
+  <data name="Social.Add.Hint" xml:space="preserve">
+    <value>Their full name with the tag, as shown in the game, or their player id (a number like 1042291).</value>
+  </data>
+  <data name="Social.Add.Submit" xml:space="preserve">
+    <value>Send request</value>
+  </data>
+  <data name="Social.Requests.Title" xml:space="preserve">
+    <value>Requests</value>
+  </data>
+  <data name="Social.Requests.Description" xml:space="preserve">
+    <value>Incoming: {0}. Sent by you: {1}.</value>
+  </data>
+  <data name="Social.Requests.EmptyTitle" xml:space="preserve">
+    <value>No requests waiting</value>
+  </data>
+  <data name="Social.Requests.EmptyBody" xml:space="preserve">
+    <value>New friend requests show up here.</value>
+  </data>
+  <data name="Social.Request.Incoming" xml:space="preserve">
+    <value>Wants to be friends</value>
+  </data>
+  <data name="Social.Request.Outgoing" xml:space="preserve">
+    <value>You sent a request</value>
+  </data>
+  <data name="Social.Accept" xml:space="preserve">
+    <value>Accept</value>
+  </data>
+  <data name="Social.Decline" xml:space="preserve">
+    <value>Decline</value>
+  </data>
+  <data name="Social.Cancel" xml:space="preserve">
+    <value>Cancel request</value>
+  </data>
+  <data name="Social.Friends.List.Title" xml:space="preserve">
+    <value>Your friends</value>
+  </data>
+  <data name="Social.Friends.List.Description" xml:space="preserve">
+    <value>{0} of {1} friends.</value>
+  </data>
+  <data name="Social.Friends.EmptyTitle" xml:space="preserve">
+    <value>No friends yet</value>
+  </data>
+  <data name="Social.Friends.EmptyBody" xml:space="preserve">
+    <value>Add a friend with their name and tag above.</value>
+  </data>
+  <data name="Social.Presence.Offline" xml:space="preserve">
+    <value>Offline</value>
+  </data>
+  <data name="Social.Presence.Online" xml:space="preserve">
+    <value>Online</value>
+  </data>
+  <data name="Social.Presence.Lobby" xml:space="preserve">
+    <value>Online, in a lobby</value>
+  </data>
+  <data name="Social.Presence.Matchmaking" xml:space="preserve">
+    <value>Online, in matchmaking</value>
+  </data>
+  <data name="Social.Presence.InGame" xml:space="preserve">
+    <value>Online, in a game</value>
+  </data>
+  <data name="Social.Friend.More" xml:space="preserve">
+    <value>More for {0}</value>
+  </data>
+  <data name="Social.Friend.Remove" xml:space="preserve">
+    <value>Remove friend</value>
+  </data>
+  <data name="Social.Friends.MenuNote" xml:space="preserve">
+    <value>The menu on each friend holds Remove friend and Block.</value>
+  </data>
+  <data name="Social.Done.Sent" xml:space="preserve">
+    <value>Friend request sent.</value>
+  </data>
+  <data name="Social.Done.Accepted" xml:space="preserve">
+    <value>You are now friends.</value>
+  </data>
+  <data name="Social.Done.Declined" xml:space="preserve">
+    <value>Request declined.</value>
+  </data>
+  <data name="Social.Done.Cancelled" xml:space="preserve">
+    <value>Request cancelled.</value>
+  </data>
+  <data name="Social.Done.Removed" xml:space="preserve">
+    <value>Friend removed.</value>
+  </data>
+  <data name="Social.Error.Neutral" xml:space="preserve">
+    <value>We couldn't send that request.</value>
+  </data>
+  <data name="Social.Error.Full" xml:space="preserve">
+    <value>A friends list is full (the limit is {0} friends), so this couldn't be done.</value>
+  </data>
+  <data name="Social.Error.Self" xml:space="preserve">
+    <value>That's you. Enter another player.</value>
+  </data>
+  <data name="Social.Error.Gone" xml:space="preserve">
+    <value>That has already changed. The page shows how things stand now.</value>
+  </data>
+  <data name="Social.Error.TooMany" xml:space="preserve">
+    <value>Too many tries. Please wait a few minutes and try again.</value>
+  </data>
+  <data name="Social.Blocked.Title" xml:space="preserve">
+    <value>Blocked players</value>
+  </data>
+  <data name="Social.Blocked.Intro" xml:space="preserve">
+    <value>Players you blocked here or in the game. Unblock them any time; they are not told either way.</value>
+  </data>
+  <data name="Social.Block.Title" xml:space="preserve">
+    <value>Block a player</value>
+  </data>
+  <data name="Social.Block.Hint" xml:space="preserve">
+    <value>Their full name with the tag, or their player id.</value>
+  </data>
+  <data name="Social.Block.Submit" xml:space="preserve">
+    <value>Block</value>
+  </data>
+  <data name="Social.Blocked.Meta" xml:space="preserve">
+    <value>Blocked</value>
+  </data>
+  <data name="Social.Unblock" xml:space="preserve">
+    <value>Unblock</value>
+  </data>
+  <data name="Social.Blocked.EmptyTitle" xml:space="preserve">
+    <value>No blocked players</value>
+  </data>
+  <data name="Social.Blocked.EmptyBody" xml:space="preserve">
+    <value>Players you block show up here. You can unblock them any time.</value>
+  </data>
+  <data name="Social.Blocked.ReportNote" xml:space="preserve">
+    <value>Someone breaking the rules? Blocking only hides them for you. Report them in the game so a moderator can act.</value>
+  </data>
+  <data name="Social.Friend.Block" xml:space="preserve">
+    <value>Block</value>
+  </data>
+  <data name="Social.Done.Blocked" xml:space="preserve">
+    <value>Player blocked.</value>
+  </data>
+  <data name="Social.Done.Unblocked" xml:space="preserve">
+    <value>Player unblocked.</value>
+  </data>
+  <data name="Passkey.Title" xml:space="preserve">
+    <value>Passkeys</value>
+  </data>
+  <data name="Passkey.Description" xml:space="preserve">
+    <value>Sign in with your fingerprint, face or device PIN instead of a password.</value>
+  </data>
+  <data name="Passkey.None" xml:space="preserve">
+    <value>No passkeys yet.</value>
+  </data>
+  <data name="Passkey.When" xml:space="preserve">
+    <value>Added {0}</value>
+  </data>
+  <data name="Passkey.Add" xml:space="preserve">
+    <value>Add a passkey</value>
+  </data>
+  <data name="Passkey.Remove" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="Passkey.Last" xml:space="preserve">
+    <value>You cannot remove your last way to sign in. Add another passkey or link an account first.</value>
+  </data>
+  <data name="Passkey.Limit" xml:space="preserve">
+    <value>You can have up to {0} passkeys.</value>
+  </data>
+  <data name="Passkey.Name.Label" xml:space="preserve">
+    <value>Passkey name</value>
+  </data>
+  <data name="Passkey.Name.Default" xml:space="preserve">
+    <value>My passkey</value>
+  </data>
+  <data name="Passkey.Name.Hint" xml:space="preserve">
+    <value>So you can tell your passkeys apart, such as the device they are on.</value>
+  </data>
+  <data name="Passkey.Create.Title" xml:space="preserve">
+    <value>Create a passkey</value>
+  </data>
+  <data name="Passkey.Create.Description" xml:space="preserve">
+    <value>Your browser asks you to confirm with this device. Nothing secret leaves it.</value>
+  </data>
+  <data name="Passkey.Create.Submit" xml:space="preserve">
+    <value>Create passkey</value>
+  </data>
+  <data name="Passkey.Create.Failed" xml:space="preserve">
+    <value>The passkey could not be created. Try again.</value>
+  </data>
+  <data name="Passkey.SignIn.Button" xml:space="preserve">
+    <value>Sign in with a passkey</value>
+  </data>
+  <data name="Passkey.SignIn.Failed" xml:space="preserve">
+    <value>The passkey could not be verified. Try again or use another way to sign in.</value>
+  </data>
+  <data name="Passkey.Script.Error" xml:space="preserve">
+    <value>Your browser or device did not complete the passkey request.</value>
+  </data>
+  <data name="Passkey.Script.Unsupported" xml:space="preserve">
+    <value>This browser does not support passkeys.</value>
+  </data>
+  <data name="SignUp.Passkey.Description" xml:space="preserve">
+    <value>Sign up with a passkey, no password needed.</value>
+  </data>
+  <data name="SignUp.Passkey.Submit" xml:space="preserve">
+    <value>Sign up with a passkey</value>
+  </data>
+</root>

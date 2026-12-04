@@ -1,0 +1,200 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Rest;
+using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+
+namespace GenOnlineService
+{
+	// "service-accounts" and "tokens" write the database directly; the only way to grant privileged permissions or mint tokens carrying them
+	public static class ApiTokensCli
+	{
+		private const string ServiceAccountsUsage =
+			"Usage:\n"
+			+ "  GenOnlineService service-accounts list\n"
+			+ "  GenOnlineService service-accounts create <name> [--description <text>]\n"
+			+ "  GenOnlineService service-accounts grant <name> <permission>\n"
+			+ "  GenOnlineService service-accounts revoke-grant <name> <permission>\n"
+			+ "  GenOnlineService service-accounts disable <name>\n"
+			+ "  GenOnlineService service-accounts enable <name>";
+
+		private const string TokensUsage =
+			"Usage:\n"
+			+ "  GenOnlineService tokens list [--owner service:<name>|user:<id>] [--all true]\n"
+			+ "  GenOnlineService tokens create --owner service:<name>|user:<id> --name <name> --scopes <p1,p2> --expires <yyyy-mm-dd> [--allowed-ips <cidr,cidr>]\n"
+			+ "  GenOnlineService tokens rotate <id> [--overlap-minutes <0-1440>] [--expires <yyyy-mm-dd>]\n"
+			+ "  GenOnlineService tokens revoke <id> [--reason <text>]";
+
+		private sealed class CliException : Exception
+		{
+			public CliException(string message) : base(message) { }
+		}
+
+		private sealed class Arguments
+		{
+			public List<string> Positional = new();
+			public Dictionary<string, string> Options = new(StringComparer.OrdinalIgnoreCase);
+		}
+
+		private static Arguments Parse(string[] args, string usage, params string[] allowedOptions)
+		{
+			var result = new Arguments();
+
+			for (int i = 1; i < args.Length; i++)
+			{
+				if (!args[i].StartsWith("--", StringComparison.Ordinal))
+				{
+					result.Positional.Add(args[i]);
+					continue;
+				}
+
+				if (!allowedOptions.Contains(args[i], StringComparer.OrdinalIgnoreCase) || i + 1 >= args.Length)
+				{
+					throw new CliException($"Unknown option or missing value: {args[i]}{Environment.NewLine}{usage}");
+				}
+
+				result.Options[args[i]] = args[++i];
+			}
+
+			return result;
+		}
+
+		private static readonly ApiTokenActor s_actor = ApiTokenActor.Cli();
+
+		private static async Task<int> Run(Func<Task<int>> command)
+		{
+			try
+			{
+				return await command();
+			}
+			catch (CliException ex)
+			{
+				Console.Error.WriteLine(ex.Message);
+				return 2;
+			}
+			catch (ApiTokenAdminException ex)
+			{
+				Console.Error.WriteLine(ex.Message);
+				return 2;
+			}
+			catch (Exception ex)
+			{
+				Console.Error.WriteLine($"Failed: {ex.GetType().Name}: {ex.Message}");
+				return 1;
+			}
+		}
+
+		private static async Task<ServiceAccount> RequireServiceAccount(AppDbContext db, string name)
+		{
+			return await db.ServiceAccounts.AsTracking().FirstOrDefaultAsync(a => a.Name == name)
+				?? throw new CliException($"Service account {name} does not exist.");
+		}
+
+		private static async Task<ApiTokenOwner> ResolveOwner(AppDbContext db, string text)
+		{
+			if (text.StartsWith("service:", StringComparison.Ordinal))
+			{
+				return ApiTokenOwner.Service(await RequireServiceAccount(db, text.Substring("service:".Length)));
+			}
+
+			if (text.StartsWith("user:", StringComparison.Ordinal)
+				&& Int64.TryParse(text.AsSpan("user:".Length), NumberStyles.None, CultureInfo.InvariantCulture, out Int64 userID) && userID > 0)
+			{
+				if (!await db.Users.AsNoTracking().AnyAsync(u => u.ID == userID))
+				{
+					throw new CliException($"User {userID} does not exist.");
+				}
+
+				return ApiTokenOwner.User(userID);
+			}
+
+			throw new CliException("--owner is service:<name> or user:<id>.");
+		}
+
+		private static DateTime ParseExpiry(string text)
+		{
+			if (!DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime date))
+			{
+				throw new CliException($"--expires must be a date as yyyy-mm-dd: {text}");
+			}
+
+			return DateTime.SpecifyKind(date, DateTimeKind.Utc);
+		}
+
+		private static async Task<int> Create(AppDbContext db, ApiTokenSettings settings, Arguments parsed)
+		{
+			ApiTokenOwner owner = await ResolveOwner(db, parsed.Options.GetValueOrDefault("--owner") ?? throw new CliException("--owner is required."));
+			string name = parsed.Options.GetValueOrDefault("--name", String.Empty).Trim();
+			List<string> scopes = ApiTokenFormat.ParseScopes(parsed.Options.GetValueOrDefault("--scopes", String.Empty));
+			string? allowedIPs = parsed.Options.GetValueOrDefault("--allowed-ips");
+			return 0;
+		}
+
+		private static async Task<ApiToken> RequireToken(AppDbContext db, string text)
+		{
+			if (!Int64.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out Int64 tokenID))
+			{
+				throw new CliException($"Not a token id: {text}");
+			}
+
+			return await db.ApiTokens.AsTracking().FirstOrDefaultAsync(t => t.ID == tokenID) ?? throw new CliException($"Token {tokenID} does not exist.");
+		}
+
+		private static async Task<int> Rotate(AppDbContext db, ApiTokenSettings settings, Arguments parsed)
+		{
+			ApiToken old = await RequireToken(db, parsed.Positional[1]);
+			int overlap = 0;
+			return 0;
+		}
+
+		private static async Task<int> Revoke(AppDbContext db, Arguments parsed)
+		{
+			ApiToken token = await RequireToken(db, parsed.Positional[1]);
+			string reason = parsed.Options.GetValueOrDefault("--reason", String.Empty).Trim();
+
+			Console.WriteLine(await ApiTokenAdmin.Revoke(db, s_actor, token, reason) ? $"Token {token.ID} is revoked." : $"Token {token.ID} is already revoked.");
+			return 0;
+		}
+
+		private static async Task<int> List(AppDbContext db, Arguments parsed)
+		{
+			IQueryable<ApiToken> query = db.ApiTokens.AsNoTracking();
+			if (parsed.Options.TryGetValue("--owner", out string? ownerText))
+			{
+				query = ApiTokenAdmin.OwnedBy(query, await ResolveOwner(db, ownerText));
+			}
+
+			DateTime now = DateTime.UtcNow;
+			if (!parsed.Options.ContainsKey("--all"))
+			{
+				query = query.Where(t => t.ExpiresAt > now && (t.RevokedAt == null || t.RevokedAt > now));
+			}
+
+			Dictionary<Int64, string> names = await db.ServiceAccounts.AsNoTracking().ToDictionaryAsync(a => a.ID, a => a.Name);
+			foreach (ApiToken token in await query.OrderBy(t => t.ID).ToListAsync())
+			{
+				string owner = token.OwnerServiceID != null ? "service:" + names.GetValueOrDefault(token.OwnerServiceID.Value) : "user:" + token.OwnerUserID;
+				string state = token.RevokedAt != null && token.RevokedAt <= now ? "revoked" : token.ExpiresAt <= now ? "expired" : "active";
+				Console.WriteLine($"{token.ID}\t{token.Name}\t{owner}\t...{token.TokenLast4}\t{state}\texpires {token.ExpiresAt:yyyy-MM-dd}\t{token.Scopes}\t{token.AllowedIPs ?? "-"}\tlast used {(token.LastUsedAt?.ToString("u") ?? "never")} {token.LastUsedIP}");
+			}
+
+			return 0;
+		}
+	}
+}

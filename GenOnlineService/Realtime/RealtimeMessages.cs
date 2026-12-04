@@ -16,11 +16,38 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Text.Json.Serialization;
 
 namespace GenOnlineService.Realtime
 {
+	public enum PresenceActivity { Lobby, Matchmaking, InGame }
+	public enum ModerationAction { NameReset, }
+
+	public sealed record Empty
+	{
+		public static readonly Empty Instance = new Empty();
+	}
+
+	public sealed record Member
+	{
+		public long Id { get; init; }
+	}
+
+	public sealed record ClanRef
+	{
+	}
+
+	public sealed record FriendMember
+	{
+		public long Id { get; init; }
+		public bool Online { get; init; }
+		public PresenceActivity Activity { get; init; }
+	}
 
 	public sealed record ModerationNoticeEvent
 	{
+		public ModerationAction Action { get; init; }
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public string? Reason { get; init; }
 	}
 }

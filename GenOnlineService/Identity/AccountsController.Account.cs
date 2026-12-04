@@ -16,6 +16,13 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Net;
+using System.Text;
 
 namespace GenOnlineService.Identity
 {
@@ -23,5 +30,75 @@ namespace GenOnlineService.Identity
 	public sealed partial class AccountsController
 	{
 		public const string AccountPath = "/profile";
+		private const string RenameField = "display_name";
+
+		[HttpPost("~/profile")]
+		public async Task<IActionResult> Rename([FromForm(Name = RenameField)] string? displayName)
+		{
+			if (!await ValidForm())
+			{
+				return Expired();
+			}
+			User? user = await CookieUser();
+			if (user == null)
+			{
+				return SignInForAccount();
+			}
+			if (user.NameRequiredAt != null)
+			{
+				return LocalRedirect(WelcomeUrl(AccountPath));
+			}
+
+			// the sign-in cookie carries the name, so it is reissued
+			User? renamedUser = await m_users.FindByIdAsync(user.ID.ToString(CultureInfo.InvariantCulture));
+			if (renamedUser != null)
+			{
+				await m_signIn.RefreshSignInAsync(renamedUser);
+			}
+			return LocalRedirect(AccountPath + "?renamed=1");
+		}
+
+		private IActionResult SignInForAccount()
+			=> Challenge(new AuthenticationProperties { RedirectUri = AccountPath }, IdentityConstants.ApplicationScheme);
+
+		private string Day(DateTime value) => AccountsText.Day(value, Culture);
+
+		private async Task<string> AgreementsCard(Int64 userID)
+		{
+			Dictionary<string, UserAgreement> latest;
+			IReadOnlyList<AgreementDocument> owed;
+			await using (AppDbContext db = await HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+			{
+				latest = await Agreements.LatestAsync(db, userID);
+				owed = await Agreements.OwedAsync(db, m_settings.Agreements, userID);
+			}
+
+			var rows = new StringBuilder();
+			foreach (AgreementDocument document in m_settings.Agreements.Required)
+			{
+				string label = T(document.Name == AgreementsSettings.Rules ? "Account.Agreements.Rules" : "Account.Agreements.Terms");
+				var content = new StringBuilder();
+				if (latest.TryGetValue(document.Name, out UserAgreement? agreed))
+				{
+					content.Append(CultureInfo.InvariantCulture, $"<bdi>{WebUtility.HtmlEncode(T("Account.Agreements.Agreed", agreed.Version, Day(agreed.AgreedAt)))}</bdi>");
+					if (owed.Contains(document))
+					{
+						content.Append(PortalLook.Badge(T("Account.Agreements.NewVersion", document.Version!), muted: true));
+					}
+				}
+				else
+				{
+					content.Append(PortalLook.Badge(T("Account.Agreements.NotAgreed"), muted: true));
+				}
+				content.Append(' ').Append(ExternalLink(document.Url!, T("Account.Agreements.Read")));
+				rows.Append(PortalLook.Row(label, content.ToString()));
+			}
+			if (m_settings.Agreements.PrivacyUrl != null)
+			{
+				rows.Append(PortalLook.Muted(ExternalLink(m_settings.Agreements.PrivacyUrl, T("Agreements.PrivacyLink"))));
+			}
+			string? agree = owed.Count == 0 ? null : PortalLook.LinkButton(AgreementsUrl(AccountPath), T("Account.Agreements.Agree"), outline: false, narrow: true);
+			return PortalLook.Card(T("Account.Agreements.Title"), T("Account.Agreements.Description"), rows.ToString(), agree);
+		}
 	}
 }

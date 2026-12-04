@@ -1,0 +1,127 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Realtime;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Net;
+using System.Text;
+
+namespace GenOnlineService.Identity
+{
+	// Same SocialActions as the game's hub and /api/v1/me, so the game's rules and pushes apply.
+	// Answers travel as a fixed set of codes in the address (post-redirect-get); no typed text.
+	public sealed partial class AccountsController
+	{
+		public const string FriendsPath = "/profile/friends";
+		public const string BlockedPath = "/profile/blocked";
+		private const string PlayerField = "player";
+		private const string UserField = "user_id";
+		private const string AnswerField = "r";
+
+		// every refusal looks the same, so the form cannot reveal who plays here
+		private static readonly Dictionary<string, (string Key, bool Success)> s_socialAnswers = new(StringComparer.Ordinal)
+		{
+			["sent"] = ("Social.Done.Sent", true),
+			["accepted"] = ("Social.Done.Accepted", true),
+			["declined"] = ("Social.Done.Declined", true),
+			["cancelled"] = ("Social.Done.Cancelled", true),
+			["removed"] = ("Social.Done.Removed", true),
+			["blocked"] = ("Social.Done.Blocked", true),
+			["unblocked"] = ("Social.Done.Unblocked", true),
+			["neutral"] = ("Social.Error.Neutral", false),
+			["full"] = ("Social.Error.Full", false),
+			["self"] = ("Social.Error.Self", false),
+			["gone"] = ("Social.Error.Gone", false),
+			["toomany"] = ("Social.Error.TooMany", false)
+		};
+
+		private static readonly HashSet<string> s_friendsAnswers = new(StringComparer.Ordinal) { "sent", "accepted", "declined", "cancelled", "removed", "blocked", "neutral", "full", "self", "gone", "toomany" };
+		private static readonly HashSet<string> s_blockedAnswers = new(StringComparer.Ordinal) { "blocked", "unblocked", "neutral", "self", "gone", "toomany" };
+
+		private IDbContextFactory<AppDbContext> Db => HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>();
+
+		private async Task<(User? User, IActionResult? Redirect)> SocialUser(string page)
+		{
+			User? user = await CookieUser();
+			if (user == null)
+			{
+				return (null, Challenge(new AuthenticationProperties { RedirectUri = page }, IdentityConstants.ApplicationScheme));
+			}
+			return user.NameRequiredAt != null ? (null, LocalRedirect(WelcomeUrl(page))) : (user, null);
+		}
+
+		private (string? Message, bool Success) SocialAnswer(string? code, HashSet<string> allowed)
+			=> code != null && allowed.Contains(code) && s_socialAnswers.TryGetValue(code, out (string Key, bool Success) answer) ? (T(answer.Key, SocialActions.FriendsLimit), answer.Success) : (null, false);
+
+		private async Task<IActionResult> SocialPost(string page, Func<User, Task<string>> act)
+		{
+			if (!await ValidForm())
+			{
+				return Expired();
+			}
+			(User? user, IActionResult? redirect) = await SocialUser(page);
+			if (user == null)
+			{
+				return redirect!;
+			}
+
+			string answer = await act(user);
+			return LocalRedirect($"{page}?{AnswerField}={answer}");
+		}
+
+		// Add and block share one limit per account.
+		private bool SocialTryConsume(User user) => m_socialLimiter.TryConsume(("social:user:" + user.ID.ToString(CultureInfo.InvariantCulture), AccountSocialLimiter.PerAccount));
+
+		// A refused action is told as a page that changed, except a full friends list.
+		private static async Task<string> SocialRow(string? id, Func<long, Task<Result<Empty>>> act, string done, string refused = "gone")
+		{
+			if (!Int64.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out long target) || target <= 0)
+			{
+				return "gone";
+			}
+			Result<Empty> result = await act(target);
+			return result.Ok ? done : result.Code == ErrorCodes.SocialFriendListFull ? "full" : refused;
+		}
+
+		private string RowForm(string action, long id, string button)
+			=> $"{PostForm(action, "gp-inline")}{Hidden(UserField, id.ToString(CultureInfo.InvariantCulture))}{button}</form>";
+
+		private string RequestMeta(string textKey, DateTime? at)
+			=> WebUtility.HtmlEncode(T(textKey)) + (at is DateTime day && day > DateTime.UnixEpoch ? " · " + WebUtility.HtmlEncode(Day(day)) : String.Empty);
+
+		private string PresenceOf(FriendMember friend)
+		{
+			if (!friend.Online)
+			{
+				return PortalLook.Presence(T("Social.Presence.Offline"), online: false);
+			}
+			string key = friend.Activity switch
+			{
+				PresenceActivity.Lobby => "Social.Presence.Lobby",
+				PresenceActivity.Matchmaking => "Social.Presence.Matchmaking",
+				PresenceActivity.InGame => "Social.Presence.InGame",
+				_ => "Social.Presence.Online"
+			};
+			return PortalLook.Presence(T(key), online: true);
+		}
+	}
+}

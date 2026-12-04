@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Globalization;
 
 namespace Database
 {
@@ -29,6 +30,10 @@ namespace Database
 
 		public const int NewUserAttempts = 8;
 
+		public static string FormatTag(int tag) => tag.ToString("D4", CultureInfo.InvariantCulture);
+
+		public static string Format(string name, int tag) => $"{name}#{FormatTag(tag)}";
+
 		// Sets a new, unsaved user's normalized name, key and tag (TagFor), and reserves the pair for the user. The id is only
 		// known after the insert, so a sign-up uses the candidates of user id 0 unless the caller gave an id. Two look-alike
 		// sign-ups that pick the same tag at once meet a unique index, and the caller retries with the next attempt, up to
@@ -36,5 +41,8 @@ namespace Database
 		public static async Task AssignNewUser(AppDbContext db, User user, int attempt = 1)
 		{
 		}
+
+		// neutral name of an account that still owes a chosen one, "Player" and six digits, so pending accounts spread over many names
+		public static string Placeholder() => "Player" + Random.Shared.Next(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
 	}
 }

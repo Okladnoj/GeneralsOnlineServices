@@ -62,7 +62,6 @@ public class User
 	public const int EmailMaxLength = 254;
 
 	public Int64 ID { get; set; }
-	public EAccountType AccountType { get; set; } = EAccountType.Unknown;
 
 
 	public string? DisplayName { get; set; } = "";
@@ -72,9 +71,6 @@ public class User
 	// Gameplay Favorites
 	public int FavoriteColor { get; set; } = -1;
 	public int FavoriteSide { get; set; } = -1;
-
-	// User Permissions
-	public bool IsAdmin { get; set; } = false;
 	public bool IsBanned { get; set; } = false;
 
 	// Bans
@@ -384,14 +380,6 @@ namespace Database
 	public static class Users
 	{
 
-		private static readonly Func<AppDbContext, long, Task<bool>> _isUserAdminQuery =
-			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
-				db.Users
-				  .AsNoTracking()
-				  .Where(u => u.ID == userId)
-				  .Select(u => u.IsAdmin)
-				  .FirstOrDefault());
-
 		private static readonly Func<AppDbContext, long, Task<UserBanStatus?>> _getUserBanStatusQuery =
 			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
 				db.Users
@@ -486,59 +474,26 @@ namespace Database
 			}
 		}
 
-
 #if DEBUG
-		public static readonly Func<AppDbContext, long, Task<bool>> UserExists =
-        EF.CompileAsyncQuery(
-            (AppDbContext db, long userId) =>
-                db.Users.Any(u => u.ID == userId)
-        );
-
-		internal static async Task CreateUserIfNotExists_DevAccount(
-		AppDbContext db, long userId, string displayName)
+		internal static async Task CreateUserIfNotExists_DevAccount(AppDbContext db, long userId, string displayName)
 		{
-			// Normalize input
-			displayName = displayName?.Trim();
+			displayName = displayName?.Trim() ?? String.Empty;
 
-			// Fast existence check
-			bool exists = await UserExists(db, userId);
-
-			if (!exists)
+			if (await db.Users.AnyAsync(u => u.ID == userId))
 			{
-				// needs try catch because debug client spams this
-				try
-				{
-					db.Users.Add(new User
-					{
-						ID = userId,
-						AccountType = EAccountType.DevAccount,
-						DisplayName = displayName
-					});
-
-					await db.SaveChangesAsync();
-				}
-				catch
-				{
-
-				}
+				return;
 			}
-		}
 
-#endif
-
-		public static async Task<bool> IsUserAdmin(AppDbContext db, long userId)
-		{
+			// The debug client repeats this call, so a concurrent insert is expected
 			try
 			{
-				return await _isUserAdminQuery(db, userId);
+				await Create(db, displayName, userId);
 			}
-			catch (Exception ex)
+			catch
 			{
-				Console.WriteLine($"[ERROR] IsUserAdmin failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-				return false;
 			}
 		}
+#endif
 
 		public static async Task<Dictionary<long, string>> GetDisplayNameBulk(AppDbContext db, List<long> lstUserIDs)
 		{

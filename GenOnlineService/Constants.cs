@@ -908,39 +908,10 @@ namespace GenOnlineService
 			return closed;
 		}
 
-		public static async Task<bool> ClearDataFromUser(Int64 userID, EUserSessionType sessionType)
+		public static Task<bool> ClearDataFromUser(Int64 userID, EUserSessionType sessionType)
 		{
-			// NOTE: This is when a player is truly disconnected and we can destroy session, remove form lobby etc, websocket disconnect doesnt mean that because the clietn reconnects
-			try
-			{
-				UserSession? userData = null;
-
-				if (m_dictUserSessions[sessionType].ContainsKey(userID))
-				{
-					userData = m_dictUserSessions[sessionType][userID];
-				}
-				await SessionHelpers.FullyDestroyPlayerSession(userID, userData, true);
-
-				// decrement ref count on shared data
-				if (m_dictSharedUserData.TryGetValue(userID, out SharedUserData? sharedData))
-				{
-					sharedData.DecrementRefCount();
-					if (sharedData.NeedsGC()) // cleanup if necessary
-					{
-						m_dictSharedUserData.Remove(userID, out var removedSharedData);
-					}
-				}
-				else
-				{
-					Console.WriteLine("Error: Could not find shared data for user {0} when deleting session", userID);
-				}
-			}
-			catch
-			{
-
-			}
-
-			return m_dictUserSessions[sessionType].Remove(userID, out var itemRemoved);
+			var session = GetSessionFromUser(userID, sessionType);
+			return ServiceLocator.Services.GetRequiredService<LobbyManager>().ClearSessionAsync(session);
 		}
 
 

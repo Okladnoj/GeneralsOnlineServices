@@ -1,0 +1,151 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Realtime;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using System.Net.Mail;
+
+namespace GenOnlineService.Identity
+{
+	public sealed record PasswordAccountResult(User? User, string? Error)
+	{
+		public static PasswordAccountResult Refused(string error) => new(null, error);
+	}
+
+	public sealed partial class PasswordAccounts
+	{
+		public const string ErrorHoneypot = "honeypot";
+		public const string ErrorInvalidEmail = "invalid_email";
+		public const string ErrorEmailDenied = "email_denied";
+		public const string ErrorEmailTaken = "email_taken";
+		public const string ErrorNameInvalid = "name_invalid";
+		public const string ErrorNameLength = "name_length";
+		public const string ErrorNameReserved = "name_reserved";
+		public const string ErrorPasswordTooShort = "password_too_short";
+		public const string ErrorPasswordTooLong = "password_too_long";
+		public const string ErrorSignUpFailed = "sign_up_failed";
+		public const string ErrorWrongCredentials = "wrong_credentials";
+		public const string ErrorBlocked = UpstreamAccounts.ErrorBlocked;
+		public const string ErrorDeactivated = UpstreamAccounts.ErrorDeactivated;
+		public const string ErrorTwoFactorRequired = "two_factor_required";
+
+		public const string PasswordMethod = "password";
+
+		private static readonly ILogger s_log = AppLog.For(typeof(PasswordAccounts));
+		private readonly PasswordSignInSettings m_settings;
+		private readonly UserManager<User> m_users;
+		private readonly SignInManager<User> m_signIn;
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+
+		public PasswordAccounts(AccountsSettings settings, UserManager<User> users, SignInManager<User> signIn, IDbContextFactory<AppDbContext> dbFactory)
+		{
+			m_settings = settings.Password;
+			m_users = users;
+			m_signIn = signIn;
+			m_dbFactory = dbFactory;
+		}
+
+		public async Task<PasswordAccountResult> SignIn(string? email, string? password)
+		{
+			string? address = ParseEmail(email);
+			User? user = address == null ? null : await m_users.FindByEmailAsync(address);
+			if (user == null || String.IsNullOrEmpty(password))
+			{
+				return PasswordAccountResult.Refused(ErrorWrongCredentials);
+			}
+
+			SignInResult checkedPassword = await m_signIn.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true);
+			if (!checkedPassword.Succeeded)
+			{
+				return PasswordAccountResult.Refused(ErrorWrongCredentials);
+			}
+
+			// the account's state is told only to whoever knows its password
+			if (user.State == UserStates.Blocked)
+			{
+				return PasswordAccountResult.Refused(ErrorBlocked);
+			}
+			if (user.State == UserStates.Deactivated)
+			{
+				return PasswordAccountResult.Refused(ErrorDeactivated);
+			}
+
+			if (await m_users.GetTwoFactorEnabledAsync(user))
+			{
+				return new PasswordAccountResult(user, ErrorTwoFactorRequired);
+			}
+
+			return new PasswordAccountResult(user, null);
+		}
+
+		// Only that column is written: the caller's User may predate Identity's save (the failed count reset), and saving the whole row would undo it.
+		public async Task RecordSignIn(User user)
+		{
+			DateTime now = DateTime.UtcNow;
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			await db.Users.Where(u => u.ID == user.ID).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.LastSignInAt, now));
+			user.LastSignInAt = now;
+		}
+
+		public async Task RecordBrowserFingerprint(User user, string? visitorId)
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+		}
+
+		// Written only while the stamp is still the one the link was issued against, so the link is single-use even when several requests (on several copies) redeem it at once.
+		public async Task<bool> RedeemReset(User user, string passwordHash)
+		{
+			Int64 userID = user.ID;
+			string? stamp = user.SecurityStamp;
+			DateTime now = DateTime.UtcNow;
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			await using var transaction = await db.Database.BeginTransactionAsync();
+			int updated = await db.Users.Where(u => u.ID == userID && u.SecurityStamp == stamp).ExecuteUpdateAsync(setters => setters
+				.SetProperty(u => u.PasswordHash, passwordHash)
+				.SetProperty(u => u.SecurityStamp, Guid.NewGuid().ToString("N"))
+				.SetProperty(u => u.LockoutEndAt, (DateTime?)null)
+				.SetProperty(u => u.FailedSignInCount, 0)
+				.SetProperty(u => u.UpdatedAt, now));
+			if (updated == 0)
+			{
+				return false;
+			}
+			await db.SaveChangesAsync();
+			await transaction.CommitAsync();
+			return true;
+		}
+
+		private static string? ParseEmail(string? email)
+		{
+			string trimmed = (email ?? String.Empty).Trim();
+			if (trimmed.Length == 0 || trimmed.Length > User.EmailMaxLength || !MailAddress.TryCreate(trimmed, out MailAddress? parsed)
+				|| !String.Equals(parsed.Address, trimmed, StringComparison.Ordinal) || !parsed.Host.Contains('.') || parsed.Host.EndsWith('.'))
+			{
+				return null;
+			}
+			return trimmed;
+		}
+
+		private bool IsDenied(string address)
+		{
+			string domain = address.Substring(address.LastIndexOf('@') + 1).ToLowerInvariant();
+			return m_settings.EmailDomainDenyList.Any(d => domain == d || domain.EndsWith("." + d, StringComparison.Ordinal));
+		}
+	}
+}

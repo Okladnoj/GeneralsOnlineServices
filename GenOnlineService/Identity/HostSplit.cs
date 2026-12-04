@@ -101,8 +101,8 @@ namespace GenOnlineService.Identity
 			{
 				return endpoint?.Metadata.GetMetadata<AllowSignInCookieAttribute>() != null ? SiteHosts.Api | SiteHosts.Portal : SiteHosts.Api;
 			}
-			// both sign-in and the pages show these: the look, the legal pages, the language choice, two-factor setup and passkeys
-			if (path.StartsWithSegments("/portal") || path.StartsWithSegments("/_content") || path.StartsWithSegments("/legal")
+			// both sign-in and the pages show these: the look, the language choice, two-factor setup and passkeys
+			if (path.StartsWithSegments("/portal") || path.StartsWithSegments("/_content")
 				|| path.StartsWithSegments(PortalLook.LanguagePath) || path.StartsWithSegments("/profile/two_factor_auth") || path.StartsWithSegments("/profile/passkeys"))
 			{
 				return SiteHosts.Login | SiteHosts.Portal;

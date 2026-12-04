@@ -22,3 +22,9 @@ namespace GenOnlineService.Tests;
 internal sealed record PageResponse(int Status, string Body, string? Location, List<string> SetCookies, string FrameOptions)
 {
 }
+
+internal sealed class AccountsBrowser
+{
+
+	public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
+}

@@ -24,4 +24,10 @@ namespace GenOnlineService.Api
 	public sealed class AllowSignInCookieAttribute : Attribute
 	{
 	}
+
+	public static class ApiAuthentication
+	{
+
+		public const string GameSessionOrSignInCookie = "game_session_or_sign_in_cookie";
+	}
 }

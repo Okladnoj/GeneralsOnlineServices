@@ -1825,7 +1825,7 @@ public async Task FinalizeACChecks()
 	}
 
 
-	public class LobbyManager
+	public partial class LobbyManager
 	{
 		private ConcurrentDictionary<Int64, Lobby> m_dictLobbies = new();
 

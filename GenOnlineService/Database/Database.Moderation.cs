@@ -21,30 +21,49 @@
 public static class AuthoritySources
 {
 	public const string Local = "local";
+	public const string UpstreamPrefix = "upstream:";
 }
 
 public static class SanctionTypes
 {
+	public const string Mute = "mute";
 	public const string Ban = "ban";
 }
 
 public static class AuditActorKinds
 {
+	public const string User = "user";
 	public const string Cli = "cli";
+	public const string ServiceAccount = "service_account";
 }
 
 public static class AuditTargetKinds
 {
 	public const string User = "user";
+	public const string Client = "client";
 }
 
 public static class ModerationActions
 {
 	public const string Ban = "ban";
+	public const string SanctionEvidence = "sanction_evidence";
+}
+
+public static class ModerationSources
+{
+	public const string Cli = "cli";
+	public const string Api = "api";
 }
 
 namespace Database
 {
+	public sealed class ModerationActor
+	{
+		public string Kind { get; init; } = AuditActorKinds.Cli;
+		public Int64? UserID { get; init; }
+		public string Name { get; init; } = String.Empty;
+		public string Source { get; init; } = String.Empty;
+	}
 
 	public static class Moderation
 	{

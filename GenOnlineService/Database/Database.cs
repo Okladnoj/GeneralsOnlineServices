@@ -91,14 +91,22 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<User> Users => Set<User>();
 	public DbSet<UserDevice> UserDevices => Set<UserDevice>();
 	public DbSet<DailyStat> DailyStats => Set<DailyStat>();
-	public DbSet<ServiceStat> ServiceStats => Set<ServiceStat>();
 	public DbSet<MatchHistoryEntry> MatchHistory => Set<MatchHistoryEntry>();
 	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
+	public DbSet<UserUsernameHistory> UserUsernameHistory => Set<UserUsernameHistory>();
+	public DbSet<UserIdentity> Identities => Set<UserIdentity>();
+	public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
+	public DbSet<UserAgreement> UserAgreements => Set<UserAgreement>();
+	public DbSet<ApplicationSetting> ApplicationSettings => Set<ApplicationSetting>();
+	public DbSet<Client> Clients => Set<Client>();
+	public DbSet<ClientBuild> ClientBuilds => Set<ClientBuild>();
+	public DbSet<SanctionEvidence> SanctionEvidence => Set<SanctionEvidence>();
+	public DbSet<GenOnlineService.Identity.ErasedAccount> ErasedAccounts => Set<GenOnlineService.Identity.ErasedAccount>();
+	public DbSet<GenOnlineService.Identity.IdentifierHash> IdentifierHashes => Set<GenOnlineService.Identity.IdentifierHash>();
 
 	public DbSet<Friendship> Friendships => Set<Friendship>();
 	public DbSet<FriendRequest> FriendRequests => Set<FriendRequest>();
 	public DbSet<ConnectionOutcome> ConnectionOutcomes => Set<ConnectionOutcome>();
-	public DbSet<UserTokenState> UserTokenStates => Set<UserTokenState>();
 
 	public DbSet<AcReviewCrc> AcReviewsCrc => Set<AcReviewCrc>();
 	public DbSet<AcReviewModule> AcReviewsModules => Set<AcReviewModule>();
@@ -108,6 +116,7 @@ public abstract partial class AppDbContext : DbContext
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
 	public DbSet<PlayerPreference> PlayerPreferences => Set<PlayerPreference>();
+	public DbSet<PlayerNetwork> PlayerNetwork => Set<PlayerNetwork>();
 	public DbSet<Device> Devices => Set<Device>();
 	public DbSet<Machine> Machines => Set<Machine>();
 	public DbSet<MachineAddress> MachineAddresses => Set<MachineAddress>();
@@ -117,6 +126,12 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<MatchPlayer> MatchPlayers => Set<MatchPlayer>();
 	public DbSet<MatchPublication> MatchPublications => Set<MatchPublication>();
 	public DbSet<LeaderboardEntry> LeaderboardEntries => Set<LeaderboardEntry>();
+
+	public DbSet<ServiceAccount> ServiceAccounts => Set<ServiceAccount>();
+	public DbSet<ServiceAccountPermission> ServiceAccountPermissions => Set<ServiceAccountPermission>();
+	public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
+
+	public DbSet<GenOnlineService.Identity.DataProtectionKeyRow> DataProtectionKeys => Set<GenOnlineService.Identity.DataProtectionKeyRow>();
 
 	// Non-generic so the derived contexts can pass their own DbContextOptions<TDerived>
 	protected AppDbContext(DbContextOptions options)
@@ -156,6 +171,7 @@ public abstract partial class AppDbContext : DbContext
 	protected static void ConfigureJsonColumns(ModelBuilder modelBuilder, Action<PropertyBuilder> configure)
 	{
 		configure(modelBuilder.Entity<MatchPlayer>().Property(e => e.Details));
+		configure(modelBuilder.Entity<ApplicationSetting>().Property(e => e.Value));
 		ConfigurePlaylistJson(modelBuilder, configure);
 		ConfigureChannelJson(modelBuilder, configure);
 		ConfigureBroadcastJson(modelBuilder, configure);
@@ -172,7 +188,6 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
-		modelBuilder.ApplyConfiguration(new ServiceStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchHistoryConfiguration());
 		modelBuilder.ApplyConfiguration(new UserStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendConfiguration());
@@ -185,10 +200,16 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new UserIdentityConfiguration());
 		modelBuilder.ApplyConfiguration(new UserRecoveryCodeConfiguration());
 		modelBuilder.ApplyConfiguration(new UserAgreementConfiguration());
+		modelBuilder.ApplyConfiguration(new ApplicationSettingConfiguration());
+		modelBuilder.ApplyConfiguration(new ClientConfiguration());
+		modelBuilder.ApplyConfiguration(new ClientBuildConfiguration());
+		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.DataProtectionKeyConfiguration());
+		modelBuilder.ApplyConfiguration(new SanctionEvidenceConfiguration());
+		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.ErasedAccountConfiguration());
+		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.IdentifierHashConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendshipConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendRequestConfiguration());
 		modelBuilder.ApplyConfiguration(new ConnectionOutcomeConfiguration());
-		modelBuilder.ApplyConfiguration(new UserTokenStateConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewCrcConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewModuleConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewNewAccountGameConfiguration());
@@ -205,9 +226,13 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new MatchPlayerConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchPublicationConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardEntryConfiguration());
+		modelBuilder.ApplyConfiguration(new ServiceAccountConfiguration());
+		modelBuilder.ApplyConfiguration(new ServiceAccountPermissionConfiguration());
+		modelBuilder.ApplyConfiguration(new ApiTokenConfiguration());
 		ConfigurePlaylists(modelBuilder);
 		ConfigureChannels(modelBuilder);
 		ConfigureBroadcasts(modelBuilder);
+		OpenIddictModel.Configure(modelBuilder);
 	}
 }
 

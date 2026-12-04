@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Globalization;
 
 namespace GenOnlineService.Identity
 {
@@ -23,5 +24,87 @@ namespace GenOnlineService.Identity
 	public sealed class AgreementDocument
 	{
 		public const int VersionMaxLength = 32;
+
+		public string Name { get; init; } = String.Empty;
+		public string? Version { get; init; }
+		public DateOnly? Date { get; init; }
+		// Set whenever Version is
+		public string? Url { get; init; }
+
+		public bool Required => Version != null;
+	}
+
+	// Neither version configured means nothing is gated (self-hosters, tests).
+	// A wording-only fix keeps the version; a new version asks every player again at their next sign-in.
+	public sealed class AgreementsSettings
+	{
+		public const string Rules = "rules";
+		public const string Terms = "terms";
+
+		public static readonly IReadOnlyList<string> DocumentNames = [Rules, Terms];
+
+		public AgreementDocument RulesDocument { get; init; } = new() { Name = Rules };
+		public AgreementDocument TermsDocument { get; init; } = new() { Name = Terms };
+		public string? PrivacyUrl { get; init; }
+
+		public IEnumerable<AgreementDocument> Documents => [RulesDocument, TermsDocument];
+
+		public IEnumerable<AgreementDocument> Required => Documents.Where(d => d.Required);
+
+		public bool Any => Required.Any();
+
+		public AgreementDocument? Find(string? name) => Documents.FirstOrDefault(d => d.Name == name);
+
+		// The texts live on the website; this service only links to them (absolute, so the game client can open them).
+		public static AgreementsSettings Read(IConfigurationSection section) => new()
+		{
+			RulesDocument = ReadDocument(section, Rules),
+			TermsDocument = ReadDocument(section, Terms),
+			PrivacyUrl = Url(section.GetSection("privacy"), "Agreements:privacy:url")
+		};
+
+		private static AgreementDocument ReadDocument(IConfigurationSection section, string name)
+		{
+			IConfigurationSection document = section.GetSection(name);
+			string? version = Blank(document.GetValue<string>("version"));
+			string? url = Url(document, $"Agreements:{name}:url");
+			string? dateText = Blank(document.GetValue<string>("date"));
+
+			DateOnly? date = null;
+			if (dateText != null)
+			{
+				if (!DateOnly.TryParseExact(dateText, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly parsed))
+				{
+					throw new InvalidOperationException($"Agreements:{name}:date must be a day as yyyy-MM-dd, such as 2026-11-18.");
+				}
+				date = parsed;
+			}
+			if (version != null)
+			{
+				if (version.Length > AgreementDocument.VersionMaxLength)
+				{
+					throw new InvalidOperationException($"Agreements:{name}:version must be at most {AgreementDocument.VersionMaxLength} characters.");
+				}
+				if (url == null)
+				{
+					throw new InvalidOperationException($"Agreements:{name}:url must be set when Agreements:{name}:version is, such as https://example.org/{name}: players must be able to read what they agree to.");
+				}
+			}
+
+			return new AgreementDocument { Name = name, Version = version, Date = date, Url = url };
+		}
+
+		private static string? Url(IConfigurationSection section, string key)
+		{
+			string? url = Blank(section.GetValue<string>("url"));
+			if (url != null && (!Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
+				|| String.IsNullOrEmpty(parsed.Host) || url.Any(c => Char.IsWhiteSpace(c) || c == '"' || c == '\'')))
+			{
+				throw new InvalidOperationException($"{key} must be an absolute http or https URL without spaces or quotes, such as https://example.org/rules.");
+			}
+			return url;
+		}
+
+		private static string? Blank(string? value) => String.IsNullOrWhiteSpace(value) ? null : value.Trim();
 	}
 }

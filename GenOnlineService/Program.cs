@@ -18,13 +18,11 @@
 
 using MaxMind.GeoIP2;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebSockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -50,7 +48,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Threading.RateLimiting;
 using System.Threading.Tasks;
 using System.Xml;
 using GenOnlineService.Identity;
@@ -192,126 +189,11 @@ namespace GenOnlineService
 			return false;
 		}
 	}
-	public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
-	{
-		public BasicAuthenticationHandler(
-			IOptionsMonitor<AuthenticationSchemeOptions> options,
-			ILoggerFactory logger,
-			UrlEncoder encoder,
-			TimeProvider timeProvider)
-			: base(options, logger, encoder) { }
-
-		protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-		{
-			if (!Request.Headers.ContainsKey("Authorization"))
-				return Task.FromResult(AuthenticateResult.Fail("Missing Authorization Header"));
-
-			try
-			{
-				var authType = Request.Headers["Authorization"].FirstOrDefault()?.Split(" ").First();
-				var token = Request.Headers["Authorization"].FirstOrDefault()?.Split(" ").Last();
-
-				if (authType != null && token != null)
-				{
-					// monitor (basic auth)
-					if (authType.ToLower() == "basic")
-					{
-						var decodedBytes = Convert.FromBase64String(token);
-						var decodedCredentials = Encoding.UTF8.GetString(decodedBytes);
-
-						var parts = decodedCredentials.Split(':', 2);
-						if (parts.Length == 2)
-						{
-							string strUsername = parts[0];
-							string strPassword = parts[1];
-
-							IConfigurationSection? monitorSettings = Program.g_Config.GetSection("Monitor");
-
-							if (monitorSettings == null)
-							{
-								throw new Exception("Monitor section missing in config");
-							}
-
-							string? monitorUsername = monitorSettings.GetValue<string>("username");
-							string? monitorPassword = monitorSettings.GetValue<string>("password");
-
-							if (monitorUsername == null)
-							{
-								throw new Exception("Monitor Username missing in config");
-							}
-
-							if (monitorPassword == null)
-							{
-								throw new Exception("Monitor Password missing in config");
-							}
-
-							if (SecretComparer.FixedTimeEquals(monitorUsername, strUsername)
-								& SecretComparer.FixedTimeEquals(monitorPassword, strPassword))
-							{
-								var claims = new[] { new Claim(ClaimTypes.Name, strUsername), new Claim(ClaimTypes.Role, "Monitor") };
-								var identity = new ClaimsIdentity(claims, "MonitorToken");
-								var principal = new ClaimsPrincipal(identity);
-								var ticket = new AuthenticationTicket(principal, Scheme.Name);
-
-								return Task.FromResult(AuthenticateResult.Success(ticket));
-							}
-							else
-							{
-								Response.StatusCode = 401;
-								return Task.FromResult(AuthenticateResult.Fail("Invalid Authorization Header"));
-							}
-						}
-					}
-
-					// shouldnt get here
-					Response.StatusCode = 401;
-					return Task.FromResult(AuthenticateResult.Fail("Authorization Failed"));
-				}
-				else
-				{
-					Response.StatusCode = 401;
-					return Task.FromResult(AuthenticateResult.Fail("Invalid Authorization Data"));
-				}
-			}
-			catch
-			{
-				Response.StatusCode = 401;
-				return Task.FromResult(AuthenticateResult.Fail("Invalid Authorization Header"));
-			}
-		}
-	}
-
-	public static class StatsTracker
-	{
-		public static async Task Update(int numLobbies, int numPlayers)
-		{
-			int hourOfDay = DateTime.Now.Hour;
-			// store stats
-
-			using var scope = ServiceLocator.Services.CreateScope();
-			var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-			await using var db = await factory.CreateDbContextAsync();
-			await Database.ServiceStats.CommitStats(db, DateTime.Now.DayOfYear, hourOfDay, numPlayers, numLobbies);
-		}
-	}
-
-	// Marks the endpoints that accept refresh tokens (LoginWithToken and RefreshToken). Used instead
-	// of matching on the request path so a future route whose path happens to contain "loginwithtoken"
-	// can't silently accept them.
-	[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
-	public sealed class RefreshTokenEndpointAttribute : Attribute
-	{
-	}
 
 	public static class TokenHelper
 	{
 		public static Int64 GetUserID(ControllerBase controller)
 		{
-			if (controller.User.IsInRole("Monitor"))
-			{
-				return -1;
-			}
-
 			var claim = controller.User.FindFirst(ClaimTypes.NameIdentifier);
 			if (claim == null || !Int64.TryParse(claim.Value, out Int64 userId))
 				return -1;
@@ -323,11 +205,6 @@ namespace GenOnlineService
 		{
 			var roles = controller.User.Claims.Where(c => c.Type == ClaimTypes.Role || c.Type == "role").Select(c => c.Value).ToList();
 			return roles;
-		}
-
-		public static bool IsAdmin(ControllerBase controller)
-		{
-			return controller.User.IsInRole("Admin");
 		}
 
 		public static KnownClients.EKnownClients GetClientID(ControllerBase controller)
@@ -632,13 +509,20 @@ namespace GenOnlineService
 
 	public class Program
 	{
-		private const string BannedUserContextKey = "GenOnlineService.BannedUserID";
+
+		private const int c_LobbyTickIntervalMS = 50;
 
 		public static IConfiguration? g_Config = null;
 		public static DiscordBot? g_Discord = null;
 
 		private enum DbProvider
 		{
+			MySql,
+		}
+
+		private static ServerVersion? DetectMySqlServerVersion(DbProvider provider, string connectionString)
+		{
+			return provider == DbProvider.MySql ? ServerVersion.AutoDetect(connectionString) : null;
 		}
 
 		private static void ConfigureDbContextOptions(DbContextOptionsBuilder options, DbProvider provider, string connectionString, ServerVersion? mySqlServerVersion, SlowDatabaseCommandInterceptor? slowCommandInterceptor = null)
@@ -762,305 +646,6 @@ namespace GenOnlineService
 #endif
 
 				});
-			}
-		}
-
-		// The signing key is the only thing standing between a user and a forged token, so refuse to
-		// start with a placeholder or a key too short for HS256.
-		private static void ValidateSigningKey(string strKey)
-		{
-			int keyBytes = Encoding.UTF8.GetByteCount(strKey);
-
-			if (keyBytes < 32)
-			{
-				throw new Exception($"JwtSettings:Key is only {keyBytes} bytes; HS256 requires at least 32 bytes of key material.");
-			}
-
-			if (strKey.Contains("TODO", StringComparison.OrdinalIgnoreCase))
-			{
-				throw new Exception("JwtSettings:Key is still set to the placeholder value. Set a real secret before starting the service.");
-			}
-		}
-
-		private static bool IsRefreshTokenEndpoint(HttpContext httpContext)
-		{
-			Endpoint? endpoint = httpContext.GetEndpoint();
-			if (endpoint != null)
-			{
-				return endpoint.Metadata.GetMetadata<RefreshTokenEndpointAttribute>() != null;
-			}
-
-			// Routing hasn't resolved an endpoint yet. Fall back to an exact final-segment match
-			// rather than a substring search over the whole path.
-			string path = httpContext.Request.Path.ToString().TrimEnd('/');
-			int lastSlash = path.LastIndexOf('/');
-			string lastSegment = lastSlash >= 0 ? path.Substring(lastSlash + 1) : path;
-			return String.Equals(lastSegment, "loginwithtoken", StringComparison.OrdinalIgnoreCase)
-				|| String.Equals(lastSegment, "refreshtoken", StringComparison.OrdinalIgnoreCase);
-		}
-
-		private static Task AdditionalValidation(TokenValidatedContext context)
-		{
-			try
-			{
-				if (context.Principal == null || context.Principal.Claims == null)
-				{
-					context.Fail("Failed Validation #1");
-					return Task.CompletedTask;
-				}
-
-				Claim? userIdClaim = context.Principal.FindFirst(ClaimTypes.NameIdentifier);
-				if (userIdClaim == null || !Int64.TryParse(userIdClaim.Value, out Int64 userID))
-				{
-					context.Fail("Failed Validation #2");
-					return Task.CompletedTask;
-				}
-
-				Claim? nameClaim = context.Principal.FindFirst(JwtRegisteredClaimNames.Name);
-				if (nameClaim == null || String.IsNullOrEmpty(nameClaim.Value))
-				{
-					context.Fail("Failed Validation #3");
-					return Task.CompletedTask;
-				}
-
-				// refresh tokens are only valid on endpoints marked [RefreshTokenEndpoint]
-				Claim? firstType = context.Principal.FindFirst(JwtRegisteredClaimNames.Typ);
-
-				if (firstType == null || String.IsNullOrEmpty(firstType.Value))
-				{
-					context.Fail("Failed Validation #4");
-					return Task.CompletedTask;
-				}
-
-				if (!int.TryParse(firstType.Value, out int tokenTypeValue)
-					|| !System.Enum.IsDefined(typeof(JwtTokenGenerator.ETokenType), tokenTypeValue))
-				{
-					context.Fail("Failed Validation #10 - Unknown token type");
-					return Task.CompletedTask;
-				}
-
-				JwtTokenGenerator.ETokenType tokenType = (JwtTokenGenerator.ETokenType)tokenTypeValue;
-
-				bool bIsRefreshEndpoint = IsRefreshTokenEndpoint(context.HttpContext);
-
-				if (tokenType == JwtTokenGenerator.ETokenType.Refresh)
-				{
-					if (!bIsRefreshEndpoint)
-					{
-						context.Fail("Failed Validation #5 - Refresh token used on non-refresh endpoint");
-						return Task.CompletedTask;
-					}
-				}
-				else if (tokenType == JwtTokenGenerator.ETokenType.Session)
-				{
-					if (bIsRefreshEndpoint)
-					{
-						context.Fail("Failed Validation #6 - Session token used on refresh endpoint");
-						return Task.CompletedTask;
-					}
-				}
-
-				Claim? addressClaim = context.Principal.FindFirst(JwtRegisteredClaimNames.Address);
-				if (addressClaim == null)
-				{
-					context.Fail("Failed Validation #7");
-					return Task.CompletedTask;
-				}
-
-				EUserSessionType sessionType;
-				{
-					Claim? sessionTypeClaim = context.Principal.FindFirst("session_type");
-					if (sessionTypeClaim == null
-						|| !int.TryParse(sessionTypeClaim.Value, out int sessionTypeValue)
-						|| !System.Enum.IsDefined(typeof(EUserSessionType), sessionTypeValue))
-					{
-						context.Fail("Failed Validation #11 - Missing or invalid session type");
-						return Task.CompletedTask;
-					}
-
-					sessionType = (EUserSessionType)sessionTypeValue;
-				}
-
-				// Revocation checks. All in-memory, no database access per request.
-				if (TokenRevocationManager.IsUserBanned(userID))
-				{
-					context.HttpContext.Items[BannedUserContextKey] = userID;
-					context.Fail("Failed Validation #12 - User is banned");
-					return Task.CompletedTask;
-				}
-
-				{
-					// Tokens issued before this claim existed are treated as generation 0, so a deploy
-					// doesn't force every live client to re-login. They still get rejected once that
-					// user's generation is bumped by a revocation.
-					int tokenGeneration = 0;
-
-					Claim? generationClaim = context.Principal.FindFirst(JwtTokenGenerator.TokenGenerationClaim);
-					if (generationClaim != null && !int.TryParse(generationClaim.Value, out tokenGeneration))
-					{
-						context.Fail("Failed Validation #13 - Invalid token generation");
-						return Task.CompletedTask;
-					}
-
-					if (tokenGeneration != TokenRevocationManager.GetGeneration(userID, sessionType))
-					{
-						context.Fail("Failed Validation #14 - Token has been revoked");
-						return Task.CompletedTask;
-					}
-				}
-
-				// Refresh tokens are single use - only the most recently issued one is accepted.
-				if (tokenType == JwtTokenGenerator.ETokenType.Refresh)
-				{
-					Claim? jtiClaim = context.Principal.FindFirst(JwtRegisteredClaimNames.Jti);
-					if (jtiClaim == null || !TokenRevocationManager.IsCurrentRefreshToken(userID, sessionType, jtiClaim.Value))
-					{
-						context.Fail("Failed Validation #15 - Refresh token has been superseded");
-						return Task.CompletedTask;
-					}
-				}
-
-				if (Program.g_Config != null)
-				{
-					IConfiguration? jwtSettings = Program.g_Config.GetSection("JwtSettings");
-
-					if (jwtSettings != null)
-					{
-						if (jwtSettings.GetValue<bool>("enforce_ip_match"))
-						{
-							string strExpectedIP = addressClaim.Value;
-							string currentIP = IPHelpers.NormalizeIP(context.HttpContext.Connection.RemoteIpAddress?.ToString());
-							if (strExpectedIP != currentIP)
-							{
-								context.Fail("Failed Validation #8 - IP mismatch");
-								return Task.CompletedTask;
-							}
-						}
-					}
-				}
-			}
-			catch
-			{
-				context.Fail("Failed Validation #9");
-			}
-
-			return Task.CompletedTask;
-		}
-
-		private static async Task HandleJwtChallenge(JwtBearerChallengeContext context)
-		{
-			if (!context.HttpContext.Items.TryGetValue(BannedUserContextKey, out object? value)
-				|| value is not Int64 userID)
-			{
-				return;
-			}
-
-			IDbContextFactory<AppDbContext> dbFactory = context.HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>();
-			await using var db = await dbFactory.CreateDbContextAsync();
-			UserBanStatus? banStatus = await Database.Users.GetUserBanStatus(db, userID);
-
-			if (banStatus?.IsBanned != true)
-			{
-				return;
-			}
-
-			context.HandleResponse();
-			context.Response.StatusCode = StatusCodes.Status423Locked;
-			await context.Response.WriteAsJsonAsync(new { ban_reason = banStatus.BanReason });
-		}
-
-		public class JwtTokenGenerator
-		{
-			private readonly IConfiguration _configuration;
-
-			public JwtTokenGenerator(IConfiguration configuration)
-			{
-				_configuration = configuration;
-			}
-
-			public enum ETokenType
-			{
-				Session,
-				Refresh
-			}
-
-			public const string TokenGenerationClaim = "tgen";
-
-			public string GenerateToken(string displayname, Int64 userID, string ipAddr, ETokenType tokenType, KnownClients.EKnownClients knownClientID, EUserSessionType sessionType, bool bIsAdmin)
-			{
-				return GenerateToken(displayname, userID, ipAddr, tokenType, knownClientID, sessionType, bIsAdmin, out _);
-			}
-
-			public string GenerateToken(string displayname, Int64 userID, string ipAddr, ETokenType tokenType, KnownClients.EKnownClients knownClientID, EUserSessionType sessionType, bool bIsAdmin, out string jti)
-			{
-				var jwtSettings = _configuration.GetSection("JwtSettings");
-
-				if (jwtSettings == null)
-				{
-					throw new Exception("JWT Settings not found in configuration");
-				}
-
-				string? strKey = jwtSettings["Key"];
-				if (strKey == null)
-				{
-					throw new Exception("JWT Key not found in configuration");
-				}
-
-				var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(strKey));
-				var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-				jti = Guid.NewGuid().ToString();
-
-				List<Claim> claims = new List<Claim>
-				{
-					new Claim(JwtRegisteredClaimNames.Sub, userID.ToString()),
-					new Claim(JwtRegisteredClaimNames.Jti, jti),
-					new Claim(JwtRegisteredClaimNames.Name, displayname),
-					new Claim(JwtRegisteredClaimNames.Address, ipAddr),
-					new Claim(JwtRegisteredClaimNames.Typ, ((int)tokenType).ToString()),
-					new Claim("client_id", ((int)knownClientID).ToString()),
-					new Claim("session_type", ((int)sessionType).ToString()),
-
-					// Token generation, checked against the revocation manager on every request so
-					// that bans/logouts can invalidate tokens before they naturally expire.
-					new Claim(TokenGenerationClaim, TokenRevocationManager.GetGeneration(userID, sessionType).ToString())
-				};
-
-				// everyone gets the player role
-				claims.Add(new Claim(ClaimTypes.Role, "Player"));
-
-				if (sessionType == EUserSessionType.GameClient)
-				{
-					claims.Add(new Claim(ClaimTypes.Role, "GameClient"));
-				}
-				else if (sessionType == EUserSessionType.ChatClient)
-				{
-					claims.Add(new Claim(ClaimTypes.Role, "ChatClient"));
-				}
-				else if (sessionType == EUserSessionType.GameLauncher)
-				{
-					claims.Add(new Claim(ClaimTypes.Role, "GameLauncher"));
-				}
-				else
-				{
-					throw new Exception("Unhandled session type: " + sessionType);
-				}
-
-				if (bIsAdmin)
-				{
-					claims.Add(new Claim(ClaimTypes.Role, "Admin"));
-				}
-
-
-				var token = new JwtSecurityToken(
-					issuer: jwtSettings["Issuer"],
-					audience: jwtSettings["Audience"],
-					claims: claims,
-					expires: DateTime.Now.AddMinutes(Convert.ToDouble(tokenType == ETokenType.Session ? jwtSettings["ExpiresInMinutes_Session"] : jwtSettings["ExpiresInMinutes_Refresh"])),
-					signingCredentials: credentials
-				);
-
-				return new JwtSecurityTokenHandler().WriteToken(token);
 			}
 		}
 
@@ -1197,34 +782,6 @@ namespace GenOnlineService
 			return true;
 		}
 
-		public static string BuildWebSocketUrl(HttpRequest request, string environment, string contractVersion)
-		{
-			string webSocketScheme;
-			if (request.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-			{
-				webSocketScheme = "wss";
-			}
-			else if (request.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
-			{
-				webSocketScheme = "ws";
-			}
-			else
-			{
-				throw new InvalidOperationException($"Cannot build a WebSocket URL from request scheme '{request.Scheme}'.");
-			}
-
-			if (!request.Host.HasValue)
-			{
-				throw new InvalidOperationException("Cannot build a WebSocket URL because the request Host is empty.");
-			}
-
-			return UriHelper.BuildAbsolute(
-				webSocketScheme,
-				request.Host,
-				request.PathBase,
-				new PathString($"/env/{Uri.EscapeDataString(environment)}/contract/{Uri.EscapeDataString(contractVersion)}/ws"));
-		}
-
 		// An UpstreamUnavailableException is an expected outage: one Warning line without the stack trace, the next run retries.
 		// An ObjectDisposedException once stopping fired is the service shutting down under the job, logged at Debug.
 		internal static async Task RunObservedBackgroundJobAsync(
@@ -1246,19 +803,29 @@ namespace GenOnlineService
 		// redirect. A local plain http run sets it to false, which also lets sign-in and its cookies work over http.
 		internal static void UseHttpsEnforcement(IApplicationBuilder app, IConfiguration config, ILogger logger)
 		{
+			if (AccountsSettings.EnforceHttps(config))
+			{
+				app.UseHsts();
+
+				// WebSocket upgrades are exempt because redirecting an upgrade request breaks the handshake.
+				app.UseWhen(context => !context.WebSockets.IsWebSocketRequest, branch =>
+				{
+					branch.UseHttpsRedirection();
+				});
+			}
+			else
+			{
+				logger.LogWarning("Core:enforce_https is disabled. Bearer tokens will be sent in clear text over any plain-HTTP listener.");
+			}
 		}
 
 		public static async Task Main(string[] args)
 		{
-#if !DEBUG
-			AppDomain.CurrentDomain.UnhandledException += GlobalExceptionHandler;
-#endif
 
 			// Configure thread pool for better performance under load
 			ThreadPool.SetMinThreads(200, 200);
 
 			var builder = WebApplication.CreateBuilder(args);
-			RoomCatalog.Initialize(Path.Combine(builder.Environment.ContentRootPath, "data", "rooms.json"));
 			builder.Services.AddSingleton<SlowDatabaseCommandInterceptor>();
 			bool enableOpenTelemetry = builder.Configuration.GetValue<bool>("OpenTelemetry:Enabled");
 			bool enableSentry = builder.Configuration.GetValue<bool>("Sentry:enabled");
@@ -1348,36 +915,6 @@ namespace GenOnlineService
 				throw new Exception("sentry_dsn missing in config");
 			}
 
-			if (sentry_env == null)
-			{
-				sentry_env = "production";
-			}
-
-			if ((bool)sentry_enabled)
-			{
-				// init sentry
-				SentrySdk.Init(options =>
-				{
-					// A Sentry Data Source Name (DSN) is required.
-					// See https://docs.sentry.io/product/sentry-basics/dsn-explainer/
-					// You can set it in the SENTRY_DSN environment variable, or you can set it in code here.
-					options.Dsn = sentry_dsn;
-
-					// When debug is enabled, the Sentry client will emit detailed debugging information to the console.
-					// This might be helpful, or might interfere with the normal operation of your application.
-					// We enable it here for demonstration purposes when first trying Sentry.
-					// You shouldn't do this in your applications unless you're troubleshooting issues with Sentry.
-					options.Debug = false;
-
-					// This option is recommended. It enables Sentry's "Release Health" feature.
-					options.AutoSessionTracking = true;
-
-					options.Environment = sentry_env;
-
-					options.Release = "generalsonline-services@082826";
-				});
-			}
-
 
 			// create discord?
 			var discordSettings = Program.g_Config.GetSection("Discord");
@@ -1390,33 +927,6 @@ namespace GenOnlineService
 			builder.Services.AddHostedService<ExternalLeaderboardPublicationWorker>();
 			builder.Services.AddSingleton<LobbyManager>();
 
-			var rateLimitingSettings = Program.g_Config.GetSection("RateLimiting");
-			bool bUseBuiltinRateLimiter = rateLimitingSettings.GetValue<bool>("use_builtin_ratelimiter"); // use built in Kestrel/dotnet rate limiting if you do not have a reverse proxy or other rate limiter in front of service
-
-			if (bUseBuiltinRateLimiter)
-			{
-				builder.Services.AddRateLimiter(options =>
-				{
-					options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-					{
-						// Use authenticated user ID or fallback to IP address
-						var userKey = httpContext.User.Identity?.IsAuthenticated == true
-							? httpContext.User.Identity.Name
-							: httpContext.Connection.RemoteIpAddress?.ToString() ?? "anonymous";
-
-						return RateLimitPartition.GetTokenBucketLimiter(userKey, _ => new TokenBucketRateLimiterOptions
-						{
-							TokenLimit = 50, // max burst
-							TokensPerPeriod = 10, // refill rate
-							ReplenishmentPeriod = TimeSpan.FromSeconds(5),
-							AutoReplenishment = true,
-							QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-							QueueLimit = 10
-						});
-					});
-				});
-			}
-
 			CorsPolicy corsPolicy = BuildCorsPolicy(builder.Configuration);
 
 			builder.Services.AddCors(options =>
@@ -1425,109 +935,22 @@ namespace GenOnlineService
 			});
 
 
-			var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-			builder.Services.AddAuthentication(options =>
-			{
-				options.DefaultScheme = "JwtOrBasic"; // Custom policy scheme
-			})
-			.AddPolicyScheme("JwtOrBasic", "JWT or Basic", options =>
-			{
-				options.ForwardDefaultSelector = context =>
-				{
-					var authHeader = context.Request.Headers["Authorization"].ToString();
-					if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-						return JwtBearerDefaults.AuthenticationScheme;
-					else if (authHeader.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
-						return "Basic";
-					return JwtBearerDefaults.AuthenticationScheme; // fallback
-				};
-			})
-			.AddJwtBearer(options =>
-			{
-				var jwtSettings = builder.Configuration.GetSection("JwtSettings");
+			AccountsSettings accountsSettings = AccountsSettings.Read(builder.Configuration);
+			builder.Services.AddSingleton(accountsSettings);
 
-				string? strKey = jwtSettings["Key"];
-				if (strKey == null)
-				{
-					throw new Exception("JWT Key not found in configuration");
-				}
+			builder.Services.AddSingleton<GenOnlineService.Names.PlayerNames>();
 
-				ValidateSigningKey(strKey);
-
-				options.TokenValidationParameters = new TokenValidationParameters
-				{
-					ValidateIssuer = true,
-					ValidateAudience = true,
-					ValidateLifetime = true,
-					ValidateIssuerSigningKey = true,
-					ValidIssuer = jwtSettings["Issuer"],
-					ValidAudience = jwtSettings["Audience"],
-					IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(strKey)),
-
-					// Pin the algorithm so only tokens signed the way we sign them are accepted.
-					ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
-
-					// Default is 5 minutes, which keeps expired tokens usable for that long.
-					ClockSkew = TimeSpan.FromSeconds(30)
-				};
-
-				options.Events = new JwtBearerEvents
-				{
-					OnTokenValidated = AdditionalValidation,
-					OnChallenge = HandleJwtChallenge
-				};
-			}).AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>("Basic", null);
+			builder.Services.AddGenOnlineDataProtection(builder.Configuration, builder.Environment.IsDevelopment());
+			builder.Services.AddGenOnlineIdentity(accountsSettings, builder.Environment.IsDevelopment());
 
 			builder.Services.AddAuthorization(options =>
 			{
-				options.AddPolicy("MonitorOrApiKey", policy =>
+				options.AddPolicy(AuthPolicies.PlayerSessionOrLobbiesRead, policy =>
 					policy.RequireAssertion(context =>
-					{
-						// Check role
-						if (context.User.IsInRole("Monitor"))
-							return true;
-
-						// Check x-api-key header
-						var httpContext = context.Resource as HttpContext;
-						if (httpContext?.Request.Headers.TryGetValue("x-api-key", out var apiKey) == true)
-						{
-							return APIKeyHelpers.ValidateKey(apiKey, EApiKeyType.PartnerKey) || APIKeyHelpers.ValidateKey(apiKey, EApiKeyType.WebServerKey);
-						}
-
-						return false;
-					}));
-
-				options.AddPolicy("AnyClientOrMonitorOrApiKey", policy =>
-					policy.RequireAssertion(context =>
-					{
-						// Check roles
-						if (context.User.IsInRole("GameClient"))
-							return true;
-
-						if (context.User.IsInRole("ChatClient"))
-							return true;
-
-						if (context.User.IsInRole("GameLauncher"))
-							return true;
-
-						if (context.User.IsInRole("Monitor"))
-							return true;
-
-						// Check x-api-key header
-						var httpContext = context.Resource as HttpContext;
-						if (httpContext?.Request.Headers.TryGetValue("x-api-key", out var apiKey) == true)
-						{
-							return APIKeyHelpers.ValidateKey(apiKey, EApiKeyType.PartnerKey) || APIKeyHelpers.ValidateKey(apiKey, EApiKeyType.WebServerKey);
-						}
-
-						return false;
-					}));
-			});
-
-			// Add in-memory caching for performance optimization
-			builder.Services.AddMemoryCache(options =>
-			{
-				options.SizeLimit = 10000; // Limit cache entries
+						context.User.IsInRole("GameClient")
+						|| context.User.IsInRole("ChatClient")
+						|| context.User.IsInRole("GameLauncher")
+						|| ApiTokenPrincipals.HasPermission(context.User, Permissions.LobbiesRead)));
 			});
 
 			// OpenIddict stores cache entries without a size, so the cache has no size limit
@@ -1557,8 +980,6 @@ namespace GenOnlineService
 				options.JsonSerializerOptions
 				.PropertyNamingPolicy = null;
 			});
-			// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-			//builder.Services.AddOpenApi();
 
 			ReloadingPemCertificateProvider? certificateProvider = null;
 
@@ -1574,13 +995,6 @@ namespace GenOnlineService
 			bool use_os_cert_store = coreSettings.GetValue<bool>("use_os_cert_store");
 			string? cert_pem_path = coreSettings.GetValue<string>("cert_pem_path");
 			string? cert_key_path = coreSettings.GetValue<string>("cert_key_path");
-
-			if (use_os_cert_store == null)
-			{
-				Console.WriteLine("FATAL ERROR: use_os_cert_store is not set in the config");
-				Console.ReadKey(true);
-				return;
-			}
 
 			if (!use_os_cert_store) // if not using the cert store, we need a pem and key
 			{
@@ -1681,7 +1095,15 @@ namespace GenOnlineService
 			var app = builder.Build();
 			ServiceLocator.Services = app.Services;
 
+			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build
 			S3CredentialManager.Initialize();
+
+			if (!AntiCheatDataRules.Configure(builder.Configuration))
+			{
+				Console.Error.WriteLine($"[ERROR] {AntiCheatDataRules.ConfigSection} has invalid values, see the log above.");
+				Environment.ExitCode = 1;
+				return;
+			}
 
 			// Schema changes only happen through "GenOnlineService migrate"
 			using (var migrationScope = app.Services.CreateScope())
@@ -1720,11 +1142,6 @@ namespace GenOnlineService
 				app.UseForwardedHeaders();
 			}
 
-			if (bUseBuiltinRateLimiter)
-			{
-				app.UseRateLimiter();
-			}
-
 			// Enable response compression (must be early in pipeline)
 			app.UseResponseCompression();
 
@@ -1732,8 +1149,8 @@ namespace GenOnlineService
 
 			var webSocketOptions = new WebSocketOptions
 			{
-				KeepAliveInterval = UserWebSocketInstance.c_KeepAliveInterval,
-				KeepAliveTimeout = UserWebSocketInstance.c_KeepAliveTimeout
+				KeepAliveInterval = TimeSpan.FromSeconds(15),
+				KeepAliveTimeout = TimeSpan.FromSeconds(30)
 			};
 
 			app.UseWebSockets(webSocketOptions);
@@ -1756,12 +1173,6 @@ namespace GenOnlineService
 			// end websocket
 
 			// Configure the HTTP request pipeline.
-			/*
-			if (app.Environment.IsDevelopment())
-			{
-				app.MapOpenApi();
-			}
-			*/
 
 			app.Use((context, next) =>
 			{
@@ -1769,241 +1180,102 @@ namespace GenOnlineService
 				return next();
 			});
 
-			// HTTPS enforcement. Gated because TLS may be terminated upstream (or a plain-HTTP
-			// listener may be deliberately in use), in which case redirecting would break clients.
-			bool bEnforceHttps = builder.Configuration.GetSection("Core").GetValue<bool>("enforce_https");
-			if (bEnforceHttps)
-			{
-				app.UseHsts();
-
-				// WebSocket upgrades are exempt because redirecting an upgrade request breaks the handshake.
-				app.UseWhen(context => !context.WebSockets.IsWebSocketRequest, branch =>
-				{
-					branch.UseHttpsRedirection();
-				});
-			}
-			else
-			{
-				Console.ForegroundColor = ConsoleColor.Red;
-				Console.WriteLine("*** WARNING: Core:enforce_https is disabled. Bearer tokens will be sent in clear text over any plain-HTTP listener. ***");
-				Console.ForegroundColor = ConsoleColor.Gray;
-			}
-
 			UseHttpsEnforcement(app, builder.Configuration, app.Logger);
 
 			app.UseCors();
+			app.UseHostSplit(accountsSettings.Hosts);
 			app.UseAuthentication();
 			bool bTrustedProxiesConfigured = (builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>()).Any(v => !string.IsNullOrWhiteSpace(v));
+			app.Use((context, next) =>
+			{
+				ApiTokenCache.CheckAllowListBehindProxy(context, bTrustedProxiesConfigured);
+				return next(context);
+			});
+
 			app.UseAuthorization();
 
 			app.MapControllers();
 
 
+
+			CancellationToken stopping = app.Lifetime.ApplicationStopping;
+
 			// cleanup
-			System.Timers.Timer timerCleanup = new System.Timers.Timer(5000); // 5s tick
-			timerCleanup.AutoReset = false;
-			timerCleanup.Elapsed += async (sender, e) =>
+			GenOnlineService.Service.SelfRestartingTimer.Start(5000, stopping, app.Logger, "Service cleanup timer failed", async () =>
 			{
-				try
+				await RunObservedBackgroundJobAsync("service_cleanup", app.Logger, async () =>
 				{
 					await WebSocketManager.CheckForTimeouts();
 
 					var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-
 					int numLobbies = lobbyManager.GetNumLobbies();
-					await StatsTracker.Update(numLobbies, WebSocketManager.GetNumberOfUsersOnline());
-
+					AppMetrics.RecordServiceSnapshot(numLobbies, WebSocketManager.GetNumberOfUsersOnline());
 					await lobbyManager.Cleanup();
 
-					PendingLoginManager.CleanupExpiredLogins();
-				}
-				catch (Exception ex)
-				{
-					Console.WriteLine($"[timerCleanup] Exception: {ex}");
-				}
-				finally
-				{
-					timerCleanup.Start();
-				}
-			};
-			timerCleanup.Start();
+				}, stopping);
+			});
 
 			// tick lobby
+			// Nothing in the tick needs finer than 50ms resolution: initial lobby syncs are spaced 200ms apart, mesh check
+			// snapshots/retries/window are 1s/3s/8s, probes are 30s+, and the dirty-flag coalescing only adds up to one
+			// interval of latency. 5ms made every lobby spin ~200x/s while idle.
 			{
-				System.Timers.Timer timerTick = new System.Timers.Timer(5); // 5ms tick
-				timerTick.AutoReset = false;
-				timerTick.Elapsed += async (sender, e) =>
+				GenOnlineService.Service.SelfRestartingTimer.Start(c_LobbyTickIntervalMS, stopping, app.Logger, "Lobby tick timer failed", async () =>
 				{
-					try
-					{
-						var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-						await lobbyManager.Tick();
-						WebSocketManager.Tick();
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[timerTick lobby] Exception: {ex}");
-					}
-					finally
-					{
-						timerTick.Start();
-					}
-				};
-				timerTick.Start();
+					var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
+					await lobbyManager.Tick();
+					WebSocketManager.Tick();
+				});
 			}
-
-            // tick lobby cleanup - this is a separate timer to prevent main lobby tick from being blocked by cleanup
-            // @hotfix SkyAero 15/08/2026
-			{
-                System.Timers.Timer timerTick = new System.Timers.Timer(5); // 5ms tick
-                timerTick.AutoReset = false;
-                timerTick.Elapsed += async (sender, e) =>
-                {
-                    try
-                    {
-                        var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-                        await lobbyManager.ProcessLobbiesNeedingDestroyed();
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[cleanupTick lobby] Exception: {ex}");
-                    }
-                    finally
-                    {
-                        timerTick.Start();
-                    }
-                };
-                timerTick.Start();
-            }
 
             // tick matchmaking (done at lower frequency)
             {
-				System.Timers.Timer timerTick = new System.Timers.Timer(1000); // 1s tick
-				timerTick.AutoReset = false;
-				timerTick.Elapsed += async (sender, e) =>
+				GenOnlineService.Service.SelfRestartingTimer.Start(1000, stopping, app.Logger, "Matchmaking tick timer failed", async () =>
 				{
-					try
-					{
-						await MatchmakingManager.Tick();
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[timerTick matchmaking] Exception: {ex}");
-					}
-					finally
-					{
-						timerTick.Start();
-					}
-				};
-				timerTick.Start();
+					await MatchmakingManager.Tick();
+				});
 			}
 
-			// tick network rooms (done at lower frequency)
 			{
-				System.Timers.Timer timerTick = new System.Timers.Timer(1000); // 1s tick
-				timerTick.AutoReset = false;
-				timerTick.Elapsed += (sender, e) =>
+				GenOnlineService.Service.SelfRestartingTimer.Start(60000, stopping, app.Logger, "Faction stats timer failed", async () =>
 				{
-					try
+					await RunObservedBackgroundJobAsync("faction_stats_refresh", app.Logger, async () =>
 					{
-						WebSocketManager.TickRoomMemberList();
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[timerTick rooms] Exception: {ex}");
-					}
-					finally
-					{
-						timerTick.Start();
-					}
-				};
-				timerTick.Start();
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await Database.FactionStats.Refresh(db, DateTime.UtcNow);
+					}, stopping);
+				});
 			}
 
-			// timer to save daily stats
+			_ = Task.Run(async () =>
 			{
-				System.Timers.Timer timerTick = new System.Timers.Timer(60000); // 60s tick
-				timerTick.AutoReset = false;
-				timerTick.Elapsed += async (sender, e) =>
+				try
 				{
-					try
+					await using AppDbContext db = await app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync(stopping);
+					int filled = await Database.MatchHistory.CatchUpFinishedMatches(db, cancellationToken: stopping);
+					if (filled > 0)
 					{
-						using (var scope = app.Services.CreateScope())
-						{
-							var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-							await using var db = await factory.CreateDbContextAsync();
-							await DailyStatsManager.SaveToDB(db);
-						}
+						app.Logger.LogInformation("Match history catch up filled {MatchCount} finished matches", filled);
 					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[timerTick dailystats] Exception: {ex}");
-					}
-					finally
-					{
-						timerTick.Start();
-					}
-				};
-				timerTick.Start();
-			}
-
-			// Pick up bans applied directly in the database.
-			{
-				System.Timers.Timer timerTick = new System.Timers.Timer(5000); // 5s tick
-				timerTick.AutoReset = false;
-				timerTick.Elapsed += async (sender, e) =>
+				}
+				catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
 				{
-					try
-					{
-						using (var scope = app.Services.CreateScope())
-						{
-							var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-							await using var db = await factory.CreateDbContextAsync();
-							await TokenRevocationManager.ReconcileBans(db);
-						}
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[timerTick tokenrevocation] Exception: {ex}");
-					}
-					finally
-					{
-						timerTick.Start();
-					}
-				};
-				timerTick.Start();
-			}
-
-			AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-			{
-				Console.ForegroundColor = ConsoleColor.Red;
-				Console.WriteLine("EXIT REQUESTED!");
-			};
-
-			// create a token
-			g_tokenGenerator = new JwtTokenGenerator(builder.Configuration);
-
-			// load daily stats
-			using (var scope = app.Services.CreateScope())
-			{
-				var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-				await using var db = await factory.CreateDbContextAsync();
-
-				// do a cleanup on startup
-				await DailyStatsManager.LoadFromDB(db);
-
-				// must happen before any token is issued or validated
-				await TokenRevocationManager.Initialize(factory, db);
-			}
-
-
-
-			CancellationToken stopping = app.Lifetime.ApplicationStopping;
+					app.Logger.LogWarning(ex, "Match history catch up failed");
+				}
+			});
 
 			AppDomain.CurrentDomain.ProcessExit += (_, _) =>
 			{
 				app.Logger.LogInformation("Exit requested");
 			};
+
+			if (accountsSettings.Enabled)
+			{
+				await AccountsSetup.SeedClients(app.Services, accountsSettings);
+				await ClientRegistry.SweepDisabledClients(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>());
+			}
 
 			app.Run();
 
@@ -2046,8 +1318,7 @@ namespace GenOnlineService
 			Console.ForegroundColor = origCol;
 		}
 
-		public static DateTime g_LastStartTime = DateTime.Now;
-		public static JwtTokenGenerator? g_tokenGenerator = null;
+		public static DateTime g_LastStartTime = DateTime.UtcNow;
 
 		public static void GlobalExceptionHandler(object sender, UnhandledExceptionEventArgs e)
 		{

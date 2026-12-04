@@ -36,6 +36,8 @@ internal sealed class AdminBrowser
 
 	public AccountsSettings Settings { get; }
 
+	public Task SeedClients() => AccountsSetup.SeedClients(m_services, Settings);
+
 	// What the service itself fetches over HTTP (its OAuth client's discovery and code exchange), answered by this pipeline: no cookies
 	public DelegatingHandler BackChannel() => new PipelineHandler(this);
 
