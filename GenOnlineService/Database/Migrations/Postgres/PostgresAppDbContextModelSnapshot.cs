@@ -2446,6 +2446,294 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("oauth_tokens", (string)null);
                 });
 
+            modelBuilder.Entity("PlayerGameStat", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("Game")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("game");
+
+                    b.Property<int>("BattleHonors")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("battle_honors");
+
+                    b.Property<int>("BuiltNuke")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("built_nuke");
+
+                    b.Property<int>("BuiltParticleCannon")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("built_particle_cannon");
+
+                    b.Property<int>("BuiltScud")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("built_scud");
+
+                    b.Property<int>("ChallengeMedals")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("challenge_medals");
+
+                    b.Property<int>("DesyncsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("desyncs_in_a_row");
+
+                    b.Property<int>("DisconsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("discons_in_a_row");
+
+                    b.Property<int>("GamesAsRandom")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_as_random");
+
+                    b.Property<int>("GamesInRowWithLastGeneral")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_in_row_with_last_general");
+
+                    b.Property<int>("LastGeneral")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("last_general");
+
+                    b.Property<int>("LossesInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("losses_in_a_row");
+
+                    b.Property<int>("MaxDesyncsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("max_desyncs_in_a_row");
+
+                    b.Property<int>("MaxDisconsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("max_discons_in_a_row");
+
+                    b.Property<int>("MaxLossesInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("max_losses_in_a_row");
+
+                    b.Property<int>("MaxQmWinsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("max_qm_wins_in_a_row");
+
+                    b.Property<int>("MaxWinsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("max_wins_in_a_row");
+
+                    b.Property<int>("QmWinsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("qm_wins_in_a_row");
+
+                    b.Property<int>("WinsInARow")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("wins_in_a_row");
+
+                    b.HasKey("UserId", "Game");
+
+                    b.ToTable("player_game_stats", (string)null);
+                });
+
+            modelBuilder.Entity("PlayerGeneralStat", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("Game")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("game");
+
+                    b.Property<short>("General")
+                        .HasColumnType("smallint")
+                        .HasColumnName("general");
+
+                    b.Property<int>("BuildingsBuilt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("buildings_built");
+
+                    b.Property<int>("BuildingsKilled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("buildings_killed");
+
+                    b.Property<int>("BuildingsLost")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("buildings_lost");
+
+                    b.Property<int>("CustomGames")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("custom_games");
+
+                    b.Property<int>("Desyncs")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("desyncs");
+
+                    b.Property<int>("Disconnects")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("disconnects");
+
+                    b.Property<int>("Duration")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("duration");
+
+                    b.Property<int>("Earnings")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("earnings");
+
+                    b.Property<int>("Games")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games");
+
+                    b.Property<int>("GamesOf2p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_2p");
+
+                    b.Property<int>("GamesOf3p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_3p");
+
+                    b.Property<int>("GamesOf4p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_4p");
+
+                    b.Property<int>("GamesOf5p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_5p");
+
+                    b.Property<int>("GamesOf6p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_6p");
+
+                    b.Property<int>("GamesOf7p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_7p");
+
+                    b.Property<int>("GamesOf8p")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("games_of_8p");
+
+                    b.Property<int>("Losses")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("losses");
+
+                    b.Property<int>("QuickMatches")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("quick_matches");
+
+                    b.Property<int>("Surrenders")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("surrenders");
+
+                    b.Property<int>("TechCaptured")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("tech_captured");
+
+                    b.Property<int>("UnitsBuilt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("units_built");
+
+                    b.Property<int>("UnitsKilled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("units_killed");
+
+                    b.Property<int>("UnitsLost")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("units_lost");
+
+                    b.Property<int>("Wins")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("wins");
+
+                    b.HasKey("UserId", "Game", "General");
+
+                    b.ToTable("player_general_stats", (string)null);
+                });
+
             modelBuilder.Entity("PlayerNetwork", b =>
                 {
                     b.Property<long>("UserID")
@@ -2652,6 +2940,26 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasDatabaseName("ix_player_reports_status_created_at");
 
                     b.ToTable("player_reports", (string)null);
+                });
+
+            modelBuilder.Entity("PlayerStat", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("Stats")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("stats");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("player_stats", (string)null);
                 });
 
             modelBuilder.Entity("Sanction", b =>
@@ -3287,29 +3595,6 @@ namespace GenOnlineService.Migrations.Postgres
                     b.HasKey("UserID", "Role", "Source");
 
                     b.ToTable("user_roles", (string)null);
-                });
-
-            modelBuilder.Entity("UserStatsEntry", b =>
-                {
-                    b.Property<long>("UserId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("UserId"));
-
-                    b.Property<string>("Stats")
-                        .IsRequired()
-                        .HasColumnType("longtext")
-                        .HasColumnName("stats")
-                        .UseCollation("utf8mb4_bin");
-
-                    b.HasKey("UserId");
-
-                    b.ToTable("user_stats_v2", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_user_stats_v2_stats_json_valid", "json_valid(`stats`)");
-                        });
                 });
 
             modelBuilder.Entity("UserUsernameHistory", b =>

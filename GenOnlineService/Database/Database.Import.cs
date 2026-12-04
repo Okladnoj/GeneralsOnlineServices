@@ -817,6 +817,45 @@ namespace Database
 			private async Task ConvertStats()
 			{
 				var line = Line("user_stats_v2", "player_general_stats, player_game_stats");
+
+				await foreach (var r in Rows(_source, "SELECT user_id, stats FROM user_stats_v2 ORDER BY user_id"))
+				{
+					line.Source++;
+					long userId = r.Long("user_id");
+					if (!KeepUserRow(line, userId, "user_stats_v2"))
+						continue;
+
+					string? stats = CleanJson(r.String("stats"));
+					if (!IsJsonObject(stats))
+					{
+						line.Drop("invalid JSON");
+						Findings.Add(ImportFindings.InvalidJson, $"user_stats_v2: stats of user {userId} is not a JSON object");
+						continue;
+					}
+
+					// The legacy service only ever ran Zero Hour, and a value that is not a whole number belongs to no stored stat
+					var values = JsonNode.Parse(stats!)!.AsObject()
+						.Select(p => (Key: int.TryParse(p.Key, NumberStyles.None, CultureInfo.InvariantCulture, out int key) ? key : -1, Value: p.Value is JsonValue v && v.TryGetValue(out int value) ? value : 0))
+						.Where(p => p.Key >= 0)
+						.Select(p => KeyValuePair.Create(p.Key, p.Value));
+					var (generals, game) = PlayerStatColumns.RowsOf(userId, ClientGames.ZeroHour, values);
+					if (generals.Count == 0 && game == null)
+					{
+						line.Drop("no stats");
+						continue;
+					}
+
+					line.Written++;
+					foreach (PlayerGeneralStat general in generals)
+					{
+						_writer?.Add(general);
+					}
+					if (game != null)
+					{
+						_writer?.Add(game);
+					}
+					_writer?.MaybeFlush();
+				}
 			}
 
 			private async Task ConvertDevices()

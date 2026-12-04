@@ -152,10 +152,10 @@ namespace GenOnlineService
 				if (matchEntry == null)
 					throw new InvalidOperationException($"MatchHistory entry not found for match ID {item.MatchId}.");
 
-				// The external leaderboard keeps one rating, the Zero Hour one, so a Generals match queued by an older release is dropped
-				if (matchEntry.game == ClientGames.Generals)
+				// The external leaderboard takes Zero Hour matches only, so any other match queued by an older release is dropped
+				if (!Database.MatchHistory.PublishesExternally(matchEntry.game, hasAi: false))
 				{
-					_logger.LogInformation("Match {MatchId} is a Generals match and is not published to the external leaderboard", item.MatchId);
+					_logger.LogInformation("Match {MatchId} is not a Zero Hour match and is not published to the external leaderboard", item.MatchId);
 					await using AppDbContext skipDb = await _dbFactory.CreateDbContextAsync(stoppingToken);
 					await Database.MatchHistory.MarkExternalPublicationSucceeded(skipDb, (ulong)item.MatchId, item.Attempt, stoppingToken);
 					return;

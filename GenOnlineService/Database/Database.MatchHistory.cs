@@ -1341,7 +1341,7 @@ namespace Database
 
 		// The external leaderboard does not take a game yet, so Generals is rated here and never published. A match with an
 		// AI goes to neither: it says nothing about how its players rank against each other
-		public static bool PublishesExternally(string game, bool hasAi) => !hasAi && game != ClientGames.Generals;
+		public static bool PublishesExternally(string? game, bool hasAi) => !hasAi && game == ClientGames.ZeroHour;
 
 		public static bool RatesLocally(string game, bool hasAi) => !hasAi && game == ClientGames.Generals;
 
@@ -1662,6 +1662,10 @@ namespace Database
 					return;
 
 				string game = ClientGames.RatedOf(lobby.Game);
+				// Only a 1v1 match changes ratings and leaderboards
+				if (!Elo.IsOneVsOne(members))
+					return;
+
 				await UpdateCurrentEloAsync(db, game, members);
 				await UpdatePeriodEloAndLeaderboardsAsync(db, game, members, lobby.TimeCreated.ToUniversalTime());
 			}
@@ -1692,7 +1696,7 @@ namespace Database
 
 					EloData A = dictElo[a.user_id];
 					EloData B = dictElo[b.user_id];
-					Elo.ApplyResult(ref A, ref B, a.won ? MatchResult.PlayerAWins : MatchResult.PlayerBWins);
+					Elo.ApplyResult(A, B, a.won, b.won);
 				}
 			}
 
@@ -1741,13 +1745,11 @@ namespace Database
 					if (a.user_id >= b.user_id)
 						continue;
 
-					MatchResult result = a.won ? MatchResult.PlayerAWins : MatchResult.PlayerBWins;
-
 					foreach (var period in new[] { daily, monthly, yearly })
 					{
 						EloData A = period[a.user_id];
 						EloData B = period[b.user_id];
-						Elo.ApplyResult(ref A, ref B, result);
+						Elo.ApplyResult(A, B, a.won, b.won);
 					}
 				}
 			}

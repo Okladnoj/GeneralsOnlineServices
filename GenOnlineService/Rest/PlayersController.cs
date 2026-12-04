@@ -215,6 +215,27 @@ namespace GenOnlineService.Rest
 			});
 		}
 
+		// Stats are per game: the caller's game unless the query names one, read from the database since finished matches update it there
+		[EndpointSummary("Reads the stats of a player.")]
+		[ApiQueryParameter("game", "string", "The game of the stats, the caller's game by default.", Enum = new[] { "zerohour", "generals" })]
+		[ProducesResponseType<PlayerStatsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/players/{userID:long}/stats")]
+		public async Task<IActionResult> GetStats(long userID)
+		{
+			(string? game, Failure? gameFailure) = LeaderboardArgs.ReadCallerGame(this);
+			if (gameFailure != null)
+			{
+				return RestResults.Fail(gameFailure.Value);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync(HttpContext.RequestAborted);
+			if (await Database.PublicPlayers.Get(db, userID) == null)
+			{
+				return RestResults.NotFound("user");
+			}
+			return RestResults.Ok(PlayerStatsResponse.Of(await Database.UserStats.GetPlayerStats(db, userID, game!)));
+		}
+
 		// Up to 100 players in one bulk read of the caller's game; unknown ids are left out
 		[EndpointSummary("Reads the stats of several players.")]
 		[ApiQueryParameter("game", "string", "The game of the stats, the caller's game by default.", Enum = new[] { "zerohour", "generals" })]

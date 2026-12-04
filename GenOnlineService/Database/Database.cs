@@ -89,7 +89,6 @@ public static class DbHelpers
 public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
-	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
 	public DbSet<UserUsernameHistory> UserUsernameHistory => Set<UserUsernameHistory>();
 	public DbSet<UserIdentity> Identities => Set<UserIdentity>();
 	public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
@@ -126,6 +125,9 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<GameSessionRow> GameSessions => Set<GameSessionRow>();
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
+	public DbSet<PlayerStat> PlayerStats => Set<PlayerStat>();
+	public DbSet<PlayerGeneralStat> PlayerGeneralStats => Set<PlayerGeneralStat>();
+	public DbSet<PlayerGameStat> PlayerGameStats => Set<PlayerGameStat>();
 	public DbSet<PlayerPreference> PlayerPreferences => Set<PlayerPreference>();
 	public DbSet<PlayerNetwork> PlayerNetwork => Set<PlayerNetwork>();
 	public DbSet<Device> Devices => Set<Device>();
@@ -194,6 +196,7 @@ public abstract partial class AppDbContext : DbContext
 
 	protected static void ConfigureJsonColumns(ModelBuilder modelBuilder, Action<PropertyBuilder> configure)
 	{
+		configure(modelBuilder.Entity<PlayerStat>().Property(e => e.Stats));
 		configure(modelBuilder.Entity<MatchPlayer>().Property(e => e.Details));
 		configure(modelBuilder.Entity<AuditLogEntry>().Property(e => e.Details));
 		configure(modelBuilder.Entity<ApplicationSetting>().Property(e => e.Value));
@@ -212,7 +215,6 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
-		modelBuilder.ApplyConfiguration(new UserStatsConfiguration());
 		if (this is MySqlAppDbContext)
 		{
 			// the look-alike key compares exactly, as on PostgreSQL, where the default MySQL collations ignore case and accents
@@ -250,6 +252,9 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new MatchIdWorkerConfiguration());
 		modelBuilder.ApplyConfiguration(new GameSessionRowConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerStatConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerGeneralStatConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerGameStatConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerPreferenceConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerNetworkConfiguration());
 		modelBuilder.ApplyConfiguration(new DeviceConfiguration());

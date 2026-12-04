@@ -32,21 +32,28 @@ namespace GenOnlineService
 
     public static class ExternalLeaderboardsClient
     {
-        private static IConfigurationSection GetExternalLeaderboardsConfigSection()
+		private static readonly ILogger s_log = AppLog.For(typeof(ExternalLeaderboardsClient));
+        private static IConfigurationSection GetExternalLeaderboardsConfigSection(IConfiguration? config)
         {
-            if (Program.g_Config == null)
+            if (config == null)
                 throw new Exception("Config not loaded");
 
-            IConfigurationSection configSection = Program.g_Config.GetSection("ExternalLeaderboards");
+            IConfigurationSection configSection = config.GetSection("ExternalLeaderboards");
             if (!configSection.Exists())
                 throw new Exception("ExternalLeaderboards section missing in config");
 
             return configSection;
         }
 
-        private static void GetExternalLeaderboardsPostConfig(out string postUrl, out string postToken)
+        // No ExternalLeaderboards section means the environment does not use the external leaderboards: match results
+        // are not queued and ratings come from the stored values. A section that is present must be complete.
+        public static bool IsConfigured(IConfiguration? config) => config?.GetSection("ExternalLeaderboards").Exists() == true;
+
+        public static bool IsConfigured() => IsConfigured(Program.g_Config);
+
+        private static void GetExternalLeaderboardsPostConfig(IConfiguration? config, out string postUrl, out string postToken)
         {
-            IConfigurationSection configSection = GetExternalLeaderboardsConfigSection();
+            IConfigurationSection configSection = GetExternalLeaderboardsConfigSection(config);
 
             string? sectionPostUrl = configSection.GetValue<string>("PostUrl");
             string? sectionPostToken = configSection.GetValue<string>("PostToken");
@@ -61,15 +68,9 @@ namespace GenOnlineService
             postToken = sectionPostToken;
         }
 
-        // No ExternalLeaderboards section means the environment does not use the external leaderboards: match results
-        // are not queued and ratings come from the stored values. A section that is present must be complete.
-        public static bool IsConfigured(IConfiguration? config) => config?.GetSection("ExternalLeaderboards").Exists() == true;
-
-        public static bool IsConfigured() => IsConfigured(Program.g_Config);
-
         private static void GetExternalLeaderboardsConfig(out string getUrl, out string getToken)
         {
-            IConfigurationSection configSection = GetExternalLeaderboardsConfigSection();
+            IConfigurationSection configSection = GetExternalLeaderboardsConfigSection(Program.g_Config);
 
             string? sectionGetUrl = configSection.GetValue<string>("GetUrl");
             string? sectionGetToken = configSection.GetValue<string>("GetToken");
@@ -95,32 +96,11 @@ namespace GenOnlineService
             };
         }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
 
-        private static SocketsHttpHandler CreateLeaderboardsHandler()
+        // Builds the shared client at startup, so a bad client certificate stops the service instead of the first match.
+        public static void InitializeAtStartup()
         {
-            return new SocketsHttpHandler()
-            {
-                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-                ConnectCallback = async (context, cancellationToken) =>
-                {
-                    var entry = await Dns.GetHostEntryAsync(context.DnsEndPoint.Host, AddressFamily.InterNetwork, cancellationToken);
-                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
-                    {
-                        NoDelay = true
-                    };
-
-                    try
-                    {
-                        await socket.ConnectAsync(entry.AddressList, context.DnsEndPoint.Port, cancellationToken);
-                        return new NetworkStream(socket, ownsSocket: true);
-                    }
-                    catch
-                    {
-                        socket.Dispose();
-                        throw;
-                    }
-                }
-            };
+            if (IsConfigured())
+                _ = g_LeaderboardsClient.Value;
         }
 
         internal static SocketsHttpHandler CreateLeaderboardsHandler(IConfiguration? config)
@@ -150,6 +130,9 @@ namespace GenOnlineService
                 }
             };
 
+            if (IsConfigured(config))
+                LeaderboardTls.Apply(handler, GetExternalLeaderboardsConfigSection(config).GetSection("Tls"), s_log);
+
             return handler;
         }
 
@@ -166,13 +149,60 @@ namespace GenOnlineService
             if (matchID <= 0)
                 throw new ArgumentOutOfRangeException(nameof(matchEntry), "Match ID must be greater than zero.");
 
+            GetExternalLeaderboardsPostConfig(config, out string postUrl, out string postToken);
+
+            // The external ingest endpoint must deduplicate repeated submissions by match_id.
+            string payloadJson = PayloadOf(matchEntry);
+
             string responseBody = string.Empty;
+
+            using (var request = new HttpRequestMessage(HttpMethod.Post, postUrl))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", postToken);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+
+                var sw = Stopwatch.StartNew();
+                using (HttpResponseMessage response = await client.SendAsync(request, cancellationToken))
+                {
+                    sw.Stop();
+
+                    s_log.LogDebug("External Match Ingest POST response for match {MatchId} received in {ElapsedMilliseconds} ms with status {StatusCode}", matchID, sw.ElapsedMilliseconds, response.StatusCode);
+
+                    responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        string errorBody = responseBody.Length <= 256 ? responseBody : responseBody[..256];
+                        throw new HttpRequestException(
+                            $"External Match Ingest returned {(int)response.StatusCode} ({response.StatusCode}): {errorBody}",
+                            null,
+                            response.StatusCode);
+                    }
+                }
+            }
 
             return responseBody;
         }
 
+        internal static string PayloadOf(MatchHistory_Entry matchEntry) => JsonSerializer.Serialize(matchEntry);
+
+        // The player endpoint, /api/players/{playerId}?league_id=<league>, answers {"data": {"<id>": {"overall", "season", "stats"}}}.
+        // Without a league it leaves out overall and season, which then count as no rating.
+        internal static EloData? ReadPlayerRating(string responseBody, long playerId)
+        {
+            EloRefreshResponse? result = JsonSerializer.Deserialize<EloRefreshResponse>(responseBody);
+            if (result?.data == null || !result.data.TryGetValue(playerId, out EloRefreshEntry? entry) || entry?.overall == null || entry.season == null)
+            {
+                return null;
+            }
+            return new EloData(entry.overall.rating, entry.season.rating, entry.overall.matches);
+        }
+
         public static async Task<EloData?> GetEloFromApi(long playerId)
         {
+            if (!IsConfigured())
+                return null;
+
             try
             {
                 GetExternalLeaderboardsConfig(out string getUrl, out string getToken);
@@ -191,30 +221,28 @@ namespace GenOnlineService
                         using (var response = await client.SendAsync(request))
                         {
                             sw.Stop();
-                            Console.WriteLine($"[INFO] External ELO API call for player {playerId} took {sw.ElapsedMilliseconds}ms (status: {response.StatusCode}).");
+                            s_log.LogDebug("External ELO API call for player {PlayerId} took {ElapsedMilliseconds} ms with status {StatusCode}", playerId, sw.ElapsedMilliseconds, response.StatusCode);
 
                             if (!response.IsSuccessStatusCode)
                             {
-                                Console.WriteLine($"[ERROR] External ELO API call failed for player {playerId} with status: {response.StatusCode}");
+                                s_log.LogError("External ELO API call failed for player {PlayerId} with status {StatusCode}", playerId, response.StatusCode);
                                 return null;
                             }
 
                             string responseBody = await response.Content.ReadAsStringAsync();
-                            var result = JsonSerializer.Deserialize<EloRefreshResponse>(responseBody);
-                            if (result?.data == null || !result.data.TryGetValue(playerId, out var entry))
+                            EloData? elo = ReadPlayerRating(responseBody, playerId);
+                            if (elo == null)
                             {
-                                Console.WriteLine($"[ERROR] External ELO API response for player {playerId} did not contain that player_id or could not be deserialized: {responseBody}");
-                                return null;
+                                s_log.LogError("External ELO API response for player {PlayerId} did not contain the ratings of that player or could not be deserialized", playerId);
                             }
-
-                            return new EloData(entry.overall.rating, entry.season.rating, entry.overall.matches);
+                            return elo;
                         }
                     }
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[ERROR] Exception during external ELO API call for player {playerId}: {ex.Message}");
+                s_log.LogError(ex, "Exception during external ELO API call for player {PlayerId}", playerId);
                 return null;
             }
         }

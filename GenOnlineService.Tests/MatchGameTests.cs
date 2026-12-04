@@ -45,8 +45,11 @@ public class MatchGameTests
 	}
 
 	[Fact]
-	public void TheExternalLeaderboardPayloadLeavesTheGameOut()
+	public void TheExternalLeaderboardPayloadCarriesTheGame()
 	{
+		string payload = ExternalLeaderboardsClient.PayloadOf(Entry(ClientGames.ZeroHour));
+		Assert.Contains("\"game\":\"zerohour\"", payload);
+		Assert.Contains("\"match_id\":1", payload);
 	}
 
 	[Theory]
@@ -169,9 +172,10 @@ public class MatchGameTests
 
 	[Theory]
 	[InlineData("zerohour", true)]
-	[InlineData("", true)]
+	[InlineData("", false)]
+	[InlineData(null, false)]
 	[InlineData("generals", false)]
-	public void OnlyGeneralsMatchesStayOffTheExternalLeaderboard(string game, bool published)
+	public void OnlyZeroHourMatchesGoToTheExternalLeaderboard(string? game, bool published)
 	{
 		Assert.Equal(published, Database.MatchHistory.PublishesExternally(game, hasAi: false));
 	}

@@ -17,12 +17,10 @@
 */
 using GenOnlineService;
 
-public enum MatchResult { PlayerAWins, PlayerBWins }
-
 public static class EloConfig
 {
     public static int BaseRating { get; } = 1000;
-    public static int KFactor { get; } = 24; // base for per game volatility, increases for first 10 matches, lower after that
+    public static int KFactor { get; } = 30;
 
     public static int EloExpansionValue_Standard = 50;
 	public static int EloExpansionValue_HighELO = 150;
@@ -59,28 +57,19 @@ public static class Elo
         return 1.0 / (1.0 + Math.Pow(10.0, (rb - ra) / 400.0));
     }
 
-    public static void ApplyResult(ref EloData playerDataA, ref EloData playerDataB, MatchResult result)
+    // Both players share the larger K, and each side is scored by its own win flag
+    public static void ApplyResult(EloData playerDataA, EloData playerDataB, bool aWon, bool bWon)
     {
+        int k = Math.Max(MatchK(playerDataA.NumMatches), MatchK(playerDataB.NumMatches));
         double ea = ExpectedScore(playerDataA.Rating, playerDataB.Rating);
-        double eb = 1.0 - ea;
-
-        double sa = result switch
-        {
-            MatchResult.PlayerAWins => 1.0,
-            MatchResult.PlayerBWins => 0.0,
-            _ => 0.5
-        };
-        double sb = 1.0 - sa;
-
-        int kA = DynamicK(EloConfig.KFactor, playerDataA.NumMatches);
-        int kB = DynamicK(EloConfig.KFactor, playerDataB.NumMatches);
-
-        playerDataA.Rating = playerDataA.Rating + (int)Math.Round(kA * (sa - ea));
-
-        playerDataB.Rating = playerDataB.Rating + (int)Math.Round(kB * (sb - eb));
+        int changeA = (int)Math.Round(k * ((aWon ? 1.0 : 0.0) - ea), MidpointRounding.AwayFromZero);
+        int changeB = (int)Math.Round(k * ((bWon ? 1.0 : 0.0) - (1.0 - ea)), MidpointRounding.AwayFromZero);
+        playerDataA.Rating += changeA;
+        playerDataB.Rating += changeB;
     }
 
-    // note: higher K for new players; dampen after 100 games
-    private static int DynamicK(int baseK, int games)
-        => games < 10 ? baseK * 2 : (games < 100 ? (int)(baseK * 1.25) : baseK);
+    public static bool IsOneVsOne(IReadOnlyList<MatchdataMemberModel> players)
+        => players.Count == 2 && (players[0].team == -1 || players[0].team != players[1].team);
+
+    private static int MatchK(int games) => games < 20 ? (int)(EloConfig.KFactor * 1.34) : EloConfig.KFactor;
 }
