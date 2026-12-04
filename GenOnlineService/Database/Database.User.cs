@@ -17,9 +17,9 @@
 */
 
 using GenOnlineService;
+using GenOnlineService.Names;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using System.Text.Json;
 
 public class UserDevice
 {
@@ -39,54 +39,99 @@ public class UserDevice
 public static class UserStates
 {
 	public const string Active = "active";
+	public const string Blocked = "blocked";
+	public const string Deactivated = "deactivated";
+}
+
+public static class IdentityProviders
+{
+	public const string Steam = "steam";
+	public const string Discord = "discord";
+	public const string Google = "google";
+	public const string GameReplays = "gamereplays";
+}
+
+public static class NameNormalizer
+{
 }
 
 // identity columns follow ASP.NET Core Identity so identity work can map onto them
 public class User
 {
+	public const int UsernameMaxLength = 32;
+	public const int EmailMaxLength = 254;
 
 	public Int64 ID { get; set; }
 	public EAccountType AccountType { get; set; } = EAccountType.Unknown;
-
-	// Steam, only present if AccountType is Steam
-	public Int64? SteamID { get; set; } = -1;
-
-	// Discord, only present if AccountType is Discord
-	public Int64? DiscordID { get; set; } = -1;
-	public string? DiscordUsername { get; set; } = String.Empty;
-
-	// GameReplays, only present if AccountType is GameReplays
-	public Int64? GameReplaysID { get; set; } = -1;
-	public string? GameReplaysUsername { get; set; } = String.Empty;
 
 
 	public string? DisplayName { get; set; } = "";
 	public DateTime LastLogin { get; set; } = DateTime.UnixEpoch;
 	public string? LastIPAddress { get; set; } = String.Empty;
-	public KnownClients.EKnownClients ClientID { get; set; } = KnownClients.EKnownClients.custom_third_party_client;
 
 	// Gameplay Favorites
 	public int FavoriteColor { get; set; } = -1;
 	public int FavoriteSide { get; set; } = -1;
-	public string? FavoriteMap { get; set; } = String.Empty;
-	public int FavoriteStartingMoney { get; set; } = -1;
-	public bool LimitSuperweapons { get; set; } = false;
 
 	// User Permissions
 	public bool IsAdmin { get; set; } = false;
 	public bool IsBanned { get; set; } = false;
-
-	// ELO
-	public int EloRating { get; set; } = EloConfig.BaseRating;
-	public int MonthlyEloRating { get; set; } = EloConfig.BaseRating;
-	public int EloNumberOfMatches { get; set; } = 0;
 
 	// Bans
 	public string? BanReason { get; set; } = String.Empty;
 	public string? BannedBy { get; set; } = String.Empty;
 	public string? BanVerifiedBy { get; set; } = String.Empty;
 	public string? BanAliases { get; set; } = String.Empty;
+	public string Username { get; set; } = String.Empty;
+	public string UsernameNormalized { get; set; } = String.Empty;
+
+	// The display name is not unique; the 4-digit tag makes Name#tag unique (DisplayNames)
+	public int NameTag { get; set; }
+
+	// The plugin's look-alike key of Username (NameKey.Of), unique with NameTag. AppDbContext writes it on every save.
+	public string NameKey { get; set; } = String.Empty;
+	public string? Email { get; set; }
+	public string? EmailNormalized { get; set; }
+	public DateTime? EmailConfirmedAt { get; set; }
+
+	public string? PasswordHash { get; set; }
+
+	public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
+	// The TOTP key, encrypted with Data Protection; null without an authenticator app
+	public string? AuthenticatorKey { get; set; }
 	public string State { get; set; } = UserStates.Active;
+	public bool TwoFactorEnabled { get; set; }
+	public DateTime? LockoutEndAt { get; set; }
+	public int FailedSignInCount { get; set; }
+	public DateTime CreatedAt { get; set; } = DateTime.UnixEpoch;
+	public DateTime UpdatedAt { get; set; } = DateTime.UnixEpoch;
+	public DateTime? LastSignInAt { get; set; }
+	public DateTime? RenamedAt { get; set; }
+
+	// When the player was asked to choose a name (a provider sign-up, or staff reset an inappropriate one); null once chosen
+	public DateTime? NameRequiredAt { get; set; }
+}
+
+public class UserUsernameHistory
+{
+	public Int64 ID { get; set; }
+	public Int64 UserID { get; set; }
+	public string Username { get; set; } = String.Empty;
+
+	public int? NameTag { get; set; }
+	public DateTime ChangedAt { get; set; } = DateTime.UnixEpoch;
+
+	public string ChangedBy { get; set; } = String.Empty;
+}
+
+public class UserIdentity
+{
+	public Int64 ID { get; set; }
+	public Int64 UserID { get; set; }
+	public string Provider { get; set; } = String.Empty;
+	public string ExternUid { get; set; } = String.Empty;
+	public DateTime CreatedAt { get; set; } = DateTime.UnixEpoch;
+	public DateTime? LastUsedAt { get; set; }
 }
 
 public class UserLobbyPreferences
@@ -132,33 +177,127 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
 
 		// prim key
 		builder.HasKey(e => e.ID);
+		builder.HasIndex(e => new { e.UsernameNormalized, e.NameTag }).IsUnique().HasDatabaseName("ux_users_username_normalized_name_tag");
+		// closes the race between two look-alike names on one tag, which the code checks cannot
+		builder.HasIndex(e => new { e.NameKey, e.NameTag }).IsUnique().HasDatabaseName("ux_users_name_key_name_tag");
+		// the address is the password account's login identifier, so it is unique per account (like a provider id); the
+		// mailbox it belongs to may be shared, and only a ban holds a mailbox (IdentifierHashes)
+		builder.HasIndex(e => e.EmailNormalized).IsUnique().HasDatabaseName("ux_users_email_normalized");
+		builder.HasIndex(e => new { e.LastSignInAt, e.ID }).IsDescending(true, true).HasDatabaseName("ix_users_last_sign_in_at");
+		builder.HasIndex(e => new { e.CreatedAt, e.ID }).HasDatabaseName("ix_users_created_at");
 
-		builder.Property(e => e.ID).HasColumnName("user_id");
+		builder.Property(e => e.ID).HasColumnName("id").ValueGeneratedOnAdd();
+		builder.Property(e => e.Username).HasColumnName("username").HasMaxLength(User.UsernameMaxLength);
+		builder.Property(e => e.UsernameNormalized).HasColumnName("username_normalized").HasMaxLength(User.UsernameMaxLength);
+		builder.Property(e => e.NameTag).HasColumnName("name_tag");
+		builder.Property(e => e.NameKey).HasColumnName("name_key").HasMaxLength(NameKey.MaxLength);
+		builder.Property(e => e.Email).HasColumnName("email").HasMaxLength(User.EmailMaxLength);
+		builder.Property(e => e.EmailNormalized).HasColumnName("email_normalized").HasMaxLength(User.EmailMaxLength);
+		builder.Property(e => e.EmailConfirmedAt).HasColumnName("email_confirmed_at");
+		builder.Property(e => e.PasswordHash).HasColumnName("password_hash").HasMaxLength(255);
+		builder.Property(e => e.SecurityStamp).HasColumnName("security_stamp").HasMaxLength(64);
+		builder.Property(e => e.AuthenticatorKey).HasColumnName("authenticator_key").HasMaxLength(512);
+		builder.Property(e => e.State).HasColumnName("state").HasMaxLength(16);
+		builder.Property(e => e.TwoFactorEnabled).HasColumnName("two_factor_enabled");
+		builder.Property(e => e.LockoutEndAt).HasColumnName("lockout_end_at");
+		builder.Property(e => e.FailedSignInCount).HasColumnName("failed_sign_in_count");
+		builder.Property(e => e.CreatedAt).HasColumnName("created_at");
+		builder.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+		builder.Property(e => e.LastSignInAt).HasColumnName("last_sign_in_at");
+		builder.Property(e => e.RenamedAt).HasColumnName("renamed_at");
+		builder.Property(e => e.NameRequiredAt).HasColumnName("name_required_at");
+	}
+}
 
-		builder.Property(e => e.AccountType).HasColumnName("account_type");
-		builder.Property(e => e.SteamID).HasColumnName("steam_id");
-		builder.Property(e => e.DiscordID).HasColumnName("discord_id");
-		builder.Property(e => e.DiscordUsername).HasColumnName("discord_username").HasColumnType("varchar(32)"); ;
-		builder.Property(e => e.GameReplaysID).HasColumnName("gamereplays_id");
-		builder.Property(e => e.GameReplaysUsername).HasColumnName("gamereplays_username").HasColumnType("varchar(32)"); ;
-		builder.Property(e => e.DisplayName).HasColumnName("displayname").HasColumnType("varchar(32)"); ;
-		builder.Property(e => e.LastLogin).HasColumnName("lastlogin").HasColumnType("datetime(6)");
-		builder.Property(e => e.LastIPAddress).HasColumnName("last_ip").HasColumnType("varchar(45)"); ;
-		builder.Property(e => e.ClientID).HasColumnName("client_id");
-		builder.Property(e => e.FavoriteColor).HasColumnName("favorite_color");
-		builder.Property(e => e.FavoriteSide).HasColumnName("favorite_side");
-		builder.Property(e => e.FavoriteMap).HasColumnName("favorite_map").HasColumnType("varchar(128)"); ;
-		builder.Property(e => e.FavoriteStartingMoney).HasColumnName("favorite_starting_money");
-		builder.Property(e => e.LimitSuperweapons).HasColumnName("favorite_limit_superweapons");
-		builder.Property(e => e.IsAdmin).HasColumnName("admin");
-		builder.Property(e => e.IsBanned).HasColumnName("banned");
-		builder.Property(e => e.EloRating).HasColumnName("elo_rating");
-		builder.Property(e => e.MonthlyEloRating).HasColumnName("monthly_elo_rating");
-		builder.Property(e => e.EloNumberOfMatches).HasColumnName("elo_num_matches");
-		builder.Property(e => e.BanReason).HasColumnName("ban_reason").HasColumnType("varchar(128)"); ;
-		builder.Property(e => e.BannedBy).HasColumnName("banned_by").HasColumnType("varchar(50)"); ;
-		builder.Property(e => e.BanVerifiedBy).HasColumnName("ban_verified_by").HasColumnType("varchar(50)"); ;
-		builder.Property(e => e.BanAliases).HasColumnName("ban_aliases").HasColumnType("varchar(50)"); ;
+public class UserUsernameHistoryConfiguration : IEntityTypeConfiguration<UserUsernameHistory>
+{
+	public void Configure(EntityTypeBuilder<UserUsernameHistory> builder)
+	{
+		builder.ToTable("user_username_history");
+
+		builder.HasKey(e => e.ID);
+		builder.HasIndex(e => e.UserID).HasDatabaseName("ix_user_username_history_user_id");
+
+		builder.Property(e => e.ID).HasColumnName("id").ValueGeneratedOnAdd();
+		builder.Property(e => e.UserID).HasColumnName("user_id");
+		builder.Property(e => e.Username).HasColumnName("username").HasMaxLength(User.UsernameMaxLength);
+		builder.Property(e => e.NameTag).HasColumnName("name_tag");
+		builder.Property(e => e.ChangedAt).HasColumnName("changed_at");
+		builder.Property(e => e.ChangedBy).HasColumnName("changed_by").HasMaxLength(64);
+	}
+}
+
+// A two-factor recovery code of a password account: only its SHA-256, and when it was used
+public class UserRecoveryCode
+{
+	public Int64 ID { get; set; }
+	public Int64 UserID { get; set; }
+	public string CodeHash { get; set; } = String.Empty;
+	public DateTime CreatedAt { get; set; }
+	public DateTime? UsedAt { get; set; }
+}
+
+public class UserRecoveryCodeConfiguration : IEntityTypeConfiguration<UserRecoveryCode>
+{
+	public void Configure(EntityTypeBuilder<UserRecoveryCode> builder)
+	{
+		builder.ToTable("user_recovery_codes");
+
+		builder.HasKey(e => e.ID);
+		builder.HasIndex(e => e.UserID).HasDatabaseName("ix_user_recovery_codes_user_id");
+
+		builder.Property(e => e.ID).HasColumnName("id").ValueGeneratedOnAdd();
+		builder.Property(e => e.UserID).HasColumnName("user_id");
+		builder.Property(e => e.CodeHash).HasColumnName("code_hash").HasMaxLength(64);
+		builder.Property(e => e.CreatedAt).HasColumnName("created_at");
+		builder.Property(e => e.UsedAt).HasColumnName("used_at");
+	}
+}
+
+// A version of a document the player agreed to: rules or terms. Add-only; the key keeps each version once.
+public class UserAgreement
+{
+	public const int DocumentMaxLength = 16;
+
+	public Int64 UserID { get; set; }
+	public string Document { get; set; } = String.Empty;
+	public string Version { get; set; } = String.Empty;
+	public DateTime AgreedAt { get; set; }
+}
+
+public class UserAgreementConfiguration : IEntityTypeConfiguration<UserAgreement>
+{
+	public void Configure(EntityTypeBuilder<UserAgreement> builder)
+	{
+		builder.ToTable("user_agreements");
+
+		builder.HasKey(e => new { e.UserID, e.Document, e.Version });
+		builder.HasOne<User>().WithMany().HasForeignKey(e => e.UserID).OnDelete(DeleteBehavior.Cascade);
+
+		builder.Property(e => e.UserID).HasColumnName("user_id");
+		builder.Property(e => e.Document).HasColumnName("document").HasMaxLength(UserAgreement.DocumentMaxLength);
+		builder.Property(e => e.Version).HasColumnName("version").HasMaxLength(GenOnlineService.Identity.AgreementDocument.VersionMaxLength);
+		builder.Property(e => e.AgreedAt).HasColumnName("agreed_at");
+	}
+}
+
+public class UserIdentityConfiguration : IEntityTypeConfiguration<UserIdentity>
+{
+	public void Configure(EntityTypeBuilder<UserIdentity> builder)
+	{
+		builder.ToTable("identities");
+
+		builder.HasKey(e => e.ID);
+		builder.HasIndex(e => new { e.Provider, e.ExternUid }).IsUnique().HasDatabaseName("ux_identities_provider_extern_uid");
+		// one identity per provider per user, so two upstream accounts can never both land on one user
+		builder.HasIndex(e => new { e.UserID, e.Provider }).IsUnique().HasDatabaseName("ux_identities_user_id_provider");
+
+		builder.Property(e => e.ID).HasColumnName("id").ValueGeneratedOnAdd();
+		builder.Property(e => e.UserID).HasColumnName("user_id");
+		builder.Property(e => e.Provider).HasColumnName("provider").HasMaxLength(32);
+		builder.Property(e => e.ExternUid).HasColumnName("extern_uid").HasMaxLength(128);
+		builder.Property(e => e.CreatedAt).HasColumnName("created_at");
+		builder.Property(e => e.LastUsedAt).HasColumnName("last_used_at");
 	}
 }
 
@@ -240,17 +379,10 @@ namespace Database
 			}
 		}
 	}
+	public readonly record struct StaffPlayerRow(long ID, string Name, int NameTag, string State, DateTime CreatedAt, DateTime? LastSignInAt);
 
 	public static class Users
 	{
-		private static readonly Func<AppDbContext, long, Task<EloData?>> GetEloData =
-				EF.CompileAsyncQuery(
-					(AppDbContext db, long userId) =>
-						db.Users
-						  .Where(u => u.ID == userId)
-						  .Select(u => new EloData(u.EloRating, u.MonthlyEloRating, u.EloNumberOfMatches))
-						  .FirstOrDefault()
-				);
 
 		private static readonly Func<AppDbContext, long, Task<bool>> _isUserAdminQuery =
 			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
@@ -258,14 +390,6 @@ namespace Database
 				  .AsNoTracking()
 				  .Where(u => u.ID == userId)
 				  .Select(u => u.IsAdmin)
-				  .FirstOrDefault());
-
-		private static readonly Func<AppDbContext, long, Task<bool>> _isUserBannedQuery =
-			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
-				db.Users
-				  .AsNoTracking()
-				  .Where(u => u.ID == userId)
-				  .Select(u => u.IsBanned)
 				  .FirstOrDefault());
 
 		private static readonly Func<AppDbContext, long, Task<UserBanStatus?>> _getUserBanStatusQuery =
@@ -280,15 +404,6 @@ namespace Database
 				  })
 				  .FirstOrDefault());
 
-		private static readonly Func<AppDbContext, long, Task<string?>> _getDisplayNameQuery =
-				EF.CompileAsyncQuery((AppDbContext db, long userId) =>
-					db.Users
-					  .AsNoTracking()
-					  .Where(u => u.ID == userId)
-					  .Select(u => u.DisplayName)
-					  .FirstOrDefault()
-				);
-
 		private static readonly Func<AppDbContext, List<long>, IAsyncEnumerable<User>> _getUsersByIds =
 		EF.CompileAsyncQuery(
 			(AppDbContext db, List<long> ids) =>
@@ -300,32 +415,22 @@ namespace Database
 					  DisplayName = u.DisplayName
 				  })
 		);
+		private static readonly ILogger s_log = AppLog.For(typeof(Users));
 
-		private static readonly Func<AppDbContext, long, Task<UserLobbyPreferences?>> _getUserLobbyPreferencesQuery =
-			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
-				db.Users
-				  .AsNoTracking()
-				  .Where(u => u.ID == userId)
-				  .Select(u => new UserLobbyPreferences
-				  {
-					  favorite_color = u.FavoriteColor,
-					  favorite_side = u.FavoriteSide,
-					  favorite_map = u.FavoriteMap ?? String.Empty,
-					  favorite_starting_money = u.FavoriteStartingMoney,
-					  favorite_limit_superweapons = u.LimitSuperweapons
-				  })
-				  .FirstOrDefault()
-			);
+		private const int FavoriteMapMaxLength = 128;
 
-		private static readonly Func<AppDbContext, List<long>, IAsyncEnumerable<User>> _compiledBulkQuery =
-			EF.CompileAsyncQuery(
-				(AppDbContext db, List<long> ids) =>
-					db.Users.Where(u => ids.Contains(u.ID))
-			);
+		// Another account already uses this exact address (the login identifier). The mailbox may be shared; erased accounts
+		// keep no address, and provider accounts have none, so neither holds one.
+		public static Task<bool> AddressHeldByOther(AppDbContext db, string? normalizedEmail, Int64 userID, CancellationToken cancellationToken = default)
+		{
+			if (normalizedEmail == null)
+			{
+				return Task.FromResult(false);
+			}
+			return db.Users.AsNoTracking().AnyAsync(u => u.EmailNormalized == normalizedEmail && u.ID != userID, cancellationToken);
+		}
 
-
-		public static async Task<Dictionary<long, EloData>> GetBulkELOData(
-	AppDbContext db, List<long> userIds)
+		public static async Task<Dictionary<long, EloData>> GetBulkELOData(AppDbContext db, List<long> userIds, string game)
 		{
 			Dictionary<long, EloData> results = new();
 
@@ -334,26 +439,51 @@ namespace Database
 
 			try
 			{
-				// Execute compiled query
-				await foreach (var u in _compiledBulkQuery(db, userIds))
-				{
-					results[u.ID] = new EloData(u.EloRating, u.MonthlyEloRating, u.EloNumberOfMatches);
-				}
-
-				// Fill missing users with defaults
-				foreach (var id in userIds)
-				{
-					if (!results.ContainsKey(id))
-						results[id] = new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
-				}
+				results = await PlayerRatings.GetBulk(db, userIds, game);
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] GetBulkELOData failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "GetBulkELOData failed");
+			}
+
+			foreach (long id in userIds)
+			{
+				if (!results.ContainsKey(id))
+					results[id] = new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
 			}
 
 			return results;
+		}
+
+		public static async Task<User> Create(AppDbContext db, string username, Int64? userId = null)
+		{
+			DateTime now = DateTime.UtcNow;
+			var user = new User
+			{
+				Username = username,
+				CreatedAt = now,
+				UpdatedAt = now
+			};
+			if (userId != null)
+			{
+				user.ID = userId.Value;
+			}
+
+			for (int attempt = 1; ; attempt++)
+			{
+				await DisplayNames.AssignNewUser(db, user, attempt);
+				db.Users.Add(user);
+				try
+				{
+					await db.SaveChangesAsync();
+					return user;
+				}
+				catch (DbUpdateException ex) when (DbHelpers.IsUniqueViolation(ex) && attempt < DisplayNames.NewUserAttempts)
+				{
+					// a look-alike sign-up took the same tag at the same moment, so pick another
+					db.Entry(user).State = EntityState.Detached;
+				}
+			}
 		}
 
 
@@ -433,20 +563,6 @@ namespace Database
 			return dict;
 		}
 
-		public static async Task<bool> IsUserBanned(AppDbContext db, long userId)
-		{
-			try
-			{
-				return await _isUserBannedQuery(db, userId);
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] IsUserBanned failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-				return false;
-			}
-		}
-
 		public static async Task<UserBanStatus?> GetUserBanStatus(AppDbContext db, long userId)
 		{
 			try
@@ -461,17 +577,20 @@ namespace Database
 			}
 		}
 
+		public static async Task<bool> Exists(AppDbContext db, long userId)
+		{
+			return await db.Users.AsNoTracking().AnyAsync(u => u.ID == userId);
+		}
 
 		public static async Task<string> GetDisplayName(AppDbContext db, long userId)
 		{
 			try
 			{
-				return await _getDisplayNameQuery(db, userId) ?? string.Empty;
+				return await db.Users.AsNoTracking().Where(u => u.ID == userId).Select(u => u.Username).FirstOrDefaultAsync() ?? string.Empty;
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] GetDisplayName failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "GetDisplayName failed");
 				return string.Empty;
 			}
 		}
@@ -480,49 +599,69 @@ namespace Database
 		{
 			try
 			{
-				return await _getUserLobbyPreferencesQuery(db, userId);
+				PlayerPreference? row = await db.PlayerPreferences.AsNoTracking().FirstOrDefaultAsync(p => p.UserID == userId);
+				if (row == null)
+				{
+					return new UserLobbyPreferences();
+				}
+
+				return new UserLobbyPreferences
+				{
+					favorite_color = row.Color ?? -1,
+					favorite_side = row.Side ?? -1,
+					favorite_map = row.Map ?? String.Empty,
+					favorite_starting_money = row.StartingMoney ?? -1,
+					favorite_limit_superweapons = row.LimitSuperweapons ?? false
+				};
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] GetUserLobbyPreferences failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "GetUserLobbyPreferences failed");
 				return null;
 			}
 		}
 
-		// TODO_EFCORE: check all queries, determine which ones should be moved to precompiled query
-		public static async Task SetFavorite_LimitSuperweapons(
-			AppDbContext db,
-			long userId,
-			bool bLimitSuperweapons)
+		private static async Task SetPreference(AppDbContext db, long userId, Action<PlayerPreference> apply, string operation)
 		{
-			try
+			for (int attempt = 0; attempt < 2; attempt++)
 			{
-				// TODO_EFCORE: Check all sets, some may want to be execute update instead of db.SaveChangesAsync(); as this requires a lookup first
-				await db.Users.Where(u => u.ID == userId).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.LimitSuperweapons, bLimitSuperweapons));
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetFavorite_LimitSuperweapons failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				try
+				{
+					PlayerPreference? row = await db.PlayerPreferences.AsTracking().FirstOrDefaultAsync(p => p.UserID == userId);
+					if (row == null)
+					{
+						row = new PlayerPreference { UserID = userId };
+						db.PlayerPreferences.Add(row);
+					}
+
+					apply(row);
+					row.UpdatedAt = DateTime.UtcNow;
+					await db.SaveChangesAsync();
+					return;
+				}
+				catch (DbUpdateException ex) when (attempt == 0 && DbHelpers.IsUniqueViolation(ex))
+				{
+					// A concurrent call created the row first, so the second attempt updates it
+					db.ChangeTracker.Clear();
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "{Operation} failed", operation);
+					db.ChangeTracker.Clear();
+					return;
+				}
 			}
 		}
 
-
-		public static async Task SetFavorite_Map(
-			AppDbContext db,
-			long userId,
-			string strMap)
+		public static Task SetFavorite_LimitSuperweapons(AppDbContext db, long userId, bool bLimitSuperweapons)
 		{
-			try
-			{
-				await db.Users.Where(u => u.ID == userId).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.FavoriteMap, strMap));
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetFavorite_Map failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
+			return SetPreference(db, userId, p => p.LimitSuperweapons = bLimitSuperweapons, "SetFavorite_LimitSuperweapons");
+		}
+
+		public static Task SetFavorite_Map(AppDbContext db, long userId, string strMap)
+		{
+			string cleanMap = TextSanitizer.Clean(strMap, FavoriteMapMaxLength);
+			return SetPreference(db, userId, p => p.Map = cleanMap, "SetFavorite_Map");
 		}
 
 		public static async Task UpdateLastLoginData(AppDbContext db, long userId, string ipAddr)
@@ -543,21 +682,9 @@ namespace Database
 			}
 		}
 
-
-		public static async Task SetFavorite_StartingMoney(
-			AppDbContext db,
-			long userId,
-			int startingMoney)
+		public static Task SetFavorite_StartingMoney(AppDbContext db, long userId, int startingMoney)
 		{
-			try
-			{
-				await db.Users.Where(u => u.ID == userId).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.FavoriteStartingMoney, startingMoney));
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetFavorite_StartingMoney failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
+			return SetPreference(db, userId, p => p.StartingMoney = startingMoney, "SetFavorite_StartingMoney");
 		}
 
 		public static async Task SetFavorite_Side(
@@ -618,21 +745,43 @@ namespace Database
 			}
 		}
 
-		public static async Task SaveELOData(
-			AppDbContext db,
-			long userId,
-			EloData newEloData,
-			CancellationToken cancellationToken = default)
+		// The external leaderboard rates Zero Hour only, so this is the Zero Hour rating
+		public static async Task<EloData> GetELOData(AppDbContext db, long userId)
 		{
 			try
 			{
-				await db.Users
-					.Where(u => u.ID == userId)
-					.ExecuteUpdateAsync(setters => setters
-						.SetProperty(u => u.EloRating, newEloData.Rating)
-						.SetProperty(u => u.MonthlyEloRating, newEloData.MonthlyRating)
-						.SetProperty(u => u.EloNumberOfMatches, newEloData.NumMatches),
-						cancellationToken);
+				var apiElo = await ExternalLeaderboardsClient.GetEloFromApi(userId);
+				if (apiElo != null)
+				{
+					// The stored rating is the fallback when the external API is unavailable
+					await SaveELOData(db, userId, ClientGames.ZeroHour, apiElo);
+					return apiElo;
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "GetELOData API call failed");
+			}
+
+			try
+			{
+				Dictionary<long, EloData> stored = await PlayerRatings.GetBulk(db, new List<long> { userId }, ClientGames.ZeroHour);
+				if (stored.TryGetValue(userId, out EloData? result))
+					return result;
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "GetELOData fallback failed");
+			}
+
+			return new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
+		}
+
+		public static async Task SaveELOData(AppDbContext db, long userId, string game, EloData newEloData, CancellationToken cancellationToken = default)
+		{
+			try
+			{
+				await PlayerRatings.Save(db, userId, game, newEloData, cancellationToken);
 			}
 			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 			{
@@ -640,44 +789,8 @@ namespace Database
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] SaveELOData failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "SaveELOData failed");
 			}
-		}
-
-		public static async Task<EloData> GetELOData(AppDbContext db, long userId)
-		{
-			try
-			{
-				// Try fetching from the external API
-				var apiElo = await ExternalLeaderboardsClient.GetEloFromApi(userId);
-				if (apiElo != null)
-				{
-					// Persist retrieved rating to DB asynchronously for fallback
-					await SaveELOData(db, userId, apiElo);
-					return apiElo;
-				}
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetELOData API call failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			try
-			{
-				// Fall back to database ELO
-				var result = await GetEloData(db, userId);
-				if (result != null)
-					return result;
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetELOData fallback failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			return new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
 		}
 
 		public static async Task<bool> SaveExternalELOData(AppDbContext db, long userId, EloData newEloData, CancellationToken cancellationToken = default)

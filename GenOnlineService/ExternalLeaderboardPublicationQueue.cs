@@ -91,6 +91,16 @@ namespace GenOnlineService
 			{
 				stoppingToken.ThrowIfCancellationRequested();
 
+				bool claimed;
+				await using (AppDbContext claimDb = await _dbFactory.CreateDbContextAsync(stoppingToken))
+				{
+					claimed = await Database.MatchHistory.ClaimExternalPublication(claimDb, item, DateTime.UtcNow, c_ClaimLease, stoppingToken);
+				}
+				if (!claimed)
+				{
+					continue;
+				}
+
 				try
 				{
 					await PublishItem(item, stoppingToken);
@@ -101,17 +111,28 @@ namespace GenOnlineService
 				}
 				catch (Exception ex)
 				{
-					Console.WriteLine($"[ERROR] External publication bookkeeping failed for match {item.MatchId}: {ex}");
-					SentrySdk.CaptureException(ex);
+					_logger.LogError(ex, "External publication bookkeeping failed for match {MatchId}", item.MatchId);
 					throw;
 				}
 			}
+
+			await RecordBacklogAge(stoppingToken);
 			return pending.Count;
 		}
 
 		// separate from publishing so a telemetry query failure never blocks it
 		private async Task RecordBacklogAge(CancellationToken stoppingToken)
 		{
+			try
+			{
+				await using AppDbContext db = await _dbFactory.CreateDbContextAsync(stoppingToken);
+				DateTime? oldest = await Database.MatchHistory.GetOldestUnpublishedMatchTime(db, stoppingToken);
+				AppMetrics.RecordExternalPublicationBacklogAge(oldest is { } finishedAt ? DateTime.UtcNow - finishedAt : TimeSpan.Zero);
+			}
+			catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+			{
+				_logger.LogWarning(ex, "External publication backlog age could not be read");
+			}
 		}
 
 		private async Task PublishItem(

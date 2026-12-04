@@ -86,8 +86,9 @@ namespace GenOnlineService
 		}
 	}
 
-	public class Lobby
+	public partial class Lobby
 	{
+
 		public Int64 LobbyID { get; private set; } = -1;
 		public Int64 Owner { get; private set; } = -1;
 		public string Name { get; private set; } = "";
@@ -606,13 +607,9 @@ namespace GenOnlineService
 		public double GetLatitude() { return m_dHostLatitude; }
 		public double GetLongitude() { return m_dHostLongitude; }
 
-		public async Task SetMatchID(UInt64 a_matchID)
+		public Task SetMatchID(UInt64 a_matchID)
 		{
-#if DEBUG
-			MatchID = 123456;
-#else
 			MatchID = a_matchID;
-#endif
 
 			// Reported outcomes are per-match, not per-lobby. Nothing guards a lobby from entering INGAME
 			// more than once, so drop anything carried over from a previous match on this lobby.
@@ -627,29 +624,8 @@ namespace GenOnlineService
 				}
 			}
 
-			// for each member, if this is QM, and they havent played 10 games, flag it for review, its a new user
-			if (LobbyType == ELobbyType.QuickMatch)
-			{
-				foreach (LobbyMember member in Members)
-				{
-					if (member != null)
-					{
-						var shared = GenOnlineService.WebSocketManager.GetSharedDataForUser(member.UserID);
-						if (shared != null)
-						{
-							if (shared.GameStats.EloMatches < 10)
-							{
-								using var scope = ServiceLocator.Services.CreateScope();
-								var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-								await using var db = await factory.CreateDbContextAsync();
-								await Database.AntiCheat.FlagAccountForReview_NewAccount_FirstMatches(db, member.UserID, MatchID);
-							}
-						}
-					}
-				}
-			}
-
 			DirtyRetransmit();
+			return Task.CompletedTask;
 		}
 
 		// NOTE: Do not use Members.Length on a lobby. It will include empty slots. Use NumCurrentPlayers instead
@@ -699,8 +675,15 @@ namespace GenOnlineService
 		public string Password { get; private set; } = String.Empty;
 
 		public bool AllowObservers { get; private set; } = false;
+
+		// A quick match of one human against a bot runner, which never rates and where the bot always plays the GLA Stealth General
+		public bool IsBotOpponent { get; private set; } = false;
+
 		public UInt32 ExeCRC { get; private set; } = 0;
 		public UInt32 IniCRC { get; private set; } = 0;
+
+		[JsonIgnore]
+		public string Game { get; private set; } = String.Empty;
 
 		public Int16 NetworkRoomID { get; private set; } = -1;
 
@@ -721,7 +704,11 @@ namespace GenOnlineService
 
 
         public const int maxLobbySize = 8;
-		public LobbyMember[] Members { get; private set; } = new LobbyMember[maxLobbySize];
+
+
+        public const int DefaultSlotCount = 8;
+
+		public LobbyMember[] Members { get; private set; } = new LobbyMember[DefaultSlotCount];
 
 		public EKnownAnticheatID AnticheatID { get; private set; }  = EKnownAnticheatID.NONE;
 

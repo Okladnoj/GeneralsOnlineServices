@@ -61,7 +61,6 @@ public static class Helpers
 	{
 		g_dictInitialExeCRCs[user_id] = exe_crc;
 	}
-
 	public static string ComputeMD5Hash(string input)
 	{
 		using (MD5 md5 = MD5.Create())

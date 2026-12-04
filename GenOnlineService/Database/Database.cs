@@ -16,17 +16,50 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Names;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using MySqlConnector;
+using Npgsql;
+
+// All timestamps are UTC. MySQL hands back Unspecified and timestamptz refuses anything but Utc on write.
+// Unspecified values are assumed to already be UTC, which is how the service has always used them.
+public sealed class UtcDateTimeConverter : ValueConverter<DateTime, DateTime>
+{
+	public UtcDateTimeConverter()
+		: base(v => ToUtc(v), v => DateTime.SpecifyKind(v, DateTimeKind.Utc))
+	{
+	}
+
+	private static DateTime ToUtc(DateTime value)
+	{
+		return value.Kind switch
+		{
+			DateTimeKind.Utc => value,
+			DateTimeKind.Local => value.ToUniversalTime(),
+			_ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+		};
+	}
+}
 
 public static class DbHelpers
 {
 	public static bool IsUniqueViolation(Exception? ex)
 	{
+		for (Exception? current = ex; current != null; current = current.InnerException)
+		{
+			if (current is PostgresException pgEx && pgEx.SqlState == PostgresErrorCodes.UniqueViolation)
+			{
+				return true;
+			}
+
+			if (current is MySqlException mySqlEx && mySqlEx.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
+			{
+				return true;
+			}
+		}
 
 		return false;
 	}
@@ -34,6 +67,18 @@ public static class DbHelpers
 	// The database ended this transaction to break a deadlock; running it again from the start is safe
 	public static bool IsDeadlock(Exception? ex)
 	{
+		for (Exception? current = ex; current != null; current = current.InnerException)
+		{
+			if (current is PostgresException pgEx && pgEx.SqlState == PostgresErrorCodes.DeadlockDetected)
+			{
+				return true;
+			}
+
+			if (current is MySqlException mySqlEx && mySqlEx.ErrorCode == MySqlErrorCode.LockDeadlock)
+			{
+				return true;
+			}
+		}
 
 		return false;
 	}
@@ -46,19 +91,12 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<User> Users => Set<User>();
 	public DbSet<UserDevice> UserDevices => Set<UserDevice>();
 	public DbSet<DailyStat> DailyStats => Set<DailyStat>();
-	public DbSet<LeaderboardDaily> LeaderboardDaily => Set<LeaderboardDaily>();
-	public DbSet<LeaderboardMonthly> LeaderboardMonthly => Set<LeaderboardMonthly>();
-	public DbSet<LeaderboardYearly> LeaderboardYearly => Set<LeaderboardYearly>();
 	public DbSet<ServiceStat> ServiceStats => Set<ServiceStat>();
 	public DbSet<MatchHistoryEntry> MatchHistory => Set<MatchHistoryEntry>();
-	public DbSet<ExternalPublicationEntry> ExternalPublications => Set<ExternalPublicationEntry>();
 	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
 
-	public DbSet<FriendEntry> Friends => Set<FriendEntry>();
-
-	public DbSet<BlockedUserEntry> BlockedUsers => Set<BlockedUserEntry>();
-
-	public DbSet<FriendRequestEntry> FriendRequests => Set<FriendRequestEntry>();
+	public DbSet<Friendship> Friendships => Set<Friendship>();
+	public DbSet<FriendRequest> FriendRequests => Set<FriendRequest>();
 	public DbSet<ConnectionOutcome> ConnectionOutcomes => Set<ConnectionOutcome>();
 	public DbSet<UserTokenState> UserTokenStates => Set<UserTokenState>();
 
@@ -66,8 +104,22 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<AcReviewModule> AcReviewsModules => Set<AcReviewModule>();
 	public DbSet<AcReviewNewAccountGame> AcReviewsNewAccountGames => Set<AcReviewNewAccountGame>();
 	public DbSet<AcReviewProbe> AcReviewsProbes => Set<AcReviewProbe>();
+	public DbSet<UserBlock> Blocks => Set<UserBlock>();
 
-	public AppDbContext(DbContextOptions<AppDbContext> options)
+	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
+	public DbSet<PlayerPreference> PlayerPreferences => Set<PlayerPreference>();
+	public DbSet<Device> Devices => Set<Device>();
+	public DbSet<Machine> Machines => Set<Machine>();
+	public DbSet<MachineAddress> MachineAddresses => Set<MachineAddress>();
+	public DbSet<SessionEvent> SessionEvents => Set<SessionEvent>();
+
+	public DbSet<Match> Matches => Set<Match>();
+	public DbSet<MatchPlayer> MatchPlayers => Set<MatchPlayer>();
+	public DbSet<MatchPublication> MatchPublications => Set<MatchPublication>();
+	public DbSet<LeaderboardEntry> LeaderboardEntries => Set<LeaderboardEntry>();
+
+	// Non-generic so the derived contexts can pass their own DbContextOptions<TDerived>
+	protected AppDbContext(DbContextOptions options)
 		: base(options)
 	{
 	}
@@ -93,6 +145,8 @@ public abstract partial class AppDbContext : DbContext
 	{
 		base.ConfigureConventions(configurationBuilder);
 
+		configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+
 		// Unsigned types are never stored; each widens to the next signed type on both providers.
 		configurationBuilder.Properties<ulong>().HaveConversion<long>();
 		configurationBuilder.Properties<uint>().HaveConversion<long>();
@@ -101,6 +155,10 @@ public abstract partial class AppDbContext : DbContext
 
 	protected static void ConfigureJsonColumns(ModelBuilder modelBuilder, Action<PropertyBuilder> configure)
 	{
+		configure(modelBuilder.Entity<MatchPlayer>().Property(e => e.Details));
+		ConfigurePlaylistJson(modelBuilder, configure);
+		ConfigureChannelJson(modelBuilder, configure);
+		ConfigureBroadcastJson(modelBuilder, configure);
 	}
 
 	protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -116,16 +174,50 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
 		modelBuilder.ApplyConfiguration(new ServiceStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchHistoryConfiguration());
-		modelBuilder.ApplyConfiguration(new ExternalPublicationConfiguration());
 		modelBuilder.ApplyConfiguration(new UserStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendConfiguration());
+		if (this is MySqlAppDbContext)
+		{
+			// the look-alike key compares exactly, as on PostgreSQL, where the default MySQL collations ignore case and accents
+			modelBuilder.Entity<User>().Property(u => u.NameKey).UseCollation("utf8mb4_bin");
+		}
+		modelBuilder.ApplyConfiguration(new UserUsernameHistoryConfiguration());
+		modelBuilder.ApplyConfiguration(new UserIdentityConfiguration());
+		modelBuilder.ApplyConfiguration(new UserRecoveryCodeConfiguration());
+		modelBuilder.ApplyConfiguration(new UserAgreementConfiguration());
+		modelBuilder.ApplyConfiguration(new FriendshipConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendRequestConfiguration());
-		modelBuilder.ApplyConfiguration(new BlockedUserConfiguration());
 		modelBuilder.ApplyConfiguration(new ConnectionOutcomeConfiguration());
 		modelBuilder.ApplyConfiguration(new UserTokenStateConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewCrcConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewModuleConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewNewAccountGameConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewProbeConfiguration());
+		modelBuilder.ApplyConfiguration(new UserBlockConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerPreferenceConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerNetworkConfiguration());
+		modelBuilder.ApplyConfiguration(new DeviceConfiguration());
+		modelBuilder.ApplyConfiguration(new MachineConfiguration());
+		modelBuilder.ApplyConfiguration(new MachineAddressConfiguration());
+		modelBuilder.ApplyConfiguration(new SessionEventConfiguration());
+		modelBuilder.ApplyConfiguration(new MatchConfiguration(this is PostgresAppDbContext));
+		modelBuilder.ApplyConfiguration(new MatchPlayerConfiguration());
+		modelBuilder.ApplyConfiguration(new MatchPublicationConfiguration());
+		modelBuilder.ApplyConfiguration(new LeaderboardEntryConfiguration());
+		ConfigurePlaylists(modelBuilder);
+		ConfigureChannels(modelBuilder);
+		ConfigureBroadcasts(modelBuilder);
 	}
+}
+
+// Each catalog area (Catalog/*) implements its own hooks in its own file
+public abstract partial class AppDbContext
+{
+	partial void ConfigurePlaylists(ModelBuilder modelBuilder);
+	partial void ConfigureChannels(ModelBuilder modelBuilder);
+	partial void ConfigureBroadcasts(ModelBuilder modelBuilder);
+	static partial void ConfigurePlaylistJson(ModelBuilder modelBuilder, Action<PropertyBuilder> configure);
+	static partial void ConfigureChannelJson(ModelBuilder modelBuilder, Action<PropertyBuilder> configure);
+	static partial void ConfigureBroadcastJson(ModelBuilder modelBuilder, Action<PropertyBuilder> configure);
 }

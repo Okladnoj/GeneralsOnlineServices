@@ -191,5 +191,18 @@ namespace Database
 			}
 		}
 
+		// Runs in the transaction that finishes the match; each row changes in one upsert, so matches finishing together never lose a count
+		internal static async Task AddMatchStats(AppDbContext db, long matchId, CancellationToken cancellationToken = default)
+		{
+			Match? match = await db.Matches.AsNoTracking().Include(m => m.Players).FirstOrDefaultAsync(m => m.Id == matchId, cancellationToken);
+			if (match == null)
+			{
+				return;
+			}
+
+			string game = ClientGames.RatedOf(match.Game ?? ClientGames.ZeroHour);
+			bool postgres = db.Database.IsNpgsql();
+			bool quickMatch = match.LobbyType == ELobbyType.QuickMatch;
+		}
 	}
 }

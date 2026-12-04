@@ -16,10 +16,10 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 
@@ -141,10 +141,54 @@ public class LeaderboardYearlyConfiguration : IEntityTypeConfiguration<Leaderboa
 	}
 }
 
+public static class LeaderboardPeriods
+{
+	public const string Day = "day";
+	public const string Month = "month";
+	public const string Year = "year";
+
+	public static DateOnly DayStart(DateTime utc) => DateOnly.FromDateTime(utc);
+	public static DateOnly MonthStart(DateTime utc) => new DateOnly(utc.Year, utc.Month, 1);
+	public static DateOnly YearStart(DateTime utc) => new DateOnly(utc.Year, 1, 1);
+}
+
+// period_start is the first day of that day, month or year
+public class LeaderboardEntry
+{
+	public string Game { get; set; } = ClientGames.ZeroHour;
+	public string Period { get; set; } = LeaderboardPeriods.Day;
+	public DateOnly PeriodStart { get; set; }
+	public long UserId { get; set; }
+	public int Points { get; set; }
+	public int Wins { get; set; }
+	public int Losses { get; set; }
+}
+
+public class LeaderboardEntryConfiguration : IEntityTypeConfiguration<LeaderboardEntry>
+{
+	public void Configure(EntityTypeBuilder<LeaderboardEntry> builder)
+	{
+		builder.ToTable("leaderboard_entries");
+
+		builder.HasKey(x => new { x.Game, x.Period, x.PeriodStart, x.UserId });
+		builder.HasIndex(x => x.UserId).HasDatabaseName("ix_leaderboard_entries_user_id");
+
+		// The default keeps the inserts of a release without games working while both run
+		builder.Property(x => x.Game).HasColumnName("game").HasMaxLength(16).HasDefaultValue(ClientGames.ZeroHour);
+		builder.Property(x => x.Period).HasColumnName("period").HasMaxLength(8);
+		builder.Property(x => x.PeriodStart).HasColumnName("period_start");
+		builder.Property(x => x.UserId).HasColumnName("user_id");
+		builder.Property(x => x.Points).HasColumnName("points");
+		builder.Property(x => x.Wins).HasColumnName("wins");
+		builder.Property(x => x.Losses).HasColumnName("losses");
+	}
+}
+
 namespace Database
 {
 	public static class Leaderboards
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(Leaderboards));
 
 		public struct LeaderboardPoints
 		{
@@ -154,60 +198,6 @@ namespace Database
 			public int monthly_matches;
 			public int yearly;
 			public int yearly_matches;
-		}
-
-		public sealed class LeaderboardRow
-		{
-			public long UserId { get; set; }
-			public int Points { get; set; }
-			public int Matches { get; set; }
-		}
-
-		public static class LeaderboardQueries
-		{
-			public static readonly Func<AppDbContext, List<long>, int, int, IAsyncEnumerable<LeaderboardRow>> DailyBulk =
-		EF.CompileAsyncQuery((AppDbContext db, List<long> ids, int day, int year) =>
-			db.LeaderboardDaily
-				.AsNoTracking()
-				.Where(x => ids.Contains(x.UserId)
-						 && x.DayOfYear == day
-						 && x.Year == year)
-				.Select(x => new LeaderboardRow
-				{
-					UserId = x.UserId,
-					Points = x.Points ?? 0,
-					Matches = (x.Wins ?? 0) + (x.Losses ?? 0)
-				})
-		);
-
-			public static readonly Func<AppDbContext, List<long>, int, int, IAsyncEnumerable<LeaderboardRow>> MonthlyBulk =
-				EF.CompileAsyncQuery((AppDbContext db, List<long> ids, int month, int year) =>
-					db.LeaderboardMonthly
-						.AsNoTracking()
-						.Where(x => ids.Contains(x.UserId)
-								 && x.MonthOfYear == month
-								 && x.Year == year)
-						.Select(x => new LeaderboardRow
-						{
-							UserId = x.UserId,
-							Points = x.Points ?? 0,
-							Matches = (x.Wins ?? 0) + (x.Losses ?? 0)
-						})
-				);
-
-			public static readonly Func<AppDbContext, List<long>, int, IAsyncEnumerable<LeaderboardRow>> YearlyBulk =
-				EF.CompileAsyncQuery((AppDbContext db, List<long> ids, int year) =>
-					db.LeaderboardYearly
-						.AsNoTracking()
-						.Where(x => ids.Contains(x.UserId)
-								 && x.Year == year)
-						.Select(x => new LeaderboardRow
-						{
-							UserId = x.UserId,
-							Points = x.Points ?? 0,
-							Matches = (x.Wins ?? 0) + (x.Losses ?? 0)
-						})
-				);
 		}
 
 		public static async Task CreateUserEntriesIfNotExists(AppDbContext db, long playerId)
@@ -274,24 +264,46 @@ namespace Database
 			return ex.InnerException?.Message.Contains("Duplicate entry") == true;
 		}
 
-
-		private static async Task<List<LeaderboardRow>> MaterializeAsync(IAsyncEnumerable<LeaderboardRow> source)
+		public static async Task CreateUserEntriesIfNotExists(AppDbContext db, string game, long playerId)
 		{
-			var list = new List<LeaderboardRow>();
+			try
+			{
+				DateTime now = DateTime.UtcNow;
+				int basePoints = EloConfig.BaseRating;
 
-			await foreach (var item in source.ConfigureAwait(false))
-				list.Add(item);
-
-			return list;
+				// One idempotent insert per period, so an existing row in one period cannot stop the others
+				foreach ((string period, DateOnly start) in Periods(now))
+				{
+					if (db.Database.IsNpgsql())
+					{
+						await db.Database.ExecuteSqlInterpolatedAsync($@"
+							INSERT INTO leaderboard_entries (game, period, period_start, user_id, points, wins, losses)
+							VALUES ({game}, {period}, {start}, {playerId}, {basePoints}, 0, 0)
+							ON CONFLICT (game, period, period_start, user_id) DO NOTHING");
+					}
+					else
+					{
+						await db.Database.ExecuteSqlInterpolatedAsync($@"
+							INSERT INTO leaderboard_entries (game, period, period_start, user_id, points, wins, losses)
+							VALUES ({game}, {period}, {start}, {playerId}, {basePoints}, 0, 0)
+							ON DUPLICATE KEY UPDATE user_id = user_id");
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "CreateUserEntriesIfNotExists failed");
+			}
 		}
 
+		public static IEnumerable<(string Period, DateOnly Start)> Periods(DateTime utc)
+		{
+			yield return (LeaderboardPeriods.Day, LeaderboardPeriods.DayStart(utc));
+			yield return (LeaderboardPeriods.Month, LeaderboardPeriods.MonthStart(utc));
+			yield return (LeaderboardPeriods.Year, LeaderboardPeriods.YearStart(utc));
+		}
 
-		public async static ValueTask<Dictionary<long, LeaderboardPoints>> GetBulkLeaderboardData(
-   AppDbContext db,
-   List<long> playerIDs,
-   int dayOfYear,
-   int monthOfYear,
-   int year)
+		public static async ValueTask<Dictionary<long, LeaderboardPoints>> GetBulkLeaderboardData(AppDbContext db, string game, List<long> playerIDs, DateTime matchTimeUtc)
 		{
 			var results = new Dictionary<long, LeaderboardPoints>();
 
@@ -303,42 +315,44 @@ namespace Database
 
 			try
 			{
-				// Queries must run sequentially — DbContext does not support concurrent operations.
-				var daily = await MaterializeAsync(LeaderboardQueries.DailyBulk(db, playerIDs, dayOfYear, year));
-				var monthly = await MaterializeAsync(LeaderboardQueries.MonthlyBulk(db, playerIDs, monthOfYear, year));
-				var yearly = await MaterializeAsync(LeaderboardQueries.YearlyBulk(db, playerIDs, year));
+				DateOnly day = LeaderboardPeriods.DayStart(matchTimeUtc);
+				DateOnly month = LeaderboardPeriods.MonthStart(matchTimeUtc);
+				DateOnly year = LeaderboardPeriods.YearStart(matchTimeUtc);
 
-				// DAILY
-				foreach (var row in daily)
+				var rows = await db.LeaderboardEntries.AsNoTracking()
+					.Where(x => x.Game == game && playerIDs.Contains(x.UserId) &&
+						((x.Period == LeaderboardPeriods.Day && x.PeriodStart == day) ||
+						 (x.Period == LeaderboardPeriods.Month && x.PeriodStart == month) ||
+						 (x.Period == LeaderboardPeriods.Year && x.PeriodStart == year)))
+					.ToListAsync();
+
+				foreach (var row in rows)
 				{
 					var entry = results[row.UserId];
-					entry.daily = row.Points;
-					entry.daily_matches = row.Matches;
-					results[row.UserId] = entry;
-				}
+					int matches = row.Wins + row.Losses;
 
-				// MONTHLY
-				foreach (var row in monthly)
-				{
-					var entry = results[row.UserId];
-					entry.monthly = row.Points;
-					entry.monthly_matches = row.Matches;
-					results[row.UserId] = entry;
-				}
+					switch (row.Period)
+					{
+						case LeaderboardPeriods.Day:
+							entry.daily = row.Points;
+							entry.daily_matches = matches;
+							break;
+						case LeaderboardPeriods.Month:
+							entry.monthly = row.Points;
+							entry.monthly_matches = matches;
+							break;
+						case LeaderboardPeriods.Year:
+							entry.yearly = row.Points;
+							entry.yearly_matches = matches;
+							break;
+					}
 
-				// YEARLY
-				foreach (var row in yearly)
-				{
-					var entry = results[row.UserId];
-					entry.yearly = row.Points;
-					entry.yearly_matches = row.Matches;
 					results[row.UserId] = entry;
 				}
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] GetBulkLeaderboardData failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "GetBulkLeaderboardData failed");
 			}
 
 			return results;

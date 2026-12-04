@@ -641,6 +641,29 @@ namespace GenOnlineService
 		{
 		}
 
+		private static void ConfigureDbContextOptions(DbContextOptionsBuilder options, DbProvider provider, string connectionString, ServerVersion? mySqlServerVersion, SlowDatabaseCommandInterceptor? slowCommandInterceptor = null)
+		{
+
+			options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+
+			// command events carry SQL text; ignoring them here holds whatever the logging configuration says
+			options.ConfigureWarnings(warnings => warnings.Ignore(
+				RelationalEventId.CommandExecuting,
+				RelationalEventId.CommandExecuted,
+				RelationalEventId.CommandError,
+				RelationalEventId.CommandCanceled));
+
+			if (slowCommandInterceptor != null)
+			{
+				options.AddInterceptors(slowCommandInterceptor);
+			}
+
+#if RELEASE
+			options.EnableSensitiveDataLogging(false);
+			options.EnableDetailedErrors(false);
+#endif
+		}
+
 		private static async Task InitializeDatabase(WebApplicationBuilder builder)
 		{
 			// TODO_EFCORE: Check connection immediately like old impl
@@ -1678,6 +1701,13 @@ namespace GenOnlineService
 					Environment.ExitCode = 1;
 					return;
 				}
+			}
+
+			// Device values are only ever stored as HMACs with this key
+			string deviceKeyPath = DeviceHasher.GetKeyPath(builder.Configuration);
+			if (DeviceHasher.Initialize(deviceKeyPath))
+			{
+				app.Logger.LogWarning("Created the device HMAC key at {DeviceKeyPath}. Back it up with the database: without it stored device values can never be matched again.", deviceKeyPath);
 			}
 
 			IConfigurationSection evasion = builder.Configuration.GetSection("Evasion");

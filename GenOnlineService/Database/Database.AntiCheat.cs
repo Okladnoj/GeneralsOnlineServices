@@ -179,6 +179,7 @@ public class AcReviewProbeConfiguration : IEntityTypeConfiguration<AcReviewProbe
 
 namespace Database
 {
+
 	public static class AntiCheat
 	{
 		public static async Task AC_BanUser(AppDbContext db, long userId, string reason)
@@ -257,6 +258,9 @@ namespace Database
 				SentrySdk.CaptureException(ex);
 			}
 		}
+
+		public const int ModuleNameMaxLength = 128;
+		public const int ModulePathMaxLength = 512;
 
 
 

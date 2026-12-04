@@ -26,4 +26,9 @@ public static class ClientGames
 {
 	public const string ZeroHour = "zerohour";
 	public const string Generals = "generals";
+
+	public static readonly IReadOnlyList<string> Rated = new[] { ZeroHour, Generals };
+
+	// The game a rating or leaderboard counts a build under, since every client before Generals was Zero Hour
+	public static string RatedOf(string game) => game == Generals ? Generals : ZeroHour;
 }

@@ -1405,6 +1405,9 @@ namespace GenOnlineService
 
 		public ChannelReader<byte[]> OutboundWebsocketSends => m_outbound.Reader;
 
+		// The session event that started this session, null when it was not written or the session was restored after a failover
+		public long? SessionEventID { get; set; }
+
 		public bool NeedsCleanup()
 		{
 			// Grace period an abandoned (no live websocket) session gets before it's torn down,
@@ -2584,6 +2587,18 @@ namespace GenOnlineService
 
 			GetS3Config(out int TTL, out _, out _, out _, out _);
 			return DateTime.UtcNow.AddMinutes(TTL);
+		}
+
+		// One prefix per file type so each type can have its own retention, with the same folders under each
+		internal static string ObjectKey(EMetadataFileType fileType, string fileName, UInt64 matchID, Int64 userID, DateTime matchStartTime)
+		{
+			string prefix = fileType switch
+			{
+				EMetadataFileType.FILE_TYPE_SCREENSHOT => "screenshots",
+				EMetadataFileType.FILE_TYPE_REPLAY => "replays",
+				_ => "stats"
+			};
+			return String.Format("{0}/{1}/{2}/{3}/{4}", prefix, matchStartTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture), matchID, userID, fileName);
 		}
 
 		public static string? PublicUrl(string? objectKey)
