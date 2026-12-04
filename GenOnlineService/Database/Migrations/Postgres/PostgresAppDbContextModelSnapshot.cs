@@ -2821,12 +2821,6 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasColumnType("integer")
                         .HasColumnName("failed_sign_in_count");
 
-                    b.Property<int>("FavoriteColor")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("FavoriteSide")
-                        .HasColumnType("integer");
-
                     b.Property<DateTime?>("LastSignInAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_sign_in_at");

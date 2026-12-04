@@ -100,14 +100,43 @@ namespace GenOnlineService.Realtime
 			bool takeOver = existing != null && !existing.IsRetired;
 
 			RealtimeConnection? connection;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				connection = await WebSocketManager.CreateSession(db, sessionType, takeOver, userID, clientID, ipAddress, geo.Continent, geo.Country, geo.Latitude, geo.Longitude, transport, RealtimeClaims.AuthorizationID(user));
+			}
+
+			if (connection == null)
+			{
+				// the session vanished while connecting, a fresh connect builds a new one
+				await RealtimeConnectionClose(transport, CloseCodes.ServerRestarting, allowReconnect: true);
+				return;
+			}
+
+			Context.Items[ConnectionItem] = connection;
+			UserSession session = connection.OwnerSession;
 
 			// both groups are joined right before Ready, so no event reaches the client ahead of it
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.UserSession(userID, sessionType));
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.User(userID));
+			await SendFriendsSnapshotAsync(session);
+			await SendConversationsSnapshotAsync(session);
+
+			// after an unplanned failover a member takes its seat in its restored lobby and a queued player gets its ticket back
+			await m_lobbyManager.AttachRestoredAsync(session);
+			await RestoreChannelAsync(session);
+			await RestoreLobbyAsync(session);
+			await OnConnectionOpenedAsync(session);
 		}
 
 		public override async Task OnDisconnectedAsync(Exception? exception)
 		{
+			if (Context.Items.TryGetValue(ConnectionItem, out object? item) && item is RealtimeConnection connection)
+			{
+				UserSession session = connection.OwnerSession;
+				LobbyListPublisher.Unwatch(Context.ConnectionId);
+				await WebSocketManager.DeleteSession(connection.m_UserID, connection.m_SessionType, connection, false, session);
+				await OnConnectionClosedAsync(session);
+			}
 
 			await base.OnDisconnectedAsync(exception);
 		}

@@ -1105,7 +1105,9 @@ namespace GenOnlineService
 			builder.Services.AddSingleton<ILobbyIdSource, DatabaseLobbyIdSource>();
 			builder.Services.AddSingleton(sp => new LobbyIdAllocator(sp.GetRequiredService<ILobbyIdSource>()));
 			builder.Services.AddSingleton<LobbyManager>();
+			builder.Services.AddSingleton<LobbyMembershipConnections>();
 			builder.Services.AddSingleton<EpicSanctionsClient>();
+			builder.Services.AddSingleton<GenOnlineService.Rest.ILinkedAccountProvider>(sp => new GenOnlineService.Rest.EosLinkedAccountProvider(sp.GetRequiredService<LobbyManager>(), sp.GetRequiredService<EpicSanctionsClient>()));
 
 			GenOnlineService.Realtime.RealtimeBackplaneSettings realtimeBackplane = GenOnlineService.Realtime.RealtimeBackplaneSettings.Read(builder.Configuration);
 			builder.Services.AddSingleton<Microsoft.AspNetCore.SignalR.IUserIdProvider, GenOnlineService.Realtime.RealtimeUserIdProvider>();
@@ -1284,6 +1286,7 @@ namespace GenOnlineService
 
 			var app = builder.Build();
 			ServiceLocator.Services = app.Services;
+			PingBeacons.Load(app.Configuration, AppLog.For(typeof(PingBeacons)));
 			GenOnlineService.Realtime.RealtimeOut.Initialize(app.Services.GetRequiredService<Microsoft.AspNetCore.SignalR.IHubContext<GenOnlineService.Realtime.RealtimeHub, GenOnlineService.Realtime.IRealtimeClient>>());
 			await GenOnlineService.Realtime.RealtimeControl.StartAsync(realtimeBackplane);
 			if (app.Services.GetRequiredService<EpicSanctionsClient>().Config == null)
@@ -1439,6 +1442,10 @@ namespace GenOnlineService
 					WebSocketManager.Tick();
 				});
 			}
+
+			// @hotfix SkyAero 15/08/2026
+			_ = Task.Run(() => ServiceLocator.Services.GetRequiredService<LobbyManager>()
+				.RunLobbyDestroyLoopAsync(app.Lifetime.ApplicationStopping));
 
             // tick matchmaking (done at lower frequency)
             {

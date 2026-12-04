@@ -310,5 +310,59 @@ namespace GenOnlineService.Rest
 			WebSocketManager.EMiddlewareIDApplyResult.LockedInLobby => EosLinkOutcome.Locked,
 			_ => EosLinkOutcome.Linked
 		};
+
+		public static async Task<Failure?> LinkAsync(LobbyManager lobbyManager, Int64 userID, EUserSessionType sessionType, string idToken, EpicSanctionsClient? sanctions = null)
+		{
+			MiddlewareSettings? settings = LoadMiddlewareSettings();
+			if (settings == null)
+			{
+				s_log.LogError("Middleware config needs jwks_endpoint, audience, issuer and deployment_id");
+				return LinkedAccounts.Unavailable(Provider);
+			}
+
+			ClaimsPrincipal validatedClaims;
+			try
+			{
+				validatedClaims = await ValidateEpicJwtAsync(idToken, settings);
+			}
+			catch (Exception ex) when (FailureOfValidation(ex) is Failure failure)
+			{
+				if (failure.Code == RestCodes.LinkedAccountInvalidProof)
+				{
+					s_log.LogInformation("Rejected middleware token for user {UserId}: {Reason}", userID, ex.GetType().Name);
+				}
+				else
+				{
+					s_log.LogWarning(ex, "Could not fetch the middleware JWKS");
+				}
+				return failure;
+			}
+
+			// read from the validated principal, never by re-parsing the raw token
+			string? mwUserID = GetClaimValue(validatedClaims, "sub");
+			if (String.IsNullOrEmpty(mwUserID))
+			{
+				return LinkedAccounts.InvalidProof(Provider);
+			}
+
+			string? bindingError = CheckEpicAccountBinding(validatedClaims, settings, userID);
+			if (bindingError != null)
+			{
+				s_log.LogWarning("Rejected middleware token for user {UserId}: {Reason}", userID, bindingError);
+				return FailureOfBinding(bindingError);
+			}
+
+			// stored per user (not per session) so it survives session churn and lobby members can resolve it live
+			// if the player is already in a lobby, peers were signalled before the ID was known, so the manager tells
+			// them (serialized under the user's membership gate and the lobby gate, and only when the value changed).
+			WebSocketManager.EMiddlewareIDApplyResult applyResult = await lobbyManager.ApplyMiddlewareIDAsync(userID, sessionType, mwUserID);
+			EosLinkOutcome outcome = OutcomeOf(applyResult);
+			if (outcome == EosLinkOutcome.Linked && sanctions != null)
+			{
+				// the sign-in never waits for Epic
+				_ = sanctions.CheckAsync(userID, mwUserID);
+			}
+			return FailureOf(outcome);
+		}
 	}
 }

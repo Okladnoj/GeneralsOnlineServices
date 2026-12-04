@@ -16,6 +16,8 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace GenOnlineService
 {
@@ -24,7 +26,44 @@ namespace GenOnlineService
 	// The UDP echo beacons clients ping for lobby latency, set only by the deployment's PingBeacons section
 	public static partial class PingBeacons
 	{
+		// A report carries one entry per beacon, so the list never holds more than a report accepts
+		public const int MaxEntries = Realtime.RegionLatency.MaxEntries;
+		public const int RegionMaxLength = 32;
+		public const int HostMaxLength = 253;
 
 		public static IReadOnlyList<PingBeacon> Current { get; private set; } = [];
+
+		[GeneratedRegex("^[a-z]{2}(-[a-z]+)+-[0-9]$")]
+		private static partial Regex RegionPattern();
+
+		[GeneratedRegex("^[A-Za-z0-9.-]+$")]
+		private static partial Regex HostPattern();
+
+		public static void Load(IConfiguration config, ILogger log) => Current = Read(config, log);
+
+		public static IReadOnlyList<PingBeacon> Read(IConfiguration config, ILogger log)
+		{
+			List<PingBeacon> beacons = new();
+			foreach (IConfigurationSection entry in config.GetSection("PingBeacons").GetChildren())
+			{
+				string region = entry["region"] ?? "";
+				string host = entry["host"] ?? "";
+				bool portValid = int.TryParse(entry["port"], NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port >= 1 && port <= 65535;
+
+				string? problem = beacons.Count >= MaxEntries ? "more than " + MaxEntries + " beacons"
+					: region.Length > RegionMaxLength || !RegionPattern().IsMatch(region) ? "invalid region"
+					: host.Length > HostMaxLength || !HostPattern().IsMatch(host) ? "invalid host"
+					: !portValid ? "invalid port"
+					: beacons.Any(beacon => beacon.Region == region) ? "duplicate region"
+					: null;
+				if (problem != null)
+				{
+					log.LogWarning("PingBeacons entry {Index} dropped: {Problem}", entry.Key, problem);
+					continue;
+				}
+				beacons.Add(new PingBeacon(region, host, port));
+			}
+			return beacons;
+		}
 	}
 }

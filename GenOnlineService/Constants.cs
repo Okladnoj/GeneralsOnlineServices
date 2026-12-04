@@ -88,6 +88,11 @@ namespace GenOnlineService
 		{
 		}
 
+		public static Task<RealtimeConnection?> CreateSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, string client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, HubConnectionContext transport, string? authorizationID)
+		{
+			return ServiceLocator.Services.GetRequiredService<LobbyManager>().OpenSessionAsync(_db, sessionType, bIsReconnect, ownerID, client_id, ipAddr, strContinent, strCountry, dLatitude, dLongitude, transport, authorizationID);
+		}
+
 		internal static async Task<RealtimeConnection?> InstallSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, string client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, HubConnectionContext transport, string? authorizationID)
 		{
 			// strCountry may be the lobby fallback; the record holds only a country GeoIP knows
@@ -173,19 +178,13 @@ namespace GenOnlineService
 			}
 
 			foreach (var userData in lstCacheEntriesToDestroy)
-			{
-				// A reconnect between the snapshot above and now would have replaced this user's
-				// session with a live one; only clear if the SAME session object is still registered
-				// and still abandoned+expired, so a fresh reconnect never has its live session torn
-				// down (kicked from its lobby, deregistered from matchmaking) by a stale sweep entry.
-				UserSession? currentSession = GetSessionFromUser(userData.UserID, userData.SessionType);
-				if (!ShouldStillClearAbandonedSession(currentSession, userData.Session))
-				{
-					continue;
-				}
+				await ServiceLocator.Services.GetRequiredService<LobbyManager>().ExpireSessionAsync(userData.Session);
+		}
 
-				await ClearDataFromUser(userData.UserID, userData.SessionType);
-			}
+		public static Task DeleteSession(Int64 userID, EUserSessionType sessionType, RealtimeConnection? oldWS, bool destroySession, UserSession? expectedSession = null)
+		{
+			var session = expectedSession ?? oldWS?.OwnerSession ?? GetSessionFromUser(userID, sessionType);
+			return ServiceLocator.Services.GetRequiredService<LobbyManager>().DisconnectSessionAsync(session, oldWS, destroySession);
 		}
 
 		internal static bool RemoveSessionData(UserSession session)
@@ -330,8 +329,58 @@ namespace GenOnlineService
 		public enum EMiddlewareIDApplyResult
 		{
 			Unchanged,
+			Changed,
 			HeldByOtherUser,
 			LockedInLobby
+		}
+
+		// While the user is a member of a lobby (any state) their middleware ID may go from empty to set (late resolve),
+		// but an existing ID is never replaced by a different one: peers and anti-cheat have already registered it.
+		// Outside a lobby a new login may set a new value.
+		// The caller must hold the user's membership gate so the in-lobby decision cannot race a join or leave.
+		// A middleware ID belongs to at most one user, and a holder without any session loses it to the next claimant.
+		public static EMiddlewareIDApplyResult ApplyMiddlewareIDForUser(Int64 userID, string strMiddlewareUserID, bool bInLobby)
+		{
+			if (userID == -1 || String.IsNullOrEmpty(strMiddlewareUserID))
+			{
+				return EMiddlewareIDApplyResult.Unchanged;
+			}
+
+			lock (m_middlewareIDLock)
+			{
+				m_dictMiddlewareIDs.TryGetValue(userID, out string? strPrevious);
+				if (String.Equals(strPrevious, strMiddlewareUserID, StringComparison.Ordinal))
+				{
+					return EMiddlewareIDApplyResult.Unchanged;
+				}
+
+				if (bInLobby && !String.IsNullOrEmpty(strPrevious))
+				{
+					s_log.LogWarning("Ignoring attempt to replace the middleware ID of user {UserId} while in a lobby", userID);
+					return EMiddlewareIDApplyResult.LockedInLobby;
+				}
+
+				if (m_dictMiddlewareIDOwners.TryGetValue(strMiddlewareUserID, out Int64 ownerID) && ownerID != userID)
+				{
+					if (UserHasAnySession(ownerID))
+					{
+						s_log.LogWarning("Rejecting middleware ID for user {UserId} because user {OwnerId} holds it", userID, ownerID);
+						return EMiddlewareIDApplyResult.HeldByOtherUser;
+					}
+
+					m_dictMiddlewareIDs.TryRemove(new KeyValuePair<Int64, string>(ownerID, strMiddlewareUserID));
+					m_dictMiddlewareIDOwners.TryRemove(new KeyValuePair<string, Int64>(strMiddlewareUserID, ownerID));
+				}
+
+				if (!String.IsNullOrEmpty(strPrevious))
+				{
+					m_dictMiddlewareIDOwners.TryRemove(new KeyValuePair<string, Int64>(strPrevious, userID));
+				}
+
+				m_dictMiddlewareIDs[userID] = strMiddlewareUserID;
+				m_dictMiddlewareIDOwners[strMiddlewareUserID] = userID;
+				return EMiddlewareIDApplyResult.Changed;
+			}
 		}
 
 		private static bool UserHasAnySession(Int64 userID)
@@ -554,6 +603,7 @@ namespace GenOnlineService
 
 		private int retired;
 		internal bool IsRetired => Volatile.Read(ref retired) != 0;
+		internal void Retire() => Interlocked.Exchange(ref retired, 1);
 
 		public Int64 m_UserID = -1;
 		
@@ -571,6 +621,9 @@ namespace GenOnlineService
 
 		// Set when a planned handover sends this session with an open connection to another copy that keeps its seat or ticket, friends see no change
 		internal volatile bool SwitchingAway;
+
+		// Set for every session a planned handover sends to a copy that keeps its seat or ticket, its end here keeps the relay credentials
+		internal volatile bool KeepRelayCredentials;
 		internal SemaphoreSlim MatchmakingStateLock { get; } = new(1, 1);
 
 		// NOTE: These are not set on login, only when in quickmatch!
@@ -2391,16 +2444,6 @@ namespace GenOnlineService
 	public abstract class WebSocketMessage
 	{
 		public int msg_id { get; set; }
-	}
-
-	public class WebSocketMessage_FullMeshConnectivityCheckResponseFromUser : WebSocketMessage
-	{
-		public Int64 mesh_check_id { get; set; }
-		public int attempt { get; set; }
-		public List<Int64> connectivity_map { get; set; } = new();
-
-		// peers the member is still negotiating with; absent from older clients
-		public List<Int64> connecting_map { get; set; } = new();
 	}
 
 	public class WebSocketMessage_MatchmakingMessage : WebSocketMessage

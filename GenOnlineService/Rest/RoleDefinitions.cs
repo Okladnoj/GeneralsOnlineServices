@@ -134,6 +134,7 @@ namespace GenOnlineService.Rest
 			(Permissions.PlaylistsManage, "Server", "Manage playlists", "Edit the matchmaking playlists."),
 			(Permissions.BotsRun, "Server", "Run a bot", "Queue as a bot runner on a bot opponent playlist only. Never makes the role staff."),
 			(Permissions.LaddersManage, "Server", "Manage ladders", "Edit the ladders."),
+			(Permissions.LobbyTwelveSlots, "Lobbies", "Host 12 slot lobbies", "Create lobbies with 12 slots. Anyone can join one."),
 			(Permissions.LocalApiMatch, "Local API", "Match info", "Receive the match, match summary and UI state frames."),
 			(Permissions.LocalApiStats, "Local API", "Statistics", "Receive the statistics snapshot and in-view statistics frames."),
 			(Permissions.LocalApiEvents, "Local API", "Game events", "Receive the event frames."),

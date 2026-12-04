@@ -12,22 +12,26 @@ namespace GenOnlineService.Tests
 		public void ScheduleWaitsWhileAMemberIsStillLoading()
 		{
 			HashSet<Int64> loaded = new() { 1 };
+			Assert.False(Lobby.ProbeScheduleStarts(new Int64[] { 1, 2 }, loaded.Contains, 1000, Deadline));
 		}
 
 		[Fact]
 		public void ScheduleStartsWhenEveryMemberLoaded()
 		{
 			HashSet<Int64> loaded = new() { 1, 2 };
+			Assert.True(Lobby.ProbeScheduleStarts(new Int64[] { 1, 2 }, loaded.Contains, 1000, Deadline));
 		}
 
 		[Fact]
 		public void ScheduleStartsAtTheDeadlineWithoutEveryReport()
 		{
+			Assert.True(Lobby.ProbeScheduleStarts(new Int64[] { 1, 2 }, _ => false, Deadline, Deadline));
 		}
 
 		[Fact]
 		public void DeadlineIsThreeMinutes()
 		{
+			Assert.Equal(180000, Lobby.MatchLoadWaitMs);
 		}
 
 		[Fact]

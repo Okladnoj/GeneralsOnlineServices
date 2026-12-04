@@ -38,27 +38,9 @@ namespace GenOnlineService
 {
 	internal static class FullMeshCheckProtocol
 	{
-		// TODO: Remove the zero-valued response compatibility path when legacy
-		// clients are no longer supported.
-		internal static bool IsLegacyResponse(WebSocketMessage_FullMeshConnectivityCheckResponseFromUser response)
+		internal static bool MatchesCurrentAttempt(Int64 checkID, int attempt, Int64 currentCheckID, int currentAttempt)
 		{
-			return response.mesh_check_id == 0 && response.attempt == 0;
-		}
-
-		internal static bool MatchesCurrentAttempt(
-			WebSocketMessage_FullMeshConnectivityCheckResponseFromUser response,
-			Int64 currentCheckID,
-			int currentAttempt)
-		{
-			return IsLegacyResponse(response)
-				? currentAttempt == 1
-				: response.mesh_check_id == currentCheckID && response.attempt == currentAttempt;
-		}
-
-		internal static bool ShouldRetry(bool meshComplete, bool hasLegacyResponse, int currentAttempt, int maxAttempts)
-		{
-			// TODO: Remove legacy retry suppression together with the legacy response path.
-			return !meshComplete && !hasLegacyResponse && currentAttempt < maxAttempts;
+			return checkID == currentCheckID && attempt == currentAttempt;
 		}
 
 		internal static bool ShouldRetry(bool meshComplete, int currentAttempt, int maxAttempts)
@@ -69,14 +51,6 @@ namespace GenOnlineService
 
 	internal static class FullMeshCheckSettings
 	{
-		// how long an attempt waits for every connection before judging it
-		internal static int AttemptWindowMS => Get("full_mesh_check_attempt_window_ms", 8000);
-
-		// how often an incomplete attempt asks members for a fresh snapshot
-		internal static int SnapshotIntervalMS => Get("full_mesh_check_snapshot_interval_ms", 1000);
-
-		// time given to re-signalled connections before the next attempt
-		internal static int RetryDelayMS => Get("full_mesh_check_retry_delay_ms", 3000);
 		internal static int AttemptWindowMs => Get("full_mesh_check_attempt_window_ms", 8000);
 
 		internal static int SnapshotIntervalMs => Get("full_mesh_check_snapshot_interval_ms", 1000);
@@ -84,9 +58,6 @@ namespace GenOnlineService
 		internal static int RetryDelayMs => Get("full_mesh_check_retry_delay_ms", 3000);
 
 		internal static int MaxAttempts => Get("full_mesh_check_max_attempts", 2);
-
-		// upper bound for a whole check, used as the clients' setup timeout
-		internal static int MaxDurationMS => (AttemptWindowMS * MaxAttempts) + (RetryDelayMS * (MaxAttempts - 1));
 
 		internal static int MaxDurationMs => (AttemptWindowMs * MaxAttempts) + (RetryDelayMs * (MaxAttempts - 1));
 
@@ -97,12 +68,27 @@ namespace GenOnlineService
 		}
 	}
 
+	internal static class HandoverSignallingSettings
+	{
+		private const int DefaultGraceMs = 2000;
+
+		internal static int GraceMs
+		{
+			get
+			{
+				int value = Program.g_Config?.GetSection("Realtime:failover").GetValue("handover_signalling_grace_ms", DefaultGraceMs) ?? DefaultGraceMs;
+				return value > 0 ? value : DefaultGraceMs;
+			}
+		}
+	}
+
 	public partial class Lobby
 	{
 		private static readonly ILogger s_log = AppLog.For(typeof(Lobby));
 
 		// The clock of the handover signalling grace and the game connection StartSignalling goes to, replaced by tests
 		internal TimeProvider Clock { get; set; } = TimeProvider.System;
+		internal Func<LobbyMember, IRealtimeClient> GameClientOf { get; set; } = RealtimeLobbies.GameOf;
 
 		public Int64 LobbyID { get; private set; } = -1;
 		public Int64 Owner { get; private set; } = -1;
@@ -138,12 +124,14 @@ namespace GenOnlineService
 		// SemaphoreSlim, so there is exactly one lock to reason about and no lock-ordering hazard
 		// between the two. It is NOT reentrant: a callback passed to RunExclusiveAsync must never
 		// call back into RunExclusiveAsync on this same lobby, or it will deadlock - callers that are
-		// already inside a callback (e.g. DoHostMigration, called from RemoveMember's callback) must
+		// already inside a callback (e.g. DoHostMigration, called from RemoveMemberAsync's callback) must
 		// mutate state directly instead. Sending a websocket message from inside a callback is safe:
-		// QueueWebsocketSend only enqueues bytes onto an in-memory bounded channel (a non-blocking
+		// RealtimeOut.Fire only starts the send without awaiting it (a non-blocking
 		// TryWrite) - it never performs real network I/O itself, so it cannot block while the gate is
 		// held.
 		private readonly SemaphoreSlim m_LobbyGate = new SemaphoreSlim(1, 1);
+
+		private long m_JoinCounter;
 
 #if DEBUG
 		// Debug-only reentrancy guard. AsyncLocal flows through the awaited async chain (and into
@@ -226,10 +214,7 @@ namespace GenOnlineService
 		[JsonIgnore]
 		private Dictionary<Int64, HashSet<Int64>> m_FullMeshConnecting = new();
 
-		[JsonIgnore]
-		private bool m_bCurrentAttemptHasLegacyResponse = false;
-
-		private static Int64 s_NextFullMeshCheckID = 0;
+		private static Int64 s_NextFullMeshCheckID = ProcessCounterStart();
 
 		[JsonIgnore]
 		public ConcurrentDictionary<Int64, ConcurrentList<Int64>> FullMeshConnectivityChecks { get; set; } = new();
@@ -264,28 +249,129 @@ namespace GenOnlineService
 			m_dictProbe1_Received.AddOrUpdate(userID, 1, (_, count) => count + 1);
 		}
 
-		public async Task RegisterProbeResponse_Malformed_Type1(Int64 userID)
-		{
-			// register immediately
-			using var scope = ServiceLocator.Services.CreateScope();
-			var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-			await using var db = await factory.CreateDbContextAsync();
-			await Database.AntiCheat.FlagAccountForReview_SuspectProbes(db, userID, MatchID, "Malformed probe response (Type 1)");
-		}
-
 		public void RegisterProbeResponse_Type2(Int64 userID)
 		{
 			m_dictProbe2_Received.AddOrUpdate(userID, 1, (_, count) => count + 1);
 		}
 
+		[JsonIgnore]
+		private readonly ConcurrentDictionary<string, Int64> m_PendingProbes = new(StringComparer.Ordinal);
+
+		[JsonIgnore]
+		private readonly ConcurrentDictionary<string, Int64> m_PendingScans = new(StringComparer.Ordinal);
+
+		private static Int64 s_NextProbeID = ProcessCounterStart();
+
+		private static string NextProbeID(string prefix) => $"{prefix}-{Interlocked.Increment(ref s_NextProbeID)}";
+
 		public bool CompleteProbe(Int64 userID, string probeID)
 		{
+			if (!m_PendingProbes.TryRemove(new KeyValuePair<string, Int64>(probeID, userID)))
+			{
+				return false;
+			}
 			RegisterProbeResponse_Type1(userID);
 			return true;
 		}
 
+		private sealed class ContentRound
+		{
+			public required Int64 Deadline { get; init; }
+			public required Dictionary<string, Int64> Asked { get; init; }
+			public ConcurrentDictionary<Int64, string> Answers { get; } = new();
+		}
+
+		private ContentRound? m_ContentRound;
+		private Int64 m_NextContentProbe;
+
+		public bool CompleteContentProbe(Int64 userID, string probeID, string hash)
+		{
+			ContentRound? round = m_ContentRound;
+			if (round == null || !round.Asked.TryGetValue(probeID, out Int64 asked) || asked != userID || hash.Length > ContentProbe.MaxHashLength)
+			{
+				return false;
+			}
+			return round.Answers.TryAdd(userID, hash);
+		}
+
+		private async Task TickContentProbes(Int64 now)
+		{
+			IConfiguration? ac = Program.g_Config?.GetSection("AC");
+			ContentRound? round = m_ContentRound;
+			if (round != null)
+			{
+				if (now >= round.Deadline || round.Asked.Values.All(round.Answers.ContainsKey))
+				{
+					m_ContentRound = null;
+					await FinishContentRound(round);
+				}
+				return;
+			}
+
+			if (!ContentProbe.Enabled(ac))
+			{
+				return;
+			}
+			if (m_NextContentProbe == 0)
+			{
+				m_NextContentProbe = now + ContentProbe.NextDelayMs(ContentProbe.IntervalMs(ac), Random.Shared);
+			}
+			if (now < m_NextContentProbe)
+			{
+				return;
+			}
+			m_NextContentProbe = now + ContentProbe.NextDelayMs(ContentProbe.IntervalMs(ac), Random.Shared);
+
+			ContentProbeSelector selector = ContentProbe.Pick(ContentProbe.Tables(ac), Random.Shared);
+			string nonce = ContentProbe.NewNonce();
+			Dictionary<string, Int64> asked = new(StringComparer.Ordinal);
+			List<(UserSession Session, string ProbeID)> targets = new();
+			foreach (LobbyMember member in Members)
+			{
+				if (member.IsHuman() && member.GetSession().TryGetTarget(out UserSession? session) && session != null)
+				{
+					string probeID = NextProbeID("c");
+					asked[probeID] = member.UserID;
+					targets.Add((session, probeID));
+				}
+			}
+			if (asked.Count == 0)
+			{
+				return;
+			}
+
+			m_ContentRound = new ContentRound { Deadline = now + ContentProbe.TimeoutMs, Asked = asked };
+			foreach ((UserSession session, string probeID) in targets)
+			{
+				RealtimeOut.Fire(RealtimeOut.Session(session).ContentProbeRequest(new ContentProbeRequestEvent { ProbeId = probeID, Nonce = nonce, Selector = selector }));
+			}
+		}
+
+		private async Task FinishContentRound(ContentRound round)
+		{
+			// Members who left are not judged, they cannot answer
+			Int64[] asked = round.Asked.Values.Where(user => GetMemberFromUserID(user) != null).ToArray();
+			var flags = ContentProbe.Verdicts(asked, round.Answers);
+			if (flags.Count == 0)
+			{
+				return;
+			}
+
+			using var scope = ServiceLocator.Services.CreateScope();
+			var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+			await using var db = await factory.CreateDbContextAsync();
+			foreach ((Int64 userID, string reason) in flags)
+			{
+				await Database.AntiCheat.FlagAccountForReview_SuspectProbes(db, userID, MatchID, reason);
+			}
+		}
+
 		public bool CompleteModuleScan(Int64 userID, string scanID)
 		{
+			if (!m_PendingScans.TryRemove(new KeyValuePair<string, Int64>(scanID, userID)))
+			{
+				return false;
+			}
 			RegisterProbeResponse_Type2(userID);
 			return true;
 		}
@@ -316,19 +402,31 @@ namespace GenOnlineService
 		// End AC Probes
 		private sealed record MeshParticipant(LobbyMember Member, UserSession Session, RealtimeConnection? Socket);
 		private Dictionary<long, MeshParticipant> m_MeshParticipants = new();
+		private MeshParticipant? m_MeshHost;
+		private long m_MembershipVersion;
+		private long m_MembershipVersionAtMeshCheckStart;
+		[JsonIgnore]
+		public string? LastFullMeshCheckFailureReason { get; private set; }
 
 		private void BeginMeshCheckLocked()
 		{
+			FullMeshCheckID = Interlocked.Increment(ref s_NextFullMeshCheckID);
 			FullMeshCheckAttempt = 1;
+			m_MembershipVersionAtMeshCheckStart = m_MembershipVersion;
 			m_MeshParticipants = new();
+			m_MeshHost = m_MeshParticipants.GetValueOrDefault(Owner);
 			m_TimeToRetryFullMeshChecks = -1;
 			LastFullMeshConnectivityCheckOutcome = null;
+			LastFullMeshCheckFailureReason = null;
 			BeginFullMeshConnectivityCheckAttempt();
 		}
 
-		private enum EStartPhase { None, MeshCheck, }
+		private enum EStartPhase { None, MeshCheck, Countdown }
+
+		internal const int StartCountdownMs = 5000;
 
 		private volatile EStartPhase m_StartPhase = EStartPhase.None;
+		private Int64 m_TimeCountdownEnds = -1;
 
 		internal enum EStartResult { Begun, AlreadyStarted, NotReady, NotHost, NotMember }
 
@@ -352,6 +450,83 @@ namespace GenOnlineService
 
 		internal void CancelStartForSettingsChangeLocked()
 		{
+			if (m_StartPhase != EStartPhase.None) CancelStartLocked(CountdownCancelReason.SettingsChanged);
+		}
+
+		private void ResetStartLocked(string reason)
+		{
+			m_StartPhase = EStartPhase.None;
+			m_TimeCountdownEnds = -1;
+			m_RestoredCountdown = false;
+			PendingFullMeshConnectivityChecks = false;
+			TimeStartFullMeshChecks = -1;
+			m_TimeToRetryFullMeshChecks = -1;
+			LastFullMeshConnectivityCheckOutcome = false;
+			LastFullMeshCheckFailureReason = reason;
+			State = ELobbyState.GAME_SETUP;
+			DirtyRetransmitLobbyList();
+		}
+
+		private void CancelStartLocked(CountdownCancelReason reason, IReadOnlyList<Int64>? missing = null)
+		{
+			s_log.LogInformation("Lobby {LobbyId}: start cancelled ({Reason})", LobbyID, reason);
+			ResetStartLocked(reason.ToString());
+			RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).CountdownCancelled(new CountdownCancelledEvent { LobbyId = LobbyID, Reason = reason, Missing = missing }));
+		}
+
+		private void FailStartMeshCheckLocked(List<MeshPair> missing)
+		{
+			s_log.LogInformation("Lobby {LobbyId}: start refused, mesh check incomplete", LobbyID);
+			ResetStartLocked("mesh_incomplete");
+			RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).CountdownCancelled(new CountdownCancelledEvent { LobbyId = LobbyID, Reason = CountdownCancelReason.MeshIncomplete, Missing = ToUserIDs(missing) }));
+		}
+
+		private void BeginCountdownLocked()
+		{
+			m_StartPhase = EStartPhase.Countdown;
+			m_TimeCountdownEnds = Environment.TickCount64 + StartCountdownMs;
+			MarkLiveDirty();
+			m_TimeNextFullMeshSnapshotRequest = Environment.TickCount64 + FullMeshCheckSettings.SnapshotIntervalMs;
+			s_log.LogInformation("Lobby {LobbyId}: mesh check complete, countdown started", LobbyID);
+			RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).CountdownStarted(new CountdownStartedEvent { LobbyId = LobbyID, DurationS = (StartCountdownMs + 999) / 1000 }));
+		}
+
+		private static IReadOnlyList<Int64> ToUserIDs(IEnumerable<MeshPair> missing) => missing
+			.SelectMany(pair => new[] { pair.SourceUserId, pair.TargetUserId })
+			.Distinct()
+			.OrderBy(userID => userID)
+			.ToArray();
+
+		public async Task ProcessStartCountdown()
+		{
+			if (m_StartPhase != EStartPhase.Countdown) return;
+
+			bool bStart = await RunExclusiveAsync(() =>
+			{
+				// a countdown restored after a failover has no mesh check to watch, it only runs to its deadline
+				if (m_StartPhase != EStartPhase.Countdown || (!m_RestoredCountdown && !EnsureMeshCheckIsCurrentLocked())) return Task.FromResult(false);
+				if (Environment.TickCount64 >= m_TimeCountdownEnds)
+				{
+					m_StartPhase = EStartPhase.None;
+					m_TimeCountdownEnds = -1;
+					m_RestoredCountdown = false;
+					State = ELobbyState.INGAME;
+					DirtyRetransmitLobbyList();
+					return Task.FromResult(true);
+				}
+				if (!m_RestoredCountdown && Environment.TickCount64 >= m_TimeNextFullMeshSnapshotRequest)
+				{
+					m_TimeNextFullMeshSnapshotRequest = Environment.TickCount64 + FullMeshCheckSettings.SnapshotIntervalMs;
+					SendFullMeshConnectivityCheckRequestToMembers();
+				}
+				return Task.FromResult(false);
+			});
+
+			if (bStart)
+			{
+				await OnStateUpdated(ELobbyState.INGAME);
+				await BroadcastStartGameAsync();
+			}
 		}
 
 		public async Task BroadcastStartGameAsync()
@@ -365,6 +540,9 @@ namespace GenOnlineService
 					screenshotURLs[lobbyMember.UserID] = String.IsNullOrEmpty(screenshotURL) ? null : screenshotURL;
 				}
 			}
+
+			// LobbyState carries the same start data, so a member who misses GameStart still starts
+			m_StartData = new LobbyStartData((long)MatchID, RNGSeed, screenshotURLs);
 			foreach (LobbyMember lobbyMember in Members)
 			{
 				if (lobbyMember.GetSession().TryGetTarget(out UserSession? sess) && sess != null)
@@ -381,11 +559,39 @@ namespace GenOnlineService
 			DirtyRetransmit();
 		}
 
+		internal LobbyStart? StartFor(Int64 userID)
+		{
+			LobbyStartData? start = m_StartData;
+			if (start == null || (State != ELobbyState.INGAME && State != ELobbyState.COMPLETE))
+			{
+				return null;
+			}
+			return new LobbyStart { MatchId = start.MatchId, RngSeed = start.RngSeed, ScreenshotUrl = start.ScreenshotURLs.GetValueOrDefault(userID) };
+		}
+
 		private bool EnsureMeshCheckIsCurrentLocked()
 		{
 			if (FullMeshCheckID == 0) return false;
 			return false;
 		}
+
+		private void InvalidateMeshCheck(string reason)
+		{
+			if (m_StartPhase != EStartPhase.None) CancelStartLocked(CountdownCancelReason.PlayerLeft);
+			else if (PendingFullMeshConnectivityChecks) CompleteMeshCheck(false, reason, new());
+			else if (FullMeshCheckID != 0)
+			{
+				LastFullMeshConnectivityCheckOutcome = false;
+				LastFullMeshCheckFailureReason = reason;
+			}
+		}
+
+		internal Task InvalidateMeshForSessionAsync(UserSession session) => RunExclusiveAsync(() =>
+		{
+			if (m_MeshParticipants.Values.Any(participant => ReferenceEquals(participant.Session, session)))
+				InvalidateMeshCheck("session_changed");
+			return Task.CompletedTask;
+		});
 
 		public Task<bool?> GetValidatedMeshCheckResultAsync(long checkID) => RunExclusiveAsync(() =>
 		{
@@ -401,6 +607,21 @@ namespace GenOnlineService
 			TimeStartFullMeshChecks = -1;
 			m_TimeToRetryFullMeshChecks = -1;
 			LastFullMeshConnectivityCheckOutcome = success;
+			LastFullMeshCheckFailureReason = reason;
+			if (m_StartPhase == EStartPhase.MeshCheck)
+			{
+				if (success) BeginCountdownLocked();
+				else FailStartMeshCheckLocked(missing);
+				return;
+			}
+			RealtimeOut.Fire(RealtimeOut.Session(m_MeshHost.Session).MeshCheckResult(new MeshCheckResultEvent
+			{
+				MeshCheckId = FullMeshCheckID,
+				Attempt = FullMeshCheckAttempt,
+				Complete = success,
+				Reason = reason ?? string.Empty,
+				Missing = missing
+			}));
 		}
 
 		private void BeginFullMeshConnectivityCheckAttempt()
@@ -416,26 +637,6 @@ namespace GenOnlineService
 		{
 			return (m_FullMeshConnecting.TryGetValue(userA, out HashSet<Int64>? fromA) && fromA.Contains(userB))
 				|| (m_FullMeshConnecting.TryGetValue(userB, out HashSet<Int64>? fromB) && fromB.Contains(userA));
-		}
-
-		// one line per judged attempt, so the window can be tuned from real connect times
-		private void LogFullMeshCheckAttempt(bool bMeshComplete, List<MissingConnectionEntry> lstMissingConnections)
-		{
-			Int64 elapsedMS = Environment.TickCount64 - TimeStartFullMeshChecks;
-			string strMissing = string.Join(", ", lstMissingConnections
-				.Select(c => (Math.Min(c.source_user_id, c.target_user_id), Math.Max(c.source_user_id, c.target_user_id)))
-				.Distinct()
-				.Select(p => $"{p.Item1}<->{p.Item2}"));
-			string strConnecting = string.Join(", ", lstMissingConnections
-				.Where(c => IsFullMeshPairStillConnecting(c.source_user_id, c.target_user_id))
-				.Select(c => (Math.Min(c.source_user_id, c.target_user_id), Math.Max(c.source_user_id, c.target_user_id)))
-				.Distinct()
-				.Select(p => $"{p.Item1}<->{p.Item2}"));
-
-			Console.WriteLine("[Lobby {0}] Mesh check {1} attempt {2}/{3}: {4} after {5} ms with {6} humans{7}",
-				LobbyID, FullMeshCheckID, FullMeshCheckAttempt, FullMeshCheckSettings.MaxAttempts,
-				bMeshComplete ? "complete" : "incomplete", elapsedMS, GetNumberOfHumans(),
-				bMeshComplete ? "" : $", missing {strMissing}{(strConnecting.Length > 0 ? $" (still connecting {strConnecting})" : "")}");
 		}
 
 		private void LogFullMeshCheckAttempt(bool bMeshComplete, List<MeshPair> lstMissingConnections)
@@ -460,77 +661,6 @@ namespace GenOnlineService
 		private void SendFullMeshConnectivityCheckRequestToMembers()
 		{
 			RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).MeshCheckRequest(new MeshCheckRequestEvent { MeshCheckId = FullMeshCheckID, Attempt = FullMeshCheckAttempt }));
-		}
-
-		// Re-issues signalling between the pairs that failed to connect. This is the same handshake a player
-		// gets when they join, which is why manually rejoining the lobby often repairs a broken mesh.
-		private void RestartSignallingForMissingConnections(List<MissingConnectionEntry> lstMissingConnections)
-		{
-			HashSet<(Int64, Int64)> alreadyResignalled = new();
-
-			foreach (MissingConnectionEntry missingConnection in lstMissingConnections)
-			{
-				Int64 lowUserID = Math.Min(missingConnection.source_user_id, missingConnection.target_user_id);
-				Int64 highUserID = Math.Max(missingConnection.source_user_id, missingConnection.target_user_id);
-
-				if (!alreadyResignalled.Add((lowUserID, highUserID)))
-				{
-					continue;
-				}
-
-				LobbyMember? sourceMember = GetMemberFromUserID(missingConnection.source_user_id);
-				LobbyMember? targetMember = GetMemberFromUserID(missingConnection.target_user_id);
-
-				if (sourceMember == null || targetMember == null)
-				{
-					continue;
-				}
-
-				Console.WriteLine("[Lobby {0}] Re-signalling {1} <-> {2} before mesh check retry", LobbyID, sourceMember.UserID, targetMember.UserID);
-
-				SendStartSignallingToMember(sourceMember, targetMember);
-				SendStartSignallingToMember(targetMember, sourceMember);
-			}
-		}
-
-		private void SendStartSignallingToMember(LobbyMember recipient, LobbyMember peer)
-		{
-			if (recipient.GetSession().TryGetTarget(out UserSession? recipientSession) && recipientSession != null)
-			{
-				WebSocketMessage_NetworkStartSignalling signallingMsg = new WebSocketMessage_NetworkStartSignalling();
-				signallingMsg.msg_id = (int)EWebSocketMessageID.NETWORK_CONNECTION_START_SIGNALLING;
-				signallingMsg.lobby_id = LobbyID;
-				signallingMsg.user_id = peer.UserID;
-				signallingMsg.preferred_port = peer.Port;
-				signallingMsg.middleware_id = peer.MiddlewareUserID;
-				recipientSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(signallingMsg)));
-			}
-		}
-
-		public async Task StoreFullMeshConnectivityResponse(Int64 sourceUser, WebSocketMessage_FullMeshConnectivityCheckResponseFromUser response)
-		{
-			await RunExclusiveAsync(() =>
-			{
-				bool bLegacyResponse = FullMeshCheckProtocol.IsLegacyResponse(response);
-				bool bMatchesCurrentAttempt = FullMeshCheckProtocol.MatchesCurrentAttempt(
-					response,
-					FullMeshCheckID,
-					FullMeshCheckAttempt);
-
-				LobbyMember? sourceMember = GetMemberFromUserID(sourceUser);
-				if (PendingFullMeshConnectivityChecks
-					&& m_TimeToRetryFullMeshChecks == -1
-					&& sourceMember?.IsHuman() == true
-					&& bMatchesCurrentAttempt)
-				{
-					m_bCurrentAttemptHasLegacyResponse |= bLegacyResponse;
-					FullMeshConnectivityChecks[sourceUser] = new ConcurrentList<Int64>(response.connectivity_map);
-					m_FullMeshConnecting[sourceUser] = new HashSet<Int64>(response.connecting_map);
-				}
-
-				ProcessPendingFullMeshConnectivityChecksInternal();
-				return Task.CompletedTask;
-			});
 		}
 
 		// Re-issues signalling between the pairs that failed to connect. This is the same handshake a player
@@ -561,6 +691,11 @@ namespace GenOnlineService
 
 				RestartPairLocked(sourceMember, targetMember, true);
 			}
+		}
+
+		private void SendStartSignallingToMember(LobbyMember recipient, LobbyMember peer, PeerStepValues values)
+		{
+			ForgetConnection(recipient.UserID, peer.UserID);
 		}
 
 		private readonly PeerPairs m_PeerPairs = new();
@@ -608,6 +743,39 @@ namespace GenOnlineService
 			m_ReportedConnections.TryRemove((userA, userB), out _);
 			m_ReportedConnections.TryRemove((userB, userA), out _);
 			MarkLiveDirty();
+		}
+
+		private void ForgetConnectionsOf(Int64 userID)
+		{
+			foreach ((Int64 Reporter, Int64 Peer) pair in m_ReportedConnections.Keys)
+			{
+				if (pair.Reporter == userID || pair.Peer == userID)
+				{
+					m_ReportedConnections.TryRemove(pair, out _);
+				}
+			}
+
+			m_PeerPairs.Forget(userID);
+		}
+
+		private void RecordReportedConnections(Int64 reporter, IReadOnlyList<Int64> connected)
+		{
+			MarkLiveDirty();
+			foreach (LobbyMember peer in Members)
+			{
+				if (!peer.IsHuman() || peer.UserID == reporter)
+				{
+					continue;
+				}
+				if (connected.Contains(peer.UserID))
+				{
+					m_ReportedConnections[(reporter, peer.UserID)] = 0;
+				}
+				else
+				{
+					m_ReportedConnections.TryRemove((reporter, peer.UserID), out _);
+				}
+			}
 		}
 
 		// a match keeps its peer links across a hub reconnect, so its unconnected pairs restart like those of a lobby
@@ -669,9 +837,18 @@ namespace GenOnlineService
 
 		private readonly Dictionary<Int64, object?> m_HandoverReturning = new();
 
+		private readonly Dictionary<(Int64, Int64), DeferredHandoverPair> m_HandoverDeferredPairs = new();
+
 		private readonly HashSet<(Int64, Int64)> m_HandoverRestartedPairs = new();
 
+		private sealed class DeferredHandoverPair
+		{
+			public ITimer? Timer;
+		}
+
 		private static (Int64, Int64) PairKey(Int64 userA, Int64 userB) => (Math.Min(userA, userB), Math.Max(userA, userB));
+
+		internal void NoteHandoverReturnLocked(UserSession session) => m_HandoverReturning[session.m_UserID] = session.PeerTransportsConnection;
 
 		private bool IsReturningFromHandoverLocked(LobbyMember member) =>
 			m_HandoverReturning.TryGetValue(member.UserID, out object? connection)
@@ -680,13 +857,75 @@ namespace GenOnlineService
 
 		private void DeferHandoverPairLocked((Int64, Int64) pair)
 		{
+			if (m_HandoverDeferredPairs.ContainsKey(pair))
+			{
+				return;
+			}
 
 			s_log.LogDebug("Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} waits for the other member back from the handover", LobbyID, pair.Item1, pair.Item2);
+			DeferredHandoverPair deferred = new();
+			m_HandoverDeferredPairs[pair] = deferred;
+
+			// the timer must not capture this flow, which holds the lobby gate: its callback takes the gate itself
+			using (ExecutionContext.SuppressFlow())
+			{
+				deferred.Timer = Clock.CreateTimer(_ => _ = RestartDeferredHandoverPairAsync(pair, deferred), null, TimeSpan.FromMilliseconds(HandoverSignallingSettings.GraceMs), Timeout.InfiniteTimeSpan);
+			}
 		}
 
 		private bool CancelDeferredHandoverPairLocked((Int64, Int64) pair)
 		{
+			if (!m_HandoverDeferredPairs.Remove(pair, out DeferredHandoverPair? deferred))
+			{
+				return false;
+			}
+
+			deferred.Timer?.Dispose();
 			return true;
+		}
+
+		// The grace expired before the second member's SetPeerTransports: the pair restarts once for whoever is still connected.
+		// A lobby moving away when it fires restarts nothing; if that move is cancelled, the late member's own return restarts the pair
+		private async Task RestartDeferredHandoverPairAsync((Int64, Int64) pair, DeferredHandoverPair deferred)
+		{
+			try
+			{
+				await RunExclusiveAsync(() =>
+				{
+					if (!m_HandoverDeferredPairs.TryGetValue(pair, out DeferredHandoverPair? current) || !ReferenceEquals(current, deferred))
+					{
+						return Task.CompletedTask;
+					}
+
+					CancelDeferredHandoverPairLocked(pair);
+					LobbyMember? low = GetMemberFromUserID(pair.Item1);
+					LobbyMember? high = GetMemberFromUserID(pair.Item2);
+					bool here = Volatile.Read(ref m_LiveRemoved) == 0 && !IsMovingAway;
+					if (here && low != null && high != null && ResignalsAfterReconnect(State) && !IsPairConnected(pair.Item1, pair.Item2))
+					{
+						s_log.LogDebug("Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} after the handover grace", LobbyID, pair.Item1, pair.Item2);
+						RestartPairLocked(low, high, false);
+						m_HandoverRestartedPairs.Add(pair);
+					}
+
+					EndHandoverSignallingIfDoneLocked();
+					return Task.CompletedTask;
+				});
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} after the handover grace failed", LobbyID, pair.Item1, pair.Item2);
+			}
+		}
+
+		private void ForgetHandoverReturnLocked(Int64 userID)
+		{
+			m_HandoverReturning.Remove(userID);
+			foreach ((Int64, Int64) pair in m_HandoverDeferredPairs.Keys.Where(pair => pair.Item1 == userID || pair.Item2 == userID).ToArray())
+			{
+				CancelDeferredHandoverPairLocked(pair);
+			}
+			EndHandoverSignallingIfDoneLocked();
 		}
 
 		private void EndHandoverSignallingIfDoneLocked()
@@ -699,7 +938,39 @@ namespace GenOnlineService
 					m_HandoverReturning.Remove(userID);
 				}
 			}
+
+			if (m_HandoverReturning.Count == 0 && m_HandoverDeferredPairs.Count == 0)
+			{
+				m_HandoverRestartedPairs.Clear();
+			}
 		}
+
+		public Task StoreMeshResponseAsync(UserSession source, RealtimeConnection socket, MeshCheckResponseRequest response) => RunExclusiveAsync(() =>
+		{
+			if (!EnsureMeshCheckIsCurrentLocked()
+				|| !m_MeshParticipants.TryGetValue(source.m_UserID, out var participant)
+				|| !ReferenceEquals(participant.Session, source) || !ReferenceEquals(participant.Socket, socket)
+				|| !FullMeshCheckProtocol.MatchesCurrentAttempt(response.MeshCheckId, response.Attempt, FullMeshCheckID, FullMeshCheckAttempt))
+				return Task.CompletedTask;
+			IReadOnlyList<Int64> connected = response.Connected ?? Array.Empty<Int64>();
+			// every valid answer of the current check counts for the reconnect pairs, also after the check finished
+			RecordReportedConnections(source.m_UserID, connected);
+			if ((!PendingFullMeshConnectivityChecks && m_StartPhase != EStartPhase.Countdown) || m_TimeToRetryFullMeshChecks != -1)
+				return Task.CompletedTask;
+			if (m_StartPhase == EStartPhase.Countdown)
+			{
+				var missingLinks = m_MeshParticipants.Keys
+					.Where(target => target != source.m_UserID && !connected.Contains(target))
+					.Select(target => new MeshPair { SourceUserId = source.m_UserID, TargetUserId = target })
+					.ToList();
+				if (missingLinks.Count > 0 && !IsFullMeshCheckDisabled()) CancelStartLocked(CountdownCancelReason.MeshIncomplete, ToUserIDs(missingLinks));
+				return Task.CompletedTask;
+			}
+			FullMeshConnectivityChecks[source.m_UserID] = new(connected);
+			m_FullMeshConnecting[source.m_UserID] = new(response.Connecting ?? Array.Empty<Int64>());
+			ProcessPendingFullMeshConnectivityChecksInternal();
+			return Task.CompletedTask;
+		});
 
 		public async Task ProcessPendingFullMeshConnectivityChecks()
 		{
@@ -860,6 +1131,8 @@ namespace GenOnlineService
 		// false for a quick match lobby whose playlist has allow_army_selection off: every side stays random
 		public bool AllowArmySelection { get; private set; } = true;
 
+		public int PlaylistID { get; private set; } = 0;
+
 		// A quick match of one human against a bot runner, which never rates and where the bot always plays the GLA Stealth General
 		public bool IsBotOpponent { get; private set; } = false;
 
@@ -869,6 +1142,7 @@ namespace GenOnlineService
 
 		internal void SetQuickMatchPlaylist(int playlistID, bool allowArmySelection, bool botOpponent)
 		{
+			PlaylistID = playlistID;
 			AllowArmySelection = allowArmySelection;
 			IsBotOpponent = botOpponent;
 			MarkLiveDirty();
@@ -885,9 +1159,15 @@ namespace GenOnlineService
 		[JsonIgnore]
 		public string Game { get; private set; } = String.Empty;
 
+		[JsonIgnore]
+		public GameBuild Build => new GameBuild(Game, ExeCRC, IniCRC, AnticheatID);
+
 		public Int16 NetworkRoomID { get; private set; } = -1;
 
 		public int RNGSeed { get; private set; } = -1;
+
+		private sealed record LobbyStartData(long MatchId, int RngSeed, IReadOnlyDictionary<Int64, string?> ScreenshotURLs);
+		private volatile LobbyStartData? m_StartData;
 
 		private readonly ConcurrentDictionary<(Int64 Reporter, Int64 Peer), byte> m_ReportedConnections = new();
 
@@ -895,6 +1175,8 @@ namespace GenOnlineService
 
 		// quick match lobbies only admit the players the matchmaker paired
 		public HashSet<Int64> MatchedUserIDs { get; } = new();
+
+		internal HashSet<Int64> BannedUserIDs { get; } = new();
 
 		internal Dictionary<Int64, LobbyInviteEntry> Invites { get; } = new();
 		internal const int InviteLifetimeMinutes = 10;
@@ -914,8 +1196,9 @@ namespace GenOnlineService
 			return Task.FromResult<string?>(null);
 		});
 
+		private bool HasInvite(Int64 userID) => Invites.TryGetValue(userID, out var invite) && invite.Expires > DateTime.UtcNow;
+
 		public string Region { get; private set; } = "";
-		public int EstimatedLatency { get; private set; } = 999999;
 
 		public UInt16 MaximumCameraHeight { get; private set; } = GenOnlineService.Constants.g_DefaultCameraMaxHeight;
 
@@ -929,17 +1212,24 @@ namespace GenOnlineService
         public const int DefaultSlotCount = 8;
 		public const int ExtendedSlotCount = 12;
 		public const string TwelveSlotsFlag = "client.lobby.twelve_slots";
+		public static int SlotCountFor(int maxPlayers) => maxPlayers > DefaultSlotCount ? ExtendedSlotCount : DefaultSlotCount;
 
 		// The slot ranges the game itself accepts (GameInfo.cpp ParseAsciiStringToGameInfo), the client indexes arrays with these
 		public const int MultiplayerColorCount = 8; // Zero Hour multiplayer.ini
 		public static bool IsValidColor(int color) => color >= -1 && color < MultiplayerColorCount;
 		// random never conflicts, a real colour belongs to one occupied slot at a time
 		public static bool IsColorTaken(int color, IEnumerable<int> otherColors) => color >= 0 && otherColors.Contains(color);
+		// a favourite that is invalid or already used by another player or AI starts the joiner on random
+		public static int ColorForJoiner(int favorite, IEnumerable<int> otherColors) => IsValidColor(favorite) && !IsColorTaken(favorite, otherColors) ? favorite : -1;
 		public static bool IsValidStartPosition(int startPosition, int slotCount = DefaultSlotCount) => startPosition >= -1 && startPosition < slotCount;
 		public static bool IsValidTeam(int team, int slotCount = DefaultSlotCount) => team >= -1 && team < slotCount / 2;
 		// random, the observer seat or one of the twelve playable factions (the Boss General is not offered)
 		public static bool IsValidSide(int side) => side == -1 || side == ClientFeatures.ObserverSide
 			|| (side >= Database.FactionStats.FirstSide && side < Database.FactionStats.FirstSide + FactionStatsStructure.numSides);
+		// the observer seat needs observers allowed, and limited armies leave random, the observer seat and the three base armies
+		public bool IsAllowedSide(int side) => IsValidSide(side) && (side != ClientFeatures.ObserverSide || AllowObservers)
+			&& (!IsVanillaTeamsOnly || side < Database.FactionStats.FirstSide + BaseArmyCount);
+		public const int BaseArmyCount = 3;
 
 		public LobbyMember[] Members { get; private set; } = new LobbyMember[DefaultSlotCount];
 
@@ -984,7 +1274,7 @@ namespace GenOnlineService
 			DateTime abandonTime = DateTime.UtcNow;
 			if (TimePlayerAbandonedIngame.TryAdd(userId, abandonTime))
 			{
-				Console.WriteLine("[Lobby {0}] Recorded in-game abandon for user {1} at {2:O}", LobbyID, userId, abandonTime);
+				s_log.LogInformation("Lobby {LobbyId}: recorded in-game abandon for user {UserId} at {AbandonTime}", LobbyID, userId, abandonTime);
 			}
 		}
 
@@ -996,7 +1286,7 @@ namespace GenOnlineService
 		{
 			if (TimePlayerAbandonedIngame.TryRemove(userId, out _))
 			{
-				Console.WriteLine("[Lobby {0}] Cleared in-game abandon record for reconnected user {1}", LobbyID, userId);
+				s_log.LogInformation("Lobby {LobbyId}: cleared in-game abandon record for reconnected user {UserId}", LobbyID, userId);
 			}
 		}
 
@@ -1009,11 +1299,10 @@ namespace GenOnlineService
 		{
 			if (ReportedOutcomes.TryAdd(userId, bWon))
 			{
-				Console.WriteLine("[Lobby {0}] Recorded reported outcome for user {1}: won={2}", LobbyID, userId, bWon);
+				s_log.LogInformation("Lobby {LobbyId}: recorded reported outcome for user {UserId}, won={Won}", LobbyID, userId, bWon);
 			}
 		}
 
-		// Initial sync retries only resend lobby state.
 		private int m_lobbyUpdatePending = 0;
 		private int m_lobbyListUpdatePending = 0;
 
@@ -1025,6 +1314,19 @@ namespace GenOnlineService
 
 		[JsonIgnore]
 		private Int64 m_NextProbe = 0;
+
+		[JsonIgnore]
+		private bool m_ProbesEnabled = false;
+
+		[JsonIgnore]
+		private readonly ConcurrentDictionary<Int64, Int64> m_NextProbeOf = new();
+
+		[JsonIgnore]
+		private readonly ConcurrentDictionary<Int64, byte> m_LoadedMembers = new();
+
+		// Zero once the probe schedule runs
+		[JsonIgnore]
+		private Int64 m_ProbeScheduleDeadline = 0;
 
 		// used for ping calculation but never sent to clients
 		[JsonIgnore]
@@ -1088,10 +1390,53 @@ namespace GenOnlineService
 
         }
 
+		public Lobby(Int64 lobby_id, UserSession owner, string name, ELobbyState state, string map_name, string map_path, bool vanilla_teams, UInt32 starting_cash, bool limit_superweapons,
+			bool track_stats, bool passworded, string password, bool map_official, int rng_seed, Int16 network_room, bool allow_observers, UInt16 max_cam_height, GameBuild build,
+			int max_players, ELobbyType lobbyType, bool requireEasyAnticheat = false)
+		{
+			LobbyID = lobby_id;
+			Owner = owner.m_UserID;
+
+			// the name is the host's text only, region and anticheat travel as their own fields
+			Name = name;
+			Region = (owner.m_strContinent ?? String.Empty).ToLowerInvariant();
+			m_dHostLatitude = owner.m_dLatitude;
+			m_dHostLongitude = owner.m_dLongitude;
+			State = state;
+			MapName = map_name;
+			MapPath = FixMapPathForGame(map_path);
+			MapPathWire = map_path;
+			IsMapOfficial = map_official;
+			IsVanillaTeamsOnly = vanilla_teams;
+			StartingCash = starting_cash;
+			IsLimitSuperweapons = limit_superweapons;
+			IsTrackingStats = track_stats;
+			IsPassworded = passworded;
+			Password = password;
+			AllowObservers = allow_observers;
+			Game = build.Game;
+			ExeCRC = build.ExeCRC;
+			IniCRC = build.IniCRC;
+			NetworkRoomID = network_room;
+			RNGSeed = rng_seed;
+			MaximumCameraHeight = max_cam_height;
+			LobbyType = lobbyType;
+			Members = new LobbyMember[SlotCountFor(max_players)];
+			AnticheatID = LobbyAnticheat.RequirementOf(requireEasyAnticheat);
+
+			// create default slots
+			for (UInt16 i = 0; i < Members.Length; ++i)
+			{
+				LobbyMember placeholderMember = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, i < max_players ? EPlayerType.SLOT_OPEN : EPlayerType.SLOT_CLOSED, i, true);
+				Members[i] = placeholderMember;
+			}
+
+        }
+
         public event Action<Lobby>? OnLobbyNeedsDestroyed;
 
-		// Must only be called while holding m_LobbyGate (from within RemoveMember's callback): it reads
-		// and mutates Members/Owner and must observe RemoveMember's slot clear atomically with any
+		// Must only be called while holding m_LobbyGate (from within RemoveMemberAsync's callback): it reads
+		// and mutates Members/Owner and must observe RemoveMemberAsync's slot clear atomically with any
 		// concurrent join/leave/migration.
 		private void OnAfterPlayerLeftLocked(Int64 leavingUserID)
 		{
@@ -1103,9 +1448,7 @@ namespace GenOnlineService
 
 			if (numHumanMembers == 0)
 			{
-				Console.ForegroundColor = ConsoleColor.Cyan;
-				Console.WriteLine("DeleteLobby: Source A");
-				Console.ForegroundColor = ConsoleColor.Gray;
+				s_log.LogInformation("Lobby {LobbyId}: last human member left, requesting destruction", LobbyID);
 
 				OnLobbyNeedsDestroyed?.Invoke(this);
 			}
@@ -1163,9 +1506,9 @@ public async Task FinalizeACChecks()
 		}
 
 		// Runs under the per-lobby gate: this mutates slot state and previously ran unguarded,
-		// racing against AddMember/RemoveMember/other slot updates. Sequential with (never nested
-		// inside) StartFullMeshConnectivityCheck's own gate use - callers await this first and then
-		// await StartFullMeshConnectivityCheck as a separate gated operation, so the gate is never
+		// racing against AddMember/RemoveMemberAsync/other slot updates. Sequential with (never nested
+		// inside) StartMeshCheckAsync's own gate use - callers await this first and then
+		// await StartMeshCheckAsync as a separate gated operation, so the gate is never
 		// re-entered.
 		public async Task CloseOpenSlots()
 		{
@@ -1185,31 +1528,30 @@ public async Task FinalizeACChecks()
 		}
 
 		// Must only be called while holding m_LobbyGate (currently only true from
-		// OnAfterPlayerLeftLocked, itself only called from within RemoveMember's callback).
+		// OnAfterPlayerLeftLocked, itself only called from within RemoveMemberAsync's callback).
 		private void DoHostMigration()
 		{
 			Int64 oldOwner = Owner;
 
-			foreach (LobbyMember member in Members)
+			// the human who joined earliest becomes the host
+			LobbyMember? member = Members.Where(candidate => candidate.IsHuman() && candidate.UserID != oldOwner).MinBy(candidate => candidate.JoinSequence);
+			if (member == null)
 			{
-				if (member.SlotState == EPlayerType.SLOT_PLAYER)
-				{
-					if (member.UserID != oldOwner)
-					{
-						UInt16 oldSlot = member.SlotIndex;
-
-						Owner = member.UserID;
-
-						member.UpdateSlotIndex(0);
-						Members[0] = member;
-						Members[oldSlot] = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, EPlayerType.SLOT_OPEN, oldSlot, true);
-
-						member.SetReadyState(true);
-						DirtyRetransmitLobbyList();
-						break;
-					}
-				}
+				return;
 			}
+
+			UInt16 oldSlot = member.SlotIndex;
+
+			Owner = member.UserID;
+
+			member.UpdateSlotIndex(0);
+			var migrated = (LobbyMember[])Members.Clone();
+			migrated[0] = member;
+			migrated[oldSlot] = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, EPlayerType.SLOT_OPEN, oldSlot, true);
+			Members = migrated;
+
+			member.SetReadyState(true);
+			DirtyRetransmitLobbyList();
 		}
 
 		private void CalculateNextProbeTime(bool bIsFirstProbe)
@@ -1229,12 +1571,65 @@ public async Task FinalizeACChecks()
 #endif
 		}
 
+		// The first probe waits past the map load and each member draws its own delay, so the clients never read back their screens at the same moment
+		internal static Int64 ProbeDelayMs(bool bIsFirstProbe, Random random)
+		{
+			return bIsFirstProbe ? random.NextInt64(60000, 120001) : random.NextInt64(5 * 60000, 10 * 60000);
+		}
+
+		private static Int64 NextProbeDelayMs(bool bIsFirstProbe)
+		{
+#if DEBUG
+			return bIsFirstProbe ? 5000 : 30000;
+#else
+			return ProbeDelayMs(bIsFirstProbe, Random.Shared);
+#endif
+		}
+
+		// Old clients and crashed clients never report the load, so the schedule starts at this point anyway
+		internal const Int64 MatchLoadWaitMs = 180000;
+
+		internal static bool ProbeScheduleStarts(IEnumerable<Int64> humans, Func<Int64, bool> loaded, Int64 now, Int64 deadline)
+		{
+			return now >= deadline || humans.All(loaded);
+		}
+
+		// A restored lobby starts at once because its members reported the load to the earlier copy
+		internal void StartProbes(bool waitForLoad)
+		{
+			m_NextProbeOf.Clear();
+			m_ContentRound = null;
+			m_NextContentProbe = 0;
+			m_LoadedMembers.Clear();
+			m_ProbeScheduleDeadline = waitForLoad ? Environment.TickCount64 + MatchLoadWaitMs : 0;
+			m_ProbesEnabled = true;
+		}
+
 		internal void MarkLoaded(Int64 userID)
 		{
+			if (GetMemberFromUserID(userID) != null)
+			{
+				m_LoadedMembers[userID] = 0;
+			}
+		}
+
+		private bool ProbeScheduleRuns(Int64 now)
+		{
+			if (m_ProbeScheduleDeadline != 0
+				&& ProbeScheduleStarts(Members.Where(member => member.IsHuman()).Select(member => member.UserID), m_LoadedMembers.ContainsKey, now, m_ProbeScheduleDeadline))
+			{
+				m_ProbeScheduleDeadline = 0;
+			}
+			return m_ProbeScheduleDeadline == 0;
 		}
 
 		public async Task Tick()
 		{
+			if (IsMovingAway)
+			{
+				return;
+			}
+
 			await ProcessPendingFullMeshConnectivityChecks();
 
 			if (m_NextProbe != 0 && Environment.TickCount64 >= m_NextProbe)
@@ -1517,6 +1912,40 @@ public async Task FinalizeACChecks()
 			});
 		}
 
+		internal static async Task<LobbyMembershipStatus> TransferMemberAsync(Lobby destination, IReadOnlyCollection<Lobby> sources,
+			JoinLobbyCommand command, UserSession session, string displayName, int nameTag, UserLobbyPreferences preferences, IReadOnlySet<long>? blockers = null, IReadOnlySet<long>? friends = null)
+		{
+			var locked = sources.Append(destination).Distinct().OrderBy(lobby => lobby.LobbyID).ToArray();
+			int acquired = 0;
+			try
+			{
+				// The caller holds the user's membership gate. All multi-lobby operations use
+				// ascending IDs; only synchronous state changes and queue writes follow.
+				foreach (var lobby in locked)
+				{
+					await lobby.m_LobbyGate.WaitAsync();
+					++acquired;
+				}
+				var admission = destination.ValidateJoin(command);
+				if (admission != LobbyMembershipStatus.Success) return admission;
+				var added = destination.AddMemberLocked(session, displayName, nameTag, command.PreferredPort, command.HasMap, preferences, blockers, friends);
+				if (added.Member == null) return added.Status;
+				destination.Invites.Remove(command.UserID);
+				foreach (var source in sources)
+				{
+					if (ReferenceEquals(source, destination)) continue;
+					var member = source.GetMemberFromUserID(command.UserID);
+					if (member != null && source.RemoveMemberLocked(member)) source.PublishMemberRemoval(member);
+				}
+				destination.PublishMemberAddition(session, added.Member);
+				return LobbyMembershipStatus.Success;
+			}
+			finally
+			{
+				for (int index = acquired - 1; index >= 0; --index) locked[index].m_LobbyGate.Release();
+			}
+		}
+
 		internal Task<bool> TryMarkCompleteIfEmptyAsync(long? expectedOwner = null, bool setupOnly = false) =>
 			RunExclusiveAsync(() =>
 			{
@@ -1526,6 +1955,97 @@ public async Task FinalizeACChecks()
 				DirtyRetransmitLobbyList();
 				return Task.FromResult(true);
 			});
+
+		internal Task<LobbyMembershipStatus> AddCreatorAsync(UserSession session, string displayName, int nameTag, ushort preferredPort, UserLobbyPreferences preferences) =>
+			RunExclusiveAsync(() =>
+			{
+				var added = AddMemberLocked(session, displayName, nameTag, preferredPort, true, preferences);
+				if (added.Member != null) PublishMemberAddition(session, added.Member);
+				return Task.FromResult(added.Status);
+			});
+
+		private (LobbyMembershipStatus Status, LobbyMember? Member) AddMemberLocked(UserSession playerSession, string strDisplayName, int nameTag, UInt16 userPreferredPort, bool bHasMap, UserLobbyPreferences lobbyPrefs, IReadOnlySet<long>? blockers = null, IReadOnlySet<long>? friends = null)
+		{
+			if (State != ELobbyState.GAME_SETUP) return (LobbyMembershipStatus.NotInSetup, null);
+			if (GetMemberFromUserID(playerSession.m_UserID) != null) return (LobbyMembershipStatus.AlreadyMember, null);
+
+			int openSlot = Array.FindIndex(Members, member => member.SlotState == EPlayerType.SLOT_OPEN);
+			if (openSlot < 0) return (LobbyMembershipStatus.NoOpenSlot, null);
+			ushort slotIndex = (ushort)openSlot;
+
+			string strOriginalDisplayName = strDisplayName;
+
+			// only apply lobby prefs if not QM
+			LobbyMember? newMember = null;
+			if (LobbyType == ELobbyType.CustomGame)
+			{
+
+				// if vanilla teams, dont apply favorite
+				int sideToUse = lobbyPrefs.favorite_side;
+				if (IsVanillaTeamsOnly || !IsValidSide(sideToUse))
+				{
+					sideToUse = -1;
+				}
+
+				if (sideToUse == ClientFeatures.ObserverSide && !AllowObservers)
+				{
+					sideToUse = -1;
+				}
+
+				// only occupied slots count, empty and closed placeholders hold no colour of a player
+				int colorToUse = ColorForJoiner(lobbyPrefs.favorite_color, Members.Where(m => m.IsHuman() || m.IsAI()).Select(m => m.Color));
+
+				newMember = new LobbyMember(this, playerSession, playerSession.m_UserID, strDisplayName, strOriginalDisplayName, userPreferredPort, sideToUse, colorToUse, -1, EPlayerType.SLOT_PLAYER, slotIndex, bHasMap, nameTag);
+			}
+			else
+			{
+				// NOTE: In quick match, we need to pick their team, client doesn't do it for us.
+				int[] allowedTeams =
+				[
+					2, // USA
+					3, // CHINA
+					4, // GLA
+					5, // USA Super Weapon
+					6, // USA Laser
+					7, // USA Airforce
+					8, // China Tank
+					9, // China Infantry
+					10, // China Nuke
+					11, // GLA Toxin
+					12, // GLA Demo
+					13 // GLA Stealth
+				];
+
+				int sideToUse = IsBotRunner(playerSession.m_UserID) ? BotSide : allowedTeams[Random.Shared.Next(0, allowedTeams.Length)];
+
+				newMember = new LobbyMember(this, playerSession, playerSession.m_UserID, strDisplayName, strOriginalDisplayName, userPreferredPort, sideToUse, -1, -1, EPlayerType.SLOT_PLAYER, slotIndex, bHasMap, nameTag);
+			}
+
+			newMember.JoinSequence = ++m_JoinCounter;
+			Members[slotIndex] = newMember;
+			ForgetConnectionsOf(playerSession.m_UserID);
+			++m_MembershipVersion;
+			InvalidateMeshCheck("membership_changed");
+			TimeMemberLeft[playerSession.m_UserID] = DateTime.UnixEpoch;
+			m_EverMemberUserIDs[playerSession.m_UserID] = 0;
+			RefreshLobbyNamesLocked();
+
+			playerSession.TryUpdateSessionNetworkRoom(-1);
+
+			playerSession.UpdateSessionLobbyID(LobbyID);
+
+			return (LobbyMembershipStatus.Success, newMember);
+		}
+
+		private void PublishMemberAddition(UserSession playerSession, LobbyMember newMember)
+		{
+			IRealtimeClient joining = RealtimeOut.Session(playerSession);
+
+			DirtyRetransmitLobbyList();
+
+			s_log.LogInformation("User {UserId} joined lobby {LobbyId} in slot {SlotIndex}", playerSession.m_UserID, LobbyID, newMember.SlotIndex);
+
+		}
 
 		public void SendPeerTeardownToDepartingMember(LobbyMember departingMember)
 		{
@@ -1635,6 +2155,172 @@ public async Task FinalizeACChecks()
 			DirtyRetransmitLobbyList();
 		}
 
+		internal async Task<LobbyMember?> RemoveMemberAsync(long userID, LobbyMember? expectedMember = null)
+		{
+			LobbyMember? removed = await RunExclusiveAsync(() =>
+			{
+				var member = GetMemberFromUserID(userID);
+				return Task.FromResult(member != null && (expectedMember == null || ReferenceEquals(member, expectedMember))
+					&& RemoveMemberLocked(member) ? member : null);
+			});
+			if (removed != null) PublishMemberRemoval(removed);
+			return removed;
+		}
+
+		internal async Task<LobbyMembershipStatus> KickMemberAsync(KickLobbyMemberCommand command)
+		{
+			LobbyMember? removed = null;
+			var status = await RunExclusiveAsync(() =>
+			{
+				if (GetMemberFromUserID(command.ActorUserID) == null)
+					return Task.FromResult(LobbyMembershipStatus.ActorNotMember);
+				if (Owner != command.ActorUserID)
+					return Task.FromResult(LobbyMembershipStatus.ActorNotHost);
+				if (command.TargetUserID == Owner)
+					return Task.FromResult(LobbyMembershipStatus.NoChange);
+				var member = command.TargetUserID.HasValue ? GetMemberFromUserID(command.TargetUserID.Value) : null;
+				if (member != null && RemoveMemberLocked(member))
+				{
+					removed = member;
+					if (command.Ban)
+					{
+						BannedUserIDs.Add(member.UserID);
+						Invites.Remove(member.UserID);
+					}
+				}
+				return Task.FromResult(removed != null ? LobbyMembershipStatus.Success : LobbyMembershipStatus.NoChange);
+			});
+			if (removed != null) PublishMemberRemoval(removed, LobbyLeftReason.Kicked);
+			return status;
+		}
+
+		// The host hands the lobby to another human member: the two swap seats, so the new host sits in slot 0 and nobody loses a seat
+		internal Task<LobbyMembershipStatus> TransferHostAsync(Int64 actorUserID, Int64 targetUserID) => RunExclusiveAsync(() =>
+		{
+			if (GetMemberFromUserID(actorUserID) is not LobbyMember oldHost)
+				return Task.FromResult(LobbyMembershipStatus.ActorNotMember);
+			if (Owner != actorUserID)
+				return Task.FromResult(LobbyMembershipStatus.ActorNotHost);
+			if (State != ELobbyState.GAME_SETUP || LobbyType != ELobbyType.CustomGame)
+				return Task.FromResult(LobbyMembershipStatus.NotInSetup);
+			if (targetUserID == actorUserID || GetMemberFromUserID(targetUserID) is not LobbyMember newHost || !newHost.IsHuman())
+				return Task.FromResult(LobbyMembershipStatus.NoChange);
+
+			UInt16 hostSlot = oldHost.SlotIndex;
+			UInt16 targetSlot = newHost.SlotIndex;
+			var swapped = (LobbyMember[])Members.Clone();
+			swapped[hostSlot] = newHost;
+			swapped[targetSlot] = oldHost;
+			newHost.UpdateSlotIndex(hostSlot);
+			oldHost.UpdateSlotIndex(targetSlot);
+			Members = swapped;
+
+			Owner = targetUserID;
+			newHost.SetReadyState(true);
+			DirtyRetransmitLobbyList();
+			return Task.FromResult(LobbyMembershipStatus.Success);
+		});
+
+		// Lobbies show names alone; while two human members share a name (compared like names in the database), both show
+		// Name#tag, which is unique, and a member drops back to the bare name once nobody else has it.
+		// Changed names reach everyone in the next LobbyState.
+		private void RefreshLobbyNamesLocked()
+		{
+			List<LobbyMember> humans = Members.Where(m => m.IsHuman()).ToList();
+			bool changed = false;
+			foreach (LobbyMember member in humans)
+			{
+				string key = NameNormalizer.Normalize(member.DisplayNameNotDeduped);
+				bool shared = humans.Any(other => !ReferenceEquals(other, member) && NameNormalizer.Normalize(other.DisplayNameNotDeduped) == key);
+				string shown = !shared ? member.DisplayNameNotDeduped
+					: member.NameTag > 0 ? Database.DisplayNames.Format(member.DisplayNameNotDeduped, member.NameTag)
+					: $"{member.DisplayNameNotDeduped} ({member.UserID})";
+				if (!String.Equals(shown, member.DisplayName, StringComparison.Ordinal))
+				{
+					member.SetLobbyName(shown);
+					changed = true;
+				}
+			}
+
+			if (changed)
+			{
+				DirtyRetransmit();
+			}
+		}
+
+		private bool RemoveMemberLocked(LobbyMember member)
+		{
+			if (member.SlotIndex < 0
+				|| member.SlotIndex >= Members.Length
+				|| !ReferenceEquals(Members[member.SlotIndex], member))
+			{
+				return false;
+			}
+
+			LobbyMember placeholderMember = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, EPlayerType.SLOT_OPEN, member.SlotIndex, true);
+			Members[member.SlotIndex] = placeholderMember;
+			TimeMemberLeft[member.UserID] = DateTime.UtcNow;
+			ForgetConnectionsOf(member.UserID);
+			RefreshLobbyNamesLocked();
+
+			ForgetHandoverReturnLocked(member.UserID);
+			OnAfterPlayerLeftLocked(member.UserID);
+			++m_MembershipVersion;
+			InvalidateMeshCheck("membership_changed");
+
+			return true;
+		}
+
+		private void PublishMemberRemoval(LobbyMember member, LobbyLeftReason reason = LobbyLeftReason.Left)
+		{
+			s_log.LogInformation("User {UserId} left lobby {LobbyId}", member.UserID, LobbyID);
+			DisconnectPeerEvent disconnect = new DisconnectPeerEvent { LobbyId = LobbyID, UserId = member.UserID };
+
+			if (member.GetSession().TryGetTarget(out UserSession? departingSession) && departingSession != null)
+			{
+				SendLobbyLeft(departingSession, reason);
+			}
+
+			DirtyRetransmitLobbyList();
+		}
+
+		private void SendLobbyLeft(UserSession session, LobbyLeftReason reason)
+		{
+			RealtimeOut.Fire(RealtimeOut.Session(session).LobbyLeft(new LobbyLeftEvent { LobbyId = LobbyID, Reason = reason }));
+		}
+
+		internal void PublishClosed()
+		{
+			foreach (LobbyMember member in Members)
+			{
+				if (member.IsHuman() && member.GetSession().TryGetTarget(out UserSession? session) && session != null)
+				{
+					SendLobbyLeft(session, LobbyLeftReason.Closed);
+					if (session.currentLobbyID == LobbyID)
+					{
+						session.UpdateSessionLobbyID(-1);
+						RealtimeHub.PublishPresence(session.m_UserID);
+					}
+				}
+			}
+		}
+
+		internal LobbyMembershipStatus ValidateJoin(JoinLobbyCommand command)
+		{
+			if (LobbyType == ELobbyType.QuickMatch && !MatchedUserIDs.Contains(command.UserID))
+				return LobbyMembershipStatus.NotMatched;
+			if (BannedUserIDs.Contains(command.UserID))
+				return LobbyMembershipStatus.Banned;
+			if (IsPassworded && command.Password != Password && !HasInvite(command.UserID))
+				return LobbyMembershipStatus.PasswordMismatch;
+			if (!LobbyAnticheat.Admits(AnticheatID, command.Build.AnticheatID) && !IsBotRunner(command.UserID))
+				return LobbyMembershipStatus.AnticheatMismatch;
+			// the anti-cheat of a build is checked above, the lobby build carries the requirement instead
+			// a bot runner runs its own executable, so only the game and the INI checksum must match
+			GameBuild joining = IsBotRunner(command.UserID) ? command.Build with { ExeCRC = ExeCRC } : command.Build;
+			return joining with { AnticheatID = AnticheatID } == Build ? LobbyMembershipStatus.Success : LobbyMembershipStatus.BuildMismatch;
+		}
+
 		public int GetNumberOfHumans()
 		{
 			int numHumanMembers = 0;
@@ -1680,27 +2366,13 @@ public async Task FinalizeACChecks()
 		public void DirtyRetransmit()
 		{
 			Interlocked.Exchange(ref m_lobbyUpdatePending, 1);
+			MarkLiveDirty();
 		}
 
 		public void DirtyRetransmitLobbyList()
 		{
 			DirtyRetransmit();
-			Interlocked.Exchange(ref m_lobbyListUpdatePending, 1);
-		}
-
-		public async Task DirtyRetransmitToSingleMember(Int64 targetUserID)
-		{
-			var session = WebSocketManager.GetSessionFromUser(targetUserID, EUserSessionType.GameClient); // lobby member must be a game client
-			if (session != null)
-			{
-				Console.WriteLine("[DIRTY LOBBY] Sending WS lobby update for lobby {0}", LobbyID);
-
-				WebSocketMessage_CurrentLobbyUpdate lobbyUpdate = new WebSocketMessage_CurrentLobbyUpdate();
-				lobbyUpdate.msg_id = (int)EWebSocketMessageID.LOBBY_CURRENT_LOBBY_UPDATE;
-				byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(lobbyUpdate));
-
-				session.QueueWebsocketSend(bytesJSON);
-			}
+			LobbyListPublisher.MarkDirty(LobbyID);
 		}
 
 		// players and observers of a running match never message each other privately
@@ -1744,6 +2416,7 @@ public async Task FinalizeACChecks()
 			int oldMaxPlayers = MaxPlayers;
 			MapName = strMap;
 			MapPath = FixMapPathForGame(strMapPath);
+			MapPathWire = strMapPath;
 			IsMapOfficial = bOfficialMap;
 
 			// close any slots that were open and now below the max, open anything not already occupied, up to new max
@@ -1808,31 +2481,11 @@ public async Task FinalizeACChecks()
 		private int m_cachedAtStart_numClosed = -1;
 		private int m_cachedAtStart_numAI = -1;
 
-        // TODO: Really, client also shouldnt upload data we arent going to process in this situation, its wasteful
-        public bool WasPVPAtStart()
-		{
-			// debug
-#if DEBUG
-			return true;
-#endif
+		// A match is recorded when at least two humans start it, with or without AI; one human against AI is not
+		public static bool RecordsMatch(int humansAtStart) => humansAtStart >= 2;
 
-			// use cached data, we can call this after people left etc
-
-			// We are a PVP lobby if we have > 1 human, and 0 AI
-			bool bWasPVP = m_cachedAtStart_numHumans > 1 && m_cachedAtStart_numAI == 0;
-			return bWasPVP;
-		}
-
-		public bool HadAIAtStart()
-		{
-			// debug
-#if DEBUG
-			return false;
-#endif
-
-			// use cached data, we can call this after people left etc
-			return m_cachedAtStart_numAI > 0;
-		}
+		// From the counts cached at the start, so it still answers after players left
+		public bool WasRecordedAtStart() => RecordsMatch(m_cachedAtStart_numHumans);
 
 		public async Task UpdateState(ELobbyState state)
 		{
@@ -1842,46 +2495,42 @@ public async Task FinalizeACChecks()
 				return Task.CompletedTask;
 			});
 
-			// if start, init our AC probe
-			if (state == ELobbyState.INGAME)
+			await OnStateUpdated(state);
+		}
+
+		public async Task<bool> TryStartMatch()
+		{
+			bool bStarted = await RunExclusiveAsync(() =>
 			{
-				// cache starting data, we use this later in replay/ss upload
-				GetParticipantBreakdown(out int numHumans, out int numAI, out int numOpen, out int numClosed);
-				m_cachedAtStart_numHumans = numHumans;
-				m_cachedAtStart_numOpen = numOpen;
-				m_cachedAtStart_numClosed = numClosed;
-				m_cachedAtStart_numAI = numAI;
-
-				// lobby cant have AI and must have at least 2 human players at some point
-				if (WasPVPAtStart() && !HadAIAtStart())
+				if (State != ELobbyState.GAME_SETUP)
 				{
-					try
-					{
-						// create placeholder
-						using var scope = ServiceLocator.Services.CreateScope();
-						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-						await using var db = await factory.CreateDbContextAsync();
-						await Database.MatchHistory.CreatePlaceholderMatchHistory(db, this);
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[ERROR] UpdateState placeholder creation failed: {ex.Message}");
-						SentrySdk.CaptureException(ex);
-					}
-
-					// calculate first probe time
-					CalculateNextProbeTime(true);
-				}
-				else
-				{
-					// disable probes
-					m_NextProbe = 0;
+					return Task.FromResult(false);
 				}
 
+				State = ELobbyState.INGAME;
+				return Task.FromResult(true);
+			});
 
+			if (bStarted)
+			{
+				await OnStateUpdated(ELobbyState.INGAME);
 			}
 
+			return bStarted;
+		}
+
+		private async Task OnStateUpdated(ELobbyState state)
+		{
+
 			DirtyRetransmitLobbyList();
+
+			foreach (LobbyMember member in Members)
+			{
+				if (member.IsHuman())
+				{
+					RealtimeHub.PublishPresence(member.UserID);
+				}
+			}
 		}
 
 		public void UpdateJoinability(ELobbyJoinability newJoinability)
@@ -1916,13 +2565,31 @@ public async Task FinalizeACChecks()
 		public void UpdateVanillaTeams(bool bVanillaTeams, IReadOnlyDictionary<Int64, UserLobbyPreferences>? favourites = null)
 		{
 			IsVanillaTeamsOnly = bVanillaTeams;
+			ResetDisallowedSides(favourites);
 			DirtyRetransmitLobbyList();
 		}
 
 		public void UpdateAllowObservers(bool bAllowObservers, IReadOnlyDictionary<Int64, UserLobbyPreferences>? favourites = null)
 		{
 			AllowObservers = bAllowObservers;
+			ResetDisallowedSides(favourites);
 			DirtyRetransmitLobbyList();
+		}
+
+		// A player or AI on a side the settings no longer allow plays their favourite army, or random when it is not allowed either.
+		// A human also takes their favourite colour, or random when another slot holds it.
+		private void ResetDisallowedSides(IReadOnlyDictionary<Int64, UserLobbyPreferences>? favourites)
+		{
+			foreach (LobbyMember member in Members.Where(m => (m.IsHuman() || m.IsAI()) && !IsAllowedSide(m.Side)))
+			{
+				UserLobbyPreferences? favourite = member.IsHuman() ? favourites?.GetValueOrDefault(member.UserID) : null;
+				int side = favourite?.favorite_side ?? -1;
+				member.SetSide(side != ClientFeatures.ObserverSide && IsAllowedSide(side) ? side : -1);
+				if (favourite != null)
+				{
+					member.SetColor(ColorForJoiner(favourite.favorite_color, Members.Where(m => m != member && (m.IsHuman() || m.IsAI())).Select(m => m.Color)));
+				}
+			}
 		}
 
 		public void ResetReadyStates()
@@ -1943,6 +2610,8 @@ public async Task FinalizeACChecks()
 
 		[JsonIgnore]
 		public int NameTag { get; private set; }
+
+		internal void SetLobbyName(string name) => DisplayName = name;
 
 		[JsonIgnore]
 		public string DisplayNameNotDeduped { get; set; } = ""; // internal only, used for determining dedupe counts
@@ -1971,6 +2640,10 @@ public async Task FinalizeACChecks()
 
 		public UInt16 Port { get; private set; } = 0;
 
+		// The order in which members joined, the earliest present human inherits the host
+		[JsonIgnore]
+		public long JoinSequence { get; internal set; }
+
 		public void UpdateSlotIndex(UInt16 index)
 		{
 			SlotIndex = index;
@@ -1980,6 +2653,9 @@ public async Task FinalizeACChecks()
 		public int Color { get; private set; } = 0;
 		public int StartingPosition { get; private set; } = 0;
 		public bool HasMap { get; private set; } = false;
+
+		private DateTimeOffset m_lastReadyChangeAt = DateTimeOffset.MinValue;
+		private const int ReadyCooldownMs = 3000;
 
 		public MapSuggestionLimit MapSuggestions { get; } = new();
 
@@ -2029,6 +2705,27 @@ public async Task FinalizeACChecks()
 			Region = owningSession == null ? "Unknown" : owningSession.GetFullContinentName();
 		}
 
+		public LobbyMember(Lobby owningLobby, UserSession? owningSession, Int64 UserID_in, string DisplayName_in, string strUndedupedDisplayName, UInt16 Port_in, int Side_in, int Color_in, int StartingPosition_in, EPlayerType SlotState_in, UInt16 SlotIndex_in, bool bHasMap_in, int nameTag_in = 0)
+		{
+			NameTag = nameTag_in;
+			CurrentLobby = new WeakReference<Lobby?>(owningLobby);
+			PlayerSession = new WeakReference<UserSession?>(owningSession);
+
+			UserID = UserID_in;
+			DisplayName = DisplayName_in;
+			DisplayNameNotDeduped = strUndedupedDisplayName;
+			Port = Port_in;
+			Side = Side_in;
+			Color = Color_in;
+			StartingPosition = StartingPosition_in;
+			HasMap = bHasMap_in;
+			SlotState = SlotState_in;
+			SlotIndex = SlotIndex_in;
+
+			IsReady = false;
+			Region = owningSession == null ? "Unknown" : owningSession.GetFullContinentName();
+		}
+
 		public bool IsHuman() {  return SlotState == EPlayerType.SLOT_PLAYER; }
 		public bool IsAI() { return SlotState == EPlayerType.SLOT_EASY_AI || SlotState == EPlayerType.SLOT_MED_AI || SlotState == EPlayerType.SLOT_BRUTAL_AI; }
 
@@ -2064,18 +2761,15 @@ public async Task FinalizeACChecks()
 			DirtyRetransmitLobbyList();
 		}
 
-		public async Task UpdateSide(AppDbContext _db, int newSide, int start_pos)
-		{
-			Side = newSide;
-
-			await Database.Users.SetFavorite_Side(_db, UserID, newSide);
-
-			DirtyRetransmit();
-		}
-
 		public async Task UpdateSide(AppDbContext _db, int newSide)
 		{
 			Side = newSide;
+
+			// the favourite stays an army, so a closed observer seat can send its players back to it
+			if (newSide != ClientFeatures.ObserverSide)
+			{
+				await Database.Users.SetFavorite_Side(_db, UserID, newSide);
+			}
 
 			DirtyRetransmit();
 		}
@@ -2083,7 +2777,11 @@ public async Task FinalizeACChecks()
 		public async Task UpdateColor(AppDbContext _db, int newColor)
 		{
 			Color = newColor;
-			await Database.Users.SetFavorite_Color(_db, UserID, newColor);
+			// the observer seat has no colour, so it keeps the favourite of the last army
+			if (Side != ClientFeatures.ObserverSide)
+			{
+				await Database.Users.SetFavorite_Color(_db, UserID, newColor);
+			}
 
 			DirtyRetransmit();
 		}
@@ -2121,6 +2819,12 @@ public async Task FinalizeACChecks()
 			DirtyRetransmit();
 		}
 
+		private static bool CooldownPassed(DateTimeOffset last, DateTimeOffset now, int cooldownMs, out long retryAfterMs)
+		{
+			retryAfterMs = Math.Max(0, (long)(last.AddMilliseconds(cooldownMs) - now).TotalMilliseconds);
+			return retryAfterMs == 0;
+		}
+
 		// Only the member's own SetReady goes through here, host driven resets use SetReadyState and start no cooldown
 		public bool TryChangeReady(bool ready, DateTimeOffset now, out long retryAfterMs)
 		{
@@ -2129,6 +2833,11 @@ public async Task FinalizeACChecks()
 			{
 				return true;
 			}
+			if (!CooldownPassed(m_lastReadyChangeAt, now, ReadyCooldownMs, out retryAfterMs))
+			{
+				return false;
+			}
+			m_lastReadyChangeAt = now;
 			SetReadyState(ready);
 			return true;
 		}
@@ -2164,11 +2873,19 @@ public async Task FinalizeACChecks()
 			return Interlocked.Increment(ref m_NextLobbyID) - 1;
 		}
 
-		private readonly IServiceProvider _services;
+		// lobby ids come from database blocks, so no restart or other service copy reuses one
+		private readonly LobbyIdAllocator m_lobbyIds;
 
-		public LobbyManager(IServiceProvider services)
+		private readonly IServiceProvider _services;
+		private readonly ILogger<LobbyManager> _logger;
+
+		public LobbyManager(IServiceProvider services, IDbContextFactory<AppDbContext> membershipDbFactory, LobbyMembershipConnections membershipConnections, LobbyIdAllocator lobbyIds, ILogger<LobbyManager> logger)
 		{
 			_services = services;
+			_logger = logger;
+			this.membershipDbFactory = membershipDbFactory;
+			this.membershipConnections = membershipConnections;
+			m_lobbyIds = lobbyIds;
         }
 
         public async Task Cleanup()
@@ -2182,7 +2899,7 @@ public async Task FinalizeACChecks()
 				TimeSpan timeSinceCreated = DateTime.UtcNow.Subtract(iterLobby.TimeCreated);
 				if (iterLobby.GetNumberOfHumans() == 0 && timeSinceCreated.TotalMinutes >= 1.0)
 				{
-                    Console.WriteLine("Garbage collecting lobby {0}", iterLobby.LobbyID);
+					_logger.LogInformation("Garbage collecting lobby {LobbyId}", iterLobby.LobbyID);
 
 					// mark for removal
 					lstLobbiesToRemove.Add(iterLobby);
@@ -2192,7 +2909,7 @@ public async Task FinalizeACChecks()
 			foreach (Lobby lobbyToRemove in lstLobbiesToRemove)
 			{
                 // remove it, also commit it + update leaderboard
-                await DeleteLobby(lobbyToRemove);
+                if (await lobbyToRemove.TryMarkCompleteIfEmptyAsync()) await DeleteLobby(lobbyToRemove);
             }
 		}
 
@@ -2201,9 +2918,34 @@ public async Task FinalizeACChecks()
 		// escape unobserved and leave the lobby leaked in m_dictLobbies forever).
 		private readonly ConcurrentQueue<Lobby> m_queueLobbiesNeedingDestroyed = new();
 
+		private readonly SemaphoreSlim m_signalLobbiesNeedingDestroyed = new(0);
+
 		private void HandleLobbyNeedsDestroyed(Lobby lobby)
 		{
 			m_queueLobbiesNeedingDestroyed.Enqueue(lobby);
+			m_signalLobbiesNeedingDestroyed.Release();
+		}
+
+		// Long-running loop that destroys queued lobbies as soon as they are signalled. Kept separate from the
+		// main lobby tick so a slow delete never blocks it. Never exits on an exception; only on cancellation.
+		public async Task RunLobbyDestroyLoopAsync(CancellationToken cancellationToken)
+		{
+			while (!cancellationToken.IsCancellationRequested)
+			{
+				try
+				{
+					await m_signalLobbiesNeedingDestroyed.WaitAsync(cancellationToken);
+					await ProcessLobbiesNeedingDestroyed();
+				}
+				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+				{
+					break;
+				}
+				catch (Exception ex)
+				{
+					_logger.LogError(ex, "Lobby destroy loop failed");
+				}
+			}
 		}
 
 		public async Task ProcessLobbiesNeedingDestroyed()
@@ -2217,12 +2959,11 @@ public async Task FinalizeACChecks()
 
 				try
 				{
-					await DeleteLobby(lobbyToDestroy);
+					if (await lobbyToDestroy.TryMarkCompleteIfEmptyAsync()) await DeleteLobby(lobbyToDestroy);
 				}
 				catch (Exception ex)
 				{
-					Console.WriteLine($"[ERROR] Failed to destroy lobby {lobbyToDestroy.LobbyID}: {ex}");
-					SentrySdk.CaptureException(ex);
+					_logger.LogError(ex, "Failed to destroy lobby {LobbyId}", lobbyToDestroy.LobbyID);
 				}
 			}
 		}
@@ -2273,12 +3014,69 @@ public async Task FinalizeACChecks()
 			return newLobbyID;
 		}
 
+		public async Task<Int64> CreateLobby(AppDbContext _db, UserSession owningSession, string strOwnerDisplayName, string strName, string strMapName, string strMapPath, bool bMapOfficial, int maxPlayers,
+			UInt16 hostPreferredPort, bool bVanillaTeams, bool bTrackStats, UInt32 starting_cash, bool bLimitSuperweapons, bool bPassworded, String strPassword, Int16 parentNetworkRoom, bool bAllowObservers,
+			UInt16 maxCamHeight, GameBuild build, ELobbyType lobbyType, ELobbyJoinability joinability = ELobbyJoinability.Public, int ownerNameTag = 0, bool requireEasyAnticheat = false)
+		{
+			// the id is taken before the membership gate so a block refill never holds it, a database failure throws before anything changes
+			Int64 newLobbyID = await m_lobbyIds.NextAsync();
+
+			using var membership = await AcquireMembershipGateAsync(owningSession.m_UserID);
+			if (!IsCurrentSession(owningSession) || owningSession.IsRetired) return -1;
+			_logger.LogInformation("Creating lobby for user {UserId}", owningSession.m_UserID);
+			// cant own two lobbies at once, unless in gameplay
+			await CleanupUserLobbiesNotStartedAsync(owningSession.m_UserID);
+
+			_logger.LogDebug("User {UserId} leaving any lobby before creating a lobby", owningSession.m_UserID);
+			await LeaveMembershipsAsync(owningSession.m_UserID);
+
+			int rng_seed = new Random().Next();
+
+
+			Lobby newLobby = new Lobby(newLobbyID, owningSession, strName, ELobbyState.GAME_SETUP, strMapName, strMapPath, bVanillaTeams, starting_cash, bLimitSuperweapons, bTrackStats, bPassworded, strPassword, bMapOfficial, rng_seed, parentNetworkRoom, bAllowObservers, maxCamHeight, build, maxPlayers, lobbyType, requireEasyAnticheat);
+			newLobby.UpdateJoinability(joinability);
+			m_dictLobbies[newLobbyID] = newLobby;
+
+			newLobby.OnLobbyNeedsDestroyed += HandleLobbyNeedsDestroyed;
+
+			if (lobbyType != ELobbyType.QuickMatch) // QuickMatch clients join after allocation.
+			{
+				var preferences = await Database.Users.GetUserLobbyPreferences(_db, owningSession.m_UserID);
+				if (preferences != null && await newLobby.AddCreatorAsync(owningSession, strOwnerDisplayName, ownerNameTag, hostPreferredPort, preferences) == LobbyMembershipStatus.Success)
+					RealtimeHub.PublishPresence(owningSession.m_UserID);
+			}
+
+			// Send initial lobby state and invalidate room listings.
+			newLobby.DirtyRetransmitLobbyList();
+
+			return newLobbyID;
+		}
+
 		public async Task Tick()
 		{
+			// the list flush runs first and apart from the lobbies, so a slow or failing lobby tick cannot hold back the list updates
+			try
+			{
+				LobbyListPublisher.Flush(this);
+			}
+			catch (Exception ex)
+			{
+				_logger.LogError(ex, "Lobby list flush failed");
+			}
+
 			foreach (var kvPair in m_dictLobbies)
 			{
-				await kvPair.Value.Tick();
+				try
+				{
+					await kvPair.Value.Tick();
+				}
+				catch (Exception ex)
+				{
+					_logger.LogError(ex, "Tick of lobby {LobbyId} failed", kvPair.Key);
+				}
 			}
+
+			await DropUnclaimedRestoredMembersAsync();
 		}
 
 		public async Task<bool> JoinLobby(AppDbContext _db, Lobby lobby, UserSession playerSession, string strDisplayName, UInt16 userPreferredPort, bool bHasMap)
@@ -2311,51 +3109,10 @@ public async Task FinalizeACChecks()
 			}
 		}
 
-		public List<Lobby> GetAllLobbies(Int16 selectedRoomID, bool bIncludePassword, bool bAllowInSetup, bool bAllowInGame, bool bAllowCompleted, bool bIncludeAllNetworkRooms)
+		private async Task CleanupUserLobbiesNotStartedAsync(Int64 userID)
 		{
-			List<Lobby> listLobbies = new List<Lobby>();
-			foreach (var kvp in m_dictLobbies)
-			{
-				Lobby lobby = kvp.Value;
-				if (!bIncludeAllNetworkRooms && !RoomCatalog.CanViewLobby(selectedRoomID, lobby.NetworkRoomID))
-				{
-					continue;
-				}
-
-				bool bMeetsCriteria = true;
-				if (lobby.IsPassworded && !bIncludePassword)
-				{
-					bMeetsCriteria = false;
-				}
-
-				// don't allow quickmatch to show
-				if (lobby.LobbyType == ELobbyType.QuickMatch)
-				{
-					bMeetsCriteria = false;
-				}
-
-				if (lobby.State == ELobbyState.GAME_SETUP && !bAllowInSetup)
-				{
-					bMeetsCriteria = false;
-				}
-
-				if (lobby.State == ELobbyState.INGAME && !bAllowInGame)
-				{
-					bMeetsCriteria = false;
-				}
-
-				if (lobby.State == ELobbyState.COMPLETE && !bAllowCompleted)
-				{
-					bMeetsCriteria = false;
-				}
-
-				if (bMeetsCriteria)
-				{
-					listLobbies.Add(lobby);
-				}
-			}
-
-			return listLobbies;
+			foreach (var lobby in GetPlayerOwnedLobbies(userID))
+				if (await lobby.TryMarkCompleteIfEmptyAsync(userID, setupOnly: true)) await DeleteLobby(lobby);
 		}
 
 		public IEnumerable<Lobby> GetLobbies() => m_dictLobbies.Values;
@@ -2381,7 +3138,7 @@ public async Task FinalizeACChecks()
 					bMeetsCriteria = false;
 				}
 
-				if (lobby.State == ELobbyState.GAME_SETUP && !bAllowInSetup)
+				if ((lobby.State == ELobbyState.GAME_SETUP || lobby.State == ELobbyState.COUNTDOWN) && !bAllowInSetup)
 				{
 					bMeetsCriteria = false;
 				}
@@ -2438,20 +3195,6 @@ public async Task FinalizeACChecks()
 			return lstLobbies;
 		}
 
-		public async Task LeaveSpecificLobby(Int64 userID, Int64 lobbyID)
-		{
-			Lobby? targetLobby = GetLobby(lobbyID);
-			if (targetLobby != null)
-			{
-				LobbyMember? memberEntry = targetLobby.GetMemberFromUserID(userID);
-				if (memberEntry != null)
-				{
-					Console.WriteLine("User {0} Leave Specific Lobby", userID);
-					await targetLobby.RemoveMember(memberEntry);
-				}
-			}
-		}
-
 		public async Task LeaveAnyLobby(Int64 userID)
 		{
 			foreach (Lobby lobbyInst in m_dictLobbies.Values)
@@ -2477,7 +3220,6 @@ public async Task FinalizeACChecks()
 				{
 					await lobby.UpdateState(ELobbyState.COMPLETE);
 				}
-				// Persist publication before removing the lobby.
 				await Database.MatchHistory.FinalizeAndScheduleExternalPublication(db, lobby);
 
 				// delete
@@ -2485,7 +3227,9 @@ public async Task FinalizeACChecks()
 
 				if (bRemoved)
 				{
-					WebSocketManager.QueueLobbyListUpdateForViewers(lobby.NetworkRoomID);
+					lobby.PublishLiveRemoval();
+					lobby.PublishClosed();
+					LobbyListPublisher.MarkDirty(lobby.LobbyID);
 
 					lobby.OnLobbyNeedsDestroyed -= HandleLobbyNeedsDestroyed;
 				}
@@ -2494,8 +3238,7 @@ public async Task FinalizeACChecks()
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] DeleteLobby failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				_logger.LogError(ex, "DeleteLobby failed");
 				return false;
 			}
 		}

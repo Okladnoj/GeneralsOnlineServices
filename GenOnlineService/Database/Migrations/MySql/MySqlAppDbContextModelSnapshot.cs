@@ -2830,12 +2830,6 @@ namespace GenOnlineService.Migrations.MySql
                         .HasColumnType("int")
                         .HasColumnName("failed_sign_in_count");
 
-                    b.Property<int>("FavoriteColor")
-                        .HasColumnType("int");
-
-                    b.Property<int>("FavoriteSide")
-                        .HasColumnType("int");
-
                     b.Property<DateTime?>("LastSignInAt")
                         .HasColumnType("datetime(6)")
                         .HasColumnName("last_sign_in_at");

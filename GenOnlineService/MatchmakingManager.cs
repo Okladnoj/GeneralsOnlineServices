@@ -1121,6 +1121,91 @@ static partial class MatchmakingManager
 			{
 				return;
 			}
+			try
+			{
+				List<UserSession> sessionsToRequeue = new();
+				long abortedLobbyID;
+				lock (m_StateLock)
+				{
+					if (m_bAbortInProgress || m_bStartCommitted)
+					{
+						return;
+					}
+
+					m_bAbortInProgress = true;
+					abortedLobbyID = m_LobbyID;
+					m_bPendingDeletion = true;
+
+					foreach (MatchmakingBucketMember member in m_lstMembers)
+					{
+						UserSession? memberSession = member.GetAssociatedSession();
+						if (memberSession != null)
+						{
+							sessionsToRequeue.Add(memberSession);
+						}
+					}
+
+					m_StartTime = -1;
+					m_bWaitingOnLobbyJoins = false;
+					m_bHasStartedCountdown = false;
+					m_bWaitingOnMeshConnectivityChecks = false;
+				}
+				AppMetrics.RecordMatchmakingMatch(PlaylistID.ToString(CultureInfo.InvariantCulture), "setup_aborted");
+
+				LobbyManager lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
+				Lobby? quickMatchLobby = lobbyManager.GetLobby(abortedLobbyID);
+				if (quickMatchLobby != null)
+				{
+					if (dropNonJoiners)
+					{
+						await quickMatchLobby.UpdateState(ELobbyState.COMPLETE);
+						foreach (var session in sessionsToRequeue)
+						{
+							if (quickMatchLobby.GetMemberFromUserID(session.m_UserID) != null) continue;
+							bool dropped = false;
+							await session.MatchmakingStateLock.WaitAsync();
+							try
+							{
+								lock (m_StateLock)
+								{
+									if (HasPlayer(session))
+									{
+										MatchmakingManager.RecordQueueExit(session, "join_timeout");
+										session.IsRegisteredForMatchmaking = false;
+										dropped = true;
+									}
+								}
+							}
+							finally { session.MatchmakingStateLock.Release(); }
+							if (dropped) await SendLeft(session, "join_timeout");
+						}
+					}
+					foreach (UserSession memberSession in sessionsToRequeue)
+					{
+						LobbyMember? lobbyMember = quickMatchLobby.GetMemberFromUserID(memberSession.m_UserID);
+						if (lobbyMember != null)
+						{
+							await lobbyManager.RemoveMatchmakingMemberAsync(quickMatchLobby, lobbyMember, sendPeerTeardown: true);
+						}
+					}
+
+					await lobbyManager.DeleteLobby(quickMatchLobby);
+				}
+
+				foreach (UserSession memberSession in sessionsToRequeue)
+				{
+					await lobbyManager.TryRequeueMatchmakingAsync(memberSession, abortedLobbyID, reason);
+				}
+
+				m_lstMembers.Clear();
+				m_LobbyID = -1;
+
+				MatchmakingManager.DestroyBucket(this);
+			}
+			finally
+			{
+				held?.ReleaseStartReservation();
+			}
 		}
 
 		public async Task Tick()

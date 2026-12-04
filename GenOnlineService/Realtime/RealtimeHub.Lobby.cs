@@ -73,6 +73,7 @@ namespace GenOnlineService.Realtime
 
 		private async Task SendLobbySnapshotAsync(Lobby lobby, Int64 userID)
 		{
+			await Clients.Caller.LobbyState(new LobbyStateEvent { Lobby = RealtimeLobbies.StateOf(lobby) with { Start = lobby.StartFor(userID) } });
 			await SendLobbyHistoryAsync(lobby);
 		}
 

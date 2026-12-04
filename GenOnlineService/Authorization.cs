@@ -74,6 +74,9 @@ namespace GenOnlineService
 		public const string RulesDelete = "rules.delete";
 		public const string PartnersDelete = "partners.delete";
 
+		// Hosting a 12 slot lobby, a player permission that never marks staff
+		public const string LobbyTwelveSlots = "lobby.twelve_slots";
+
 		// What the game's local API allows, held by players and never a mark of staff
 		public const string LocalApiPrefix = "local_api.";
 		public const string LocalApiMatch = "local_api.match";
@@ -101,7 +104,7 @@ namespace GenOnlineService
 
 		public static readonly IReadOnlySet<string> Human = new HashSet<string>(StringComparer.Ordinal)
 		{
-			ModerationKick, ModerationBan, ModerationMute, ModerationRename, ChatDeleteAny, ChatLogs, ChatMessageAnyone, ChatStaffBadge, ChatObserverEveryone, NamesProtected, NamesUnrestricted, SocialUnblockable, RolesManage, ServerStats, AnnouncementsSend, TokensManage, AuditRead, SettingsManage, AnticheatReview, PlayersInspect, AccountsSupport, TextRulesManage, RulesManage, AppealsReview, SanctionsDelete, RulesDelete, PartnersDelete, FlagsManage, PlaylistsManage, LaddersManage, ChannelsManage, BroadcastsManage, GroupsManage, ClansTagsUnrestricted, ClansCreate,
+			ModerationKick, ModerationBan, ModerationMute, ModerationRename, ChatDeleteAny, ChatLogs, ChatMessageAnyone, ChatStaffBadge, ChatObserverEveryone, NamesProtected, NamesUnrestricted, SocialUnblockable, RolesManage, ServerStats, AnnouncementsSend, TokensManage, AuditRead, SettingsManage, AnticheatReview, PlayersInspect, AccountsSupport, TextRulesManage, RulesManage, AppealsReview, SanctionsDelete, RulesDelete, PartnersDelete, FlagsManage, PlaylistsManage, LaddersManage, ChannelsManage, BroadcastsManage, GroupsManage, ClansTagsUnrestricted, ClansCreate, LobbyTwelveSlots,
 			LocalApiMatch, LocalApiStats, LocalApiEvents, LocalApiInterest, LocalApiCameraRead, LocalApiChatRead, LocalApiChatSend, LocalApiQuery, LocalApiCameraControl, LocalApiReplayControl, LocalApiObserve, LocalApiLobbyRead, LocalApiLobbyControl
 		};
 
@@ -133,7 +136,7 @@ namespace GenOnlineService
 		public static bool IsLocalApi(string permission) => permission.StartsWith(LocalApiPrefix, StringComparison.Ordinal);
 
 		// These permissions only switch on a client feature, so holding them alone never makes a user staff or gives rank
-		public static bool ConfersNoStaff(string permission) => IsLocalApi(permission) || permission == ChatObserverEveryone || permission == ClansCreate || permission == BotsRun;
+		public static bool ConfersNoStaff(string permission) => IsLocalApi(permission) || permission == ChatObserverEveryone || permission == ClansCreate || permission == BotsRun || permission == LobbyTwelveSlots;
 
 		public static bool AnyStaff(IEnumerable<string> permissions) => permissions.Any(p => !ConfersNoStaff(p));
 

@@ -23,6 +23,7 @@ namespace GenOnlineService
 	public partial class Lobby
 	{
 		private int m_LiveDirty = 1;
+		private int m_LiveRemoved;
 
 		// Set while a planned handover gives this lobby to another copy, the tick then writes nothing of it
 		private int m_MovingAway;
@@ -44,6 +45,24 @@ namespace GenOnlineService
 
 		internal void ReleaseStartReservation() => Interlocked.Decrement(ref m_StartReservations);
 
+		// A countdown restored from another copy runs to its deadline without the mesh watch, the members reconnect meanwhile
+		private bool m_RestoredCountdown;
+
 		private void MarkLiveDirty() => Volatile.Write(ref m_LiveDirty, 1);
+
+		// Process counters start at a time based value, so a check or probe id of an earlier copy never matches one of this copy
+		private static Int64 ProcessCounterStart() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
+		// a changed lobby, a new generation or the refresh interval captures the state under the gate and queues it outside, only when it differs
+		private async Task PublishLiveStateAsync()
+		{
+
+			long now = Environment.TickCount64;
+			bool dirty = Interlocked.Exchange(ref m_LiveDirty, 0) != 0;
+		}
+
+		internal void PublishLiveRemoval()
+		{
+		}
 	}
 }

@@ -53,10 +53,6 @@ public class User
 	public const int EmailMaxLength = 254;
 
 	public Int64 ID { get; set; }
-
-	// Gameplay Favorites
-	public int FavoriteColor { get; set; } = -1;
-	public int FavoriteSide { get; set; } = -1;
 	public string Username { get; set; } = String.Empty;
 	public string UsernameNormalized { get; set; } = String.Empty;
 
@@ -466,36 +462,14 @@ namespace Database
 			return SetPreference(db, userId, p => p.StartingMoney = startingMoney, "SetFavorite_StartingMoney");
 		}
 
-		public static async Task SetFavorite_Side(
-			AppDbContext db,
-			long userId,
-			int side)
+		public static Task SetFavorite_Side(AppDbContext db, long userId, int side)
 		{
-			try
-			{
-				await db.Users.Where(u => u.ID == userId).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.FavoriteSide, side));
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetFavorite_Side failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
+			return SetPreference(db, userId, p => p.Side = side, "SetFavorite_Side");
 		}
 
-		public static async Task SetFavorite_Color(
-			AppDbContext db,
-			long userId,
-			int color)
+		public static Task SetFavorite_Color(AppDbContext db, long userId, int color)
 		{
-			try
-			{
-				await db.Users.Where(u => u.ID == userId).ExecuteUpdateAsync(setters => setters.SetProperty(u => u.FavoriteColor, color));
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetFavorite_Color failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
+			return SetPreference(db, userId, p => p.Color = color, "SetFavorite_Color");
 		}
 
 		// The external leaderboard rates Zero Hour only, so this is the Zero Hour rating

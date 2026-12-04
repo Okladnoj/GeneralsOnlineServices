@@ -69,5 +69,11 @@ namespace GenOnlineService.Realtime
 
 		// Nothing to read before the service started, as in tests
 		public static Task ReloadAsync(long userID) => ServiceLocator.Services == null ? Task.CompletedTask : Local.ReloadAsync(DbFactory, userID);
+
+		// A cached answer the database contradicts was missed or raced, the reload makes the cache agree again
+		public static void Resync(long userID)
+		{
+			RealtimeOut.Fire(ReloadAsync(userID));
+		}
 	}
 }

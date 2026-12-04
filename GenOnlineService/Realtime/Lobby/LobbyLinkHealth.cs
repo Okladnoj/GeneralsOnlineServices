@@ -18,8 +18,28 @@
 
 namespace GenOnlineService
 {
+	using GenOnlineService.Realtime;
 
 	public partial class Lobby
 	{
+		internal LinkHealthBoard LinkHealth { get; } = new LinkHealthBoard();
+
+		// Health is a setup lobby feature: reports during a match are dropped
+		internal Task ReportLinkHealthAsync(Int64 reporter, IEnumerable<LinkReport> links)
+		{
+			if (State != ELobbyState.GAME_SETUP && State != ELobbyState.COUNTDOWN)
+			{
+				return Task.CompletedTask;
+			}
+
+			HashSet<Int64> members = Members.Where(member => member.IsHuman()).Select(member => member.UserID).ToHashSet();
+			DateTimeOffset now = Clock.GetUtcNow();
+			if (LinkHealth.Report(reporter, LinkReports.Measures(links, reporter, members.Contains), now)
+				&& LinkHealth.TakeBroadcast(members, now) is IReadOnlyList<PlayerHealth> players)
+			{
+				RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).LobbyHealth(new LobbyHealthEvent { LobbyId = LobbyID, Players = players }));
+			}
+			return Task.CompletedTask;
+		}
 	}
 }

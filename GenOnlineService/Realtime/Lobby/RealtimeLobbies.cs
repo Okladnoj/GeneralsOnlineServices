@@ -297,6 +297,13 @@ namespace GenOnlineService.Realtime
 			int largest = 0;
 			bool any = false;
 			bool allBeacon = true;
+			foreach (UserSession other in others)
+			{
+				int? bound = RegionLatency.BoundMs(viewer.RegionRtts, other.RegionRtts);
+				allBeacon &= bound != null;
+				any = true;
+				largest = Math.Max(largest, bound ?? GeoLatencyMs(viewer, other));
+			}
 			return (largest, any && allBeacon ? LatencySource.Beacon : LatencySource.Geo);
 		}
 

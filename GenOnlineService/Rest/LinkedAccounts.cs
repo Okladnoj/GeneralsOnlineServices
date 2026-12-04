@@ -48,4 +48,42 @@ namespace GenOnlineService.Rest
 
 		public static Failure Unavailable(string provider) => Result.Fail(RestCodes.ServiceUnavailable, new { What = "linked_account", Provider = provider });
 	}
+
+	// EOS: the sign-in token is the service's own EOS ID token, the proof is the Epic Connect ID token
+	public sealed class EosLinkedAccountProvider : ILinkedAccountProvider
+	{
+		private readonly LobbyManager m_lobbyManager;
+		private readonly Func<EosTokenIssuer.Settings?> m_tokenSettings;
+		private readonly EpicSanctionsClient? m_sanctions;
+
+		public EosLinkedAccountProvider(LobbyManager lobbyManager, EpicSanctionsClient? sanctions = null) : this(lobbyManager, EosTokenIssuer.GetSettings, sanctions)
+		{
+		}
+
+		public EosLinkedAccountProvider(LobbyManager lobbyManager, Func<EosTokenIssuer.Settings?> tokenSettings, EpicSanctionsClient? sanctions = null)
+		{
+			m_lobbyManager = lobbyManager;
+			m_tokenSettings = tokenSettings;
+			m_sanctions = sanctions;
+		}
+
+		public string Name => EosLink.Provider;
+
+		public Result<SignInToken> IssueSignInToken(Int64 userID, string displayName)
+		{
+			EosTokenIssuer.Settings? settings = m_tokenSettings();
+			if (settings == null)
+			{
+				return LinkedAccounts.Unavailable(Name);
+			}
+
+			string token = EosTokenIssuer.Issue(settings, userID, displayName, out _);
+			return Result.Success(new SignInToken(token, (int)settings.Lifetime.TotalSeconds));
+		}
+
+		public Task<Failure?> LinkAsync(Int64 userID, EUserSessionType sessionType, string proof)
+		{
+			return EosLink.LinkAsync(m_lobbyManager, userID, sessionType, proof, m_sanctions);
+		}
+	}
 }

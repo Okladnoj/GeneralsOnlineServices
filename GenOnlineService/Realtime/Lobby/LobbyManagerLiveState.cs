@@ -23,11 +23,17 @@ namespace GenOnlineService
 	// The restored lobbies of a copy that took over after an unplanned failover, until their members reconnect or the grace ends
 	public partial class LobbyManager
 	{
+		// A leave from a lobby during its move, a kick, ban, logout, supersede or expiry, sent to the copy that takes the lobby
+		internal static Action<long, long>? MovingLeave { get; set; }
 
 		internal async Task AttachRestoredAsync(UserSession session)
 		{
 
 			bool attached = false;
+		}
+
+		private async Task DropUnclaimedRestoredMembersAsync()
+		{
 		}
 	}
 }
