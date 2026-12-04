@@ -1,5 +1,4 @@
 Thank you for playing the Generals Online for Zero Hour Alpha.
-There are currently {0} player(s) online.
 
 Need Help? Visit our Discord.
 
