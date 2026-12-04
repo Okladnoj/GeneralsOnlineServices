@@ -1012,6 +1012,7 @@ namespace GenOnlineService
 						options.ParseStateValues = true;
 					});
 			}
+			GenOnlineService.Catalog.CatalogStartup.DataDirectory = Path.Combine(builder.Environment.ContentRootPath, "data");
 
 			// Add services to the container.
 

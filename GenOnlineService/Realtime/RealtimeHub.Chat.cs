@@ -40,6 +40,23 @@ namespace GenOnlineService.Realtime
 		// MentionCreate for the mentioned users outside the channel; the message is already stored and delivered, so a failure loses only the notice
 		private async Task NotifyMentionedAsync(Int64 author, Int64 channelID, Message message, long[] mentions)
 		{
+			try
+			{
+				// every outsider spends the author's budget; the block read is spent only when someone could be notified
+				Dictionary<long, MentionPresence> presence = mentions.Where(id => id != author).Distinct().ToDictionary(id => id, id => MentionNotices.PresenceOf(id, channelID));
+				if (presence.Values.All(p => p == MentionPresence.InChannel))
+				{
+					return;
+				}
+
+				HashSet<long> blocked = presence.Values.Any(p => p == MentionPresence.Outside) ? (await BlockedEitherWayOfAsync(author)).ToHashSet() : new HashSet<long>();
+				long[] recipients = MentionNotices.Recipients(author, channelID, mentions, id => presence.GetValueOrDefault(id, MentionPresence.InChannel), blocked, MentionNotices.Throttle);
+				await MentionNotices.SendAsync(message, recipients, RealtimeOut.User);
+			}
+			catch (Exception ex)
+			{
+				m_log.LogWarning(ex, "MentionCreate for message {MessageId} failed", message.Id);
+			}
 		}
 
 		private partial async Task RestoreChannelAsync(UserSession session)

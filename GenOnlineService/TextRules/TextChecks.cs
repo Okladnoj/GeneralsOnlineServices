@@ -25,7 +25,13 @@ namespace GenOnlineService.TextRules
 	{
 
 		private readonly Lazy<ChatFilterList> m_chatFilter;
+		private readonly Lazy<byte[]> m_chatFilterJson;
+
+		public IReadOnlyList<TextTermInfo> Terms { get; }
+		public IReadOnlyList<TextTermInfo> Exceptions { get; }
+		public TextDecisionTable Table { get; }
 		public ChatFilterList ChatFilter => m_chatFilter.Value;
+		public byte[] ChatFilterJson => m_chatFilterJson.Value;
 	}
 
 	// Word lists and rules live in the database; each copy rebuilds them on the 5 s reload when text_rules.revision changes.

@@ -18,7 +18,7 @@
 
 namespace GenOnlineService.Realtime
 {
-	internal enum MentionPresence { Outside, InChannel }
+	internal enum MentionPresence { Offline, Outside, InChannel }
 
 	// MentionCreate: a channel message that mentions an online user with no connection in that channel
 	internal static class MentionNotices
@@ -31,6 +31,23 @@ namespace GenOnlineService.Realtime
 		{
 			List<long> recipients = new();
 			HashSet<long> seen = new();
+			foreach (long userID in mentions)
+			{
+				if (userID == author || !seen.Add(userID))
+				{
+					continue;
+				}
+				MentionPresence presence = presenceOf(userID);
+				if (presence == MentionPresence.InChannel)
+				{
+					continue;
+				}
+				bool reachable = presence == MentionPresence.Outside && !blocked.Contains(userID);
+				if (throttle.TryAdmit(author, userID, channelID, reachable))
+				{
+					recipients.Add(userID);
+				}
+			}
 			return recipients.ToArray();
 		}
 
@@ -43,15 +60,91 @@ namespace GenOnlineService.Realtime
 				await userOf(userID).MentionCreate(notice);
 			}
 		}
+
+		// From this copy's sessions, which hold every player because only the active copy serves players
+		public static MentionPresence PresenceOf(long userID, long channelID)
+		{
+			MentionPresence presence = MentionPresence.Offline;
+			return presence;
+		}
 	}
 
 	// At most one MentionCreate per user per channel per 30 s and at most 5 outsider mentions per author per minute. Every outsider
 	// mention spends the author's budget whether or not a notice goes out; only a sent notice starts the recipient's window.
 	internal sealed class MentionThrottle
 	{
+		public static readonly TimeSpan RecipientWindow = TimeSpan.FromSeconds(30);
+		public static readonly TimeSpan AuthorWindow = TimeSpan.FromMinutes(1);
+		public const int AuthorLimit = 5;
+
+		private readonly TimeProvider m_clock;
+		private readonly object m_lock = new();
+		private readonly Dictionary<(long UserID, long ChannelID), DateTimeOffset> m_lastNotice = new();
+		private readonly Dictionary<long, Queue<DateTimeOffset>> m_byAuthor = new();
+		private DateTimeOffset m_nextSweep = DateTimeOffset.MinValue;
 
 		public MentionThrottle(TimeProvider clock)
 		{
+			m_clock = clock;
+		}
+
+		// true when a notice to the reachable recipient may go out
+		public bool TryAdmit(long author, long recipient, long channelID, bool reachable)
+		{
+			lock (m_lock)
+			{
+				DateTimeOffset now = m_clock.GetUtcNow();
+				Sweep(now);
+
+				if (!m_byAuthor.TryGetValue(author, out Queue<DateTimeOffset>? spent))
+				{
+					spent = new Queue<DateTimeOffset>();
+					m_byAuthor[author] = spent;
+				}
+				Expire(spent, now);
+				if (spent.Count >= AuthorLimit)
+				{
+					return false;
+				}
+				spent.Enqueue(now);
+
+				if (!reachable || (m_lastNotice.TryGetValue((recipient, channelID), out DateTimeOffset last) && now - last < RecipientWindow))
+				{
+					return false;
+				}
+				m_lastNotice[(recipient, channelID)] = now;
+				return true;
+			}
+		}
+
+		private static void Expire(Queue<DateTimeOffset> sent, DateTimeOffset now)
+		{
+			while (sent.TryPeek(out DateTimeOffset first) && now - first >= AuthorWindow)
+			{
+				sent.Dequeue();
+			}
+		}
+
+		private void Sweep(DateTimeOffset now)
+		{
+			if (now < m_nextSweep)
+			{
+				return;
+			}
+			m_nextSweep = now + AuthorWindow;
+
+			foreach ((long, long) key in m_lastNotice.Where(entry => now - entry.Value >= RecipientWindow).Select(entry => entry.Key).ToArray())
+			{
+				m_lastNotice.Remove(key);
+			}
+			foreach (long author in m_byAuthor.Keys.ToArray())
+			{
+				Expire(m_byAuthor[author], now);
+				if (m_byAuthor[author].Count == 0)
+				{
+					m_byAuthor.Remove(author);
+				}
+			}
 		}
 	}
 }

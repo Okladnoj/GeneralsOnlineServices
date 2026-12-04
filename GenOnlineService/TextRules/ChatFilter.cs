@@ -16,6 +16,9 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Realtime;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace GenOnlineService.TextRules
 {
@@ -34,5 +37,39 @@ namespace GenOnlineService.TextRules
 	// player data and the retail clients carry word lists of their own
 	public sealed record ChatFilterList(string Revision, ChatFilterFold Fold, IReadOnlyList<ChatFilterTerm> Terms, IReadOnlyList<ChatFilterException> Exceptions)
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(ChatFilterList));
+		private static readonly JsonSerializerOptions s_json = RealtimeJson.Create();
+
+		public string Etag => "\"" + Revision + "\"";
+
+		// Clients refuse the whole list over one entry that is empty or carries stray whitespace, so such an entry never leaves the service
+		public static bool IsClean(string text) =>
+			text.Length > 0 && text[0] != ' ' && text[^1] != ' ' && !text.Contains("  ", StringComparison.Ordinal) && !text.Any(c => c != ' ' && Char.IsWhiteSpace(c));
+
+		private static IReadOnlyDictionary<string, string> Clean(IReadOnlyDictionary<string, string> table) =>
+			table.Where(entry => entry.Value.Length > 0 && !entry.Value.Any(Char.IsWhiteSpace)).ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+
+		public byte[] ToJson() => JsonSerializer.SerializeToUtf8Bytes(this, s_json);
+
+		public static bool EtagMatches(IEnumerable<string?> ifNoneMatch, string etag)
+		{
+			return ifNoneMatch.Any(value => value != null && value.Split(',').Any(tag => tag.Trim() == "*" || (tag.Trim().StartsWith("W/", StringComparison.Ordinal) ? tag.Trim()[2..] : tag.Trim()) == etag));
+		}
+
+		// Each copy reloads the rules itself, so each tells only the connections it holds
+		public static void Publish(string revision)
+		{
+			try
+			{
+				foreach (UserSession session in RealtimeAudience.AllSessions())
+				{
+					RealtimeOut.Fire(RealtimeOut.Session(session).ChatFilterUpdate(new ChatFilterUpdateEvent { Revision = revision }));
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "ChatFilterUpdate failed");
+			}
+		}
 	}
 }

@@ -59,6 +59,20 @@ namespace GenOnlineService.Api
 			return ApiResults.NoContent(await m_names.RenameSelfAsync(Me, body?.Name));
 		}
 
+		[EndpointSummary("Mirrors one line of the in-game chat of a match the caller plays in.")]
+		[ProducesResponseType<SendMatchChatResponse>(StatusCodes.Status200OK)]
+		[ApiRequestBody(typeof(SendMatchChatRequest))]
+		[HttpPost("~/api/v1/matches/{matchID:long}/chat")]
+		public async Task<IActionResult> SendMatchChat(long matchID)
+		{
+			(SendMatchChatRequest? body, Failure? malformed) = await ReadBodyAsync<SendMatchChatRequest>();
+			if (malformed != null)
+			{
+				return ApiResults.Fail(malformed.Value);
+			}
+			return ApiResults.Answer(await MatchChat.SendAsync(m_dbFactory, m_lobbyManager, m_accounts.Agreements, Me, matchID, body ?? new SendMatchChatRequest()));
+		}
+
 		[EndpointSummary("Lists the matchmaking playlists; If-None-Match with the ETag answers 304.")]
 		[ProducesResponseType<PlaylistsResponse>(StatusCodes.Status200OK)]
 		[ProducesResponseType(StatusCodes.Status304NotModified)]
