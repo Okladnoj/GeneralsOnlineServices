@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Realtime;
 
 namespace GenOnlineService.Playlists
 {
@@ -40,5 +41,11 @@ namespace GenOnlineService.Playlists
 		private static volatile PlaylistSnapshot s_current = PlaylistSnapshot.Empty;
 
 		public static PlaylistSnapshot Current => s_current;
+	}
+
+	public static class PlaylistMapRefs
+	{
+		// A custom map is one the players download, so only a retail map is official
+		public static MapRef Of(PlaylistMap map) => new() { Name = map.Name, Path = map.Path + ".map", Official = !map.Custom };
 	}
 }

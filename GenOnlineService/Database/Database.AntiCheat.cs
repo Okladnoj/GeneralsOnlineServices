@@ -175,6 +175,17 @@ public class AcReviewProbeConfiguration : IEntityTypeConfiguration<AcReviewProbe
 	}
 }
 
+public readonly record struct AcModuleReport(string ModuleName, string ModulePath, int ModuleSize);
+
+// Directories are compared without the drive letter, lower case with forward slashes, as the hub cleans module paths
+internal static class AntiCheatModuleAllowList
+{
+
+	private sealed class Snapshot
+	{
+	}
+}
+
 	
 
 namespace Database
@@ -261,6 +272,11 @@ namespace Database
 
 		public const int ModuleNameMaxLength = 128;
 		public const int ModulePathMaxLength = 512;
+
+		public static string CleanModuleText(string? value, int maxLength)
+		{
+			return TextSanitizer.Clean(value, maxLength);
+		}
 
 
 

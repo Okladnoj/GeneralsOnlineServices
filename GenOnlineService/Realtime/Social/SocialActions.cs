@@ -16,6 +16,8 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace GenOnlineService.Realtime
 {
@@ -25,5 +27,205 @@ namespace GenOnlineService.Realtime
 	public static class SocialActions
 	{
 		public const int FriendsLimit = 200;
+
+		// The cached sets of a user online on this copy, the database for anyone else
+		private static async Task<long[]> FriendsOf(AppDbContext db, Int64 userID) => SocialState.Of(userID) != null ? SocialState.Snapshot(userID, c => c.Friends) : (await Database.Social.GetFriends(db, userID)).ToArray();
+		private static async Task<long[]> IncomingOf(AppDbContext db, Int64 userID) => SocialState.Of(userID) != null ? SocialState.Snapshot(userID, c => c.PendingRequests) : (await Database.Social.GetPendingFriendsRequests(db, userID)).ToArray();
+		private static async Task<long[]> BlockedOf(AppDbContext db, Int64 userID) => SocialState.Of(userID) != null ? SocialState.Snapshot(userID, c => c.Blocked) : (await Database.Social.GetBlocked(db, userID)).ToArray();
+
+		// Friend, request and block decisions read the database, so a change made through another copy counts at once
+		private static Task<bool> HasFriendAsync(AppDbContext db, Int64 userID, Int64 otherID) => Database.Social.AreFriends(db, userID, otherID);
+		private static Task<bool> HasIncomingAsync(AppDbContext db, Int64 userID, Int64 fromID) => Database.Social.HasFriendRequest(db, fromID, userID);
+		private static Task<bool> HasBlockedAsync(AppDbContext db, Int64 userID, Int64 otherID) => Database.Social.IsBlocked(db, userID, otherID);
+
+		public static async Task<Result<Empty>> SendFriendRequestAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			Failure? invalid = await CheckTargetAsync(db, me, target);
+			if (invalid != null)
+			{
+				return invalid.Value;
+			}
+
+			if (await HasFriendAsync(db, me, target))
+			{
+				return Result.Success();
+			}
+
+			if (await HasBlockedAsync(db, target, me))
+			{
+				return Result.Fail(ErrorCodes.SocialBlocked);
+			}
+
+			if (await FriendCountAsync(db, me) >= FriendsLimit)
+			{
+				return Result.Fail(ErrorCodes.SocialFriendListFull, new { Max = FriendsLimit });
+			}
+
+			// asking for a friendship lifts the caller's own block
+			if (await HasBlockedAsync(db, me, target))
+			{
+				await Database.Social.RemoveBlock(db, me, target);
+				await RealtimeBlocks.ChangedAsync(me, target, false);
+			}
+
+			// a crossed request means both want the friendship
+			if (await HasIncomingAsync(db, me, target))
+			{
+				return await AcceptAsync(db, me, target);
+			}
+
+			if (await Database.Social.HasFriendRequest(db, me, target))
+			{
+				return Result.Success();
+			}
+
+			await Database.Social.AddPendingFriendRequest(db, me, target);
+			SocialState.Update(target, c => c.PendingRequests.Add(me));
+			await RealtimeBlocks.SocialChangedAsync(me, target);
+			return Result.Success();
+		}
+
+		public static async Task<Result<Empty>> AcceptFriendRequestAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			if (target == me)
+			{
+				return Result.Invalid("user_id");
+			}
+
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			if (!await HasIncomingAsync(db, me, target))
+			{
+				return Result.NotFound("friend_request");
+			}
+			return await AcceptAsync(db, me, target);
+		}
+
+		public static async Task<Result<Empty>> DeleteFriendRequestAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			if (await HasIncomingAsync(db, me, target))
+			{
+				await Database.Social.RemoveFriendRequest(db, target, me);
+				SocialState.Update(me, c => c.PendingRequests.Remove(target));
+				await RealtimeBlocks.SocialChangedAsync(me, target);
+				return Result.Success();
+			}
+
+			if (await Database.Social.HasFriendRequest(db, me, target))
+			{
+				await Database.Social.RemoveFriendRequest(db, me, target);
+				SocialState.Update(target, c => c.PendingRequests.Remove(me));
+				await RealtimeBlocks.SocialChangedAsync(me, target);
+				return Result.Success();
+			}
+
+			return Result.NotFound("friend_request");
+		}
+
+		public static async Task<Result<Empty>> RemoveFriendAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			if (!await HasFriendAsync(db, me, target))
+			{
+				return Result.NotFound("friend");
+			}
+
+			await EndFriendshipAsync(db, me, target);
+			return Result.Success();
+		}
+
+		public static async Task<Result<Empty>> BlockAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			Failure? invalid = await CheckTargetAsync(db, me, target);
+			if (invalid != null)
+			{
+				return invalid.Value;
+			}
+
+			if (await HasBlockedAsync(db, me, target))
+			{
+				// a repeat publishes again, so a copy that missed the first message catches up
+				await RealtimeBlocks.ChangedAsync(me, target, true);
+				return Result.Success();
+			}
+
+			// the database decides, a friendship made through another copy ends too
+			if ((await Database.Social.GetFriends(db, me)).Contains(target))
+			{
+				await EndFriendshipAsync(db, me, target);
+			}
+
+			await Database.Social.RemovePendingFriendRequest(db, me, target);
+			SocialState.Update(me, c => c.PendingRequests.Remove(target));
+			SocialState.Update(target, c => c.PendingRequests.Remove(me));
+
+			await Database.Social.AddBlock(db, me, target);
+			await RealtimeBlocks.ChangedAsync(me, target, true);
+			return Result.Success();
+		}
+
+		public static async Task<Result<Empty>> UnblockAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			if (!await HasBlockedAsync(db, me, target))
+			{
+				await RealtimeBlocks.ChangedAsync(me, target, false);
+				return Result.Success();
+			}
+
+			await Database.Social.RemoveBlock(db, me, target);
+			await RealtimeBlocks.ChangedAsync(me, target, false);
+			return Result.Success();
+		}
+
+		private static async Task<Failure?> CheckTargetAsync(AppDbContext db, Int64 me, Int64 target)
+		{
+			if (target <= 0 || target == me)
+			{
+				return Result.Invalid("user_id");
+			}
+			if (!await Database.Users.Exists(db, target))
+			{
+				return Result.NotFound("user");
+			}
+			return null;
+		}
+
+		private static async Task<int> FriendCountAsync(AppDbContext db, Int64 userID)
+		{
+			// the stored count, a friendship made through another copy counts toward the limit at once
+			return await Database.Social.CountFriends(db, userID);
+		}
+
+		private static async Task<Result<Empty>> AcceptAsync(AppDbContext db, Int64 me, Int64 target)
+		{
+			// a friendship adds an entry to both lists, so both need room
+			if (await FriendCountAsync(db, me) >= FriendsLimit || await FriendCountAsync(db, target) >= FriendsLimit)
+			{
+				return Result.Fail(ErrorCodes.SocialFriendListFull, new { Max = FriendsLimit });
+			}
+
+			await Database.Social.RemovePendingFriendRequest(db, me, target);
+			await Database.Social.CreateFriendship(db, me, target);
+			SocialState.Update(me, c => { c.PendingRequests.Remove(target); c.Friends.Add(target); });
+			SocialState.Update(target, c => { c.PendingRequests.Remove(me); c.Friends.Add(me); });
+			await RealtimeBlocks.SocialChangedAsync(me, target);
+			await RealtimeOut.User(target).FriendPresence(RealtimePresence.Of(me));
+			await RealtimeOut.User(me).FriendPresence(RealtimePresence.Of(target));
+			return Result.Success();
+		}
+
+		private static async Task EndFriendshipAsync(AppDbContext db, Int64 me, Int64 target)
+		{
+			await Database.Social.RemoveFriendship(db, me, target);
+			SocialState.Update(me, c => c.Friends.Remove(target));
+			SocialState.Update(target, c => c.Friends.Remove(me));
+			await RealtimeBlocks.SocialChangedAsync(me, target);
+
+			await RealtimeOut.User(me).FriendRemoved(new UserIdEvent { UserId = target });
+			await RealtimeOut.User(target).FriendRemoved(new UserIdEvent { UserId = me });
+		}
 	}
 }

@@ -54,11 +54,6 @@ public class User
 
 	public Int64 ID { get; set; }
 
-
-	public string? DisplayName { get; set; } = "";
-	public DateTime LastLogin { get; set; } = DateTime.UnixEpoch;
-	public string? LastIPAddress { get; set; } = String.Empty;
-
 	// Gameplay Favorites
 	public int FavoriteColor { get; set; } = -1;
 	public int FavoriteSide { get; set; } = -1;
@@ -286,18 +281,6 @@ namespace Database
 					  BanReason = u.BanReason ?? String.Empty
 				  })
 				  .FirstOrDefault());
-
-		private static readonly Func<AppDbContext, List<long>, IAsyncEnumerable<User>> _getUsersByIds =
-		EF.CompileAsyncQuery(
-			(AppDbContext db, List<long> ids) =>
-				db.Users
-				  .Where(u => ids.Contains(u.ID))
-				  .Select(u => new User
-				  {
-					  ID = u.ID,
-					  DisplayName = u.DisplayName
-				  })
-		);
 		private static readonly ILogger s_log = AppLog.For(typeof(Users));
 
 		private const int FavoriteMapMaxLength = 128;
@@ -389,29 +372,6 @@ namespace Database
 			}
 		}
 #endif
-
-		public static async Task<Dictionary<long, string>> GetDisplayNameBulk(AppDbContext db, List<long> lstUserIDs)
-		{
-			var dict = new Dictionary<long, string>(lstUserIDs.Count);
-
-			try
-			{
-				await foreach (var user in _getUsersByIds(db, lstUserIDs))
-				{
-					if (user.DisplayName is not null)
-					{
-						dict[user.ID] = user.DisplayName;
-					}
-				}
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetDisplayNameBulk failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			return dict;
-		}
 
 		public static async Task<UserBanStatus?> GetUserBanStatus(AppDbContext db, long userId)
 		{
@@ -514,24 +474,6 @@ namespace Database
 			return SetPreference(db, userId, p => p.Map = cleanMap, "SetFavorite_Map");
 		}
 
-		public static async Task UpdateLastLoginData(AppDbContext db, long userId, string ipAddr)
-		{
-			try
-			{
-				await db.Users
-					.Where(u => u.ID == userId)
-					.ExecuteUpdateAsync(setters => setters
-						.SetProperty(u => u.LastLogin, DateTime.UtcNow)
-						.SetProperty(u => u.LastIPAddress, ipAddr)
-					);
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] UpdateLastLoginData failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-		}
-
 		public static Task SetFavorite_StartingMoney(AppDbContext db, long userId, int startingMoney)
 		{
 			return SetPreference(db, userId, p => p.StartingMoney = startingMoney, "SetFavorite_StartingMoney");
@@ -550,32 +492,6 @@ namespace Database
 			{
 				Console.WriteLine($"[ERROR] SetFavorite_Side failed: {ex.Message}");
 				SentrySdk.CaptureException(ex);
-			}
-		}
-
-		public static async Task<bool> SetDisplayName(AppDbContext db, long userId, string newName)
-		{
-			try
-			{
-				bool nameTaken = await db.Users
-					.AnyAsync(u => u.ID != userId && u.DisplayName.ToLower() == newName.ToLower());
-
-				if (nameTaken)
-					return false;
-
-				await db.Users
-					.Where(u => u.ID == userId)
-					.ExecuteUpdateAsync(setters => setters
-						.SetProperty(u => u.DisplayName, newName)
-					);
-
-				return true;
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] SetDisplayName failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-				return false;
 			}
 		}
 
@@ -625,6 +541,29 @@ namespace Database
 			}
 
 			return new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
+		}
+
+		// Returns the id of the session event, null when it was not written
+		public static async Task<long?> UpdateLastLoginData(AppDbContext db, long userId, string ipAddr, string client, string? country, bool isReconnect, EUserSessionType? sessionType = null, string? authorizationID = null)
+		{
+			try
+			{
+				DateTime now = DateTime.UtcNow;
+
+				await db.Users
+					.Where(u => u.ID == userId)
+					.ExecuteUpdateAsync(setters => setters.SetProperty(u => u.LastSignInAt, now));
+
+				long? machineID = sessionType == EUserSessionType.GameClient && authorizationID != null
+					? await GameSessionStore.MachineOf(db, userId, EUserSessionType.GameClient, authorizationID)
+					: null;
+				return await SessionEvents.Record(db, userId, isReconnect ? SessionEventKinds.Refresh : SessionEventKinds.Start, SessionEventResults.Ok, client, ipAddr, country, machineID);
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "UpdateLastLoginData failed");
+				return null;
+			}
 		}
 
 		public static async Task SaveELOData(AppDbContext db, long userId, string game, EloData newEloData, CancellationToken cancellationToken = default)

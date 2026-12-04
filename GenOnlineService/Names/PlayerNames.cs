@@ -24,6 +24,21 @@ namespace GenOnlineService.Names
 	public sealed class PlayerNames
 	{
 
+		public async Task<Result<Empty>> ChooseAsync(Int64 me, string? requested)
+		{
+			string name = (requested ?? String.Empty).Trim();
+
+			bool found;
+			return Result.Success();
+		}
+
+		// moderation.rename is checked by the caller. Sets a neutral placeholder, the player owes a new name and every sign-in ends; audited with both names.
+		// live is false outside the running service (the CLI), which can only revoke the stored sign-ins.
+		public async Task<Result<Empty>> ResetNameByStaffAsync(Database.ModerationActor actor, Int64 target, string? reason, bool live = true)
+		{
+			return Result.Success();
+		}
+
 		public static ModerationNoticeEvent ResetNotice(string? reason) =>
 			new ModerationNoticeEvent { Action = ModerationAction.NameReset, Reason = String.IsNullOrEmpty(reason) ? null : reason };
 

@@ -61,6 +61,15 @@ namespace GenOnlineService.Identity
 		private IActionResult SignInForAccount()
 			=> Challenge(new AuthenticationProperties { RedirectUri = AccountPath }, IdentityConstants.ApplicationScheme);
 
+		private string NameMessage(string? code) => code switch
+		{
+			Realtime.ErrorCodes.NameLength => T("Name.Length", Realtime.RealtimeHub.NameMinLength, Realtime.RealtimeHub.NameMaxLength),
+			Realtime.ErrorCodes.NameWhitespace => T("Name.Whitespace"),
+			Realtime.ErrorCodes.NameReserved => T("Name.Reserved"),
+			Realtime.ErrorCodes.NameTaken => T("Name.Taken"),
+			_ => T("Name.Invalid")
+		};
+
 		private string Day(DateTime value) => AccountsText.Day(value, Culture);
 
 		private async Task<string> AgreementsCard(Int64 userID)

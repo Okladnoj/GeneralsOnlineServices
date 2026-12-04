@@ -98,5 +98,30 @@ namespace GenOnlineService.Rest
 		{
 			m_lobbyManager = lobbyManager;
 		}
+
+		// The army counts, the players in a match, the matches today and the queue are of one game; the players and
+		// lobbies are shared by both
+		[EndpointSummary("Reads the global player and match counts.")]
+		[ApiQueryParameter("game", "string", "The game of the army counts, the caller's game or `zerohour` by default.", Enum = new[] { "zerohour", "generals" })]
+		[ProducesResponseType<GlobalStatsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/stats/global")]
+		public IActionResult Get()
+		{
+			(string? game, Failure? gameFailure) = LeaderboardArgs.ReadCallerGame(this);
+			if (gameFailure != null)
+			{
+				return RestResults.Fail(gameFailure.Value);
+			}
+
+			return RestResults.Ok(new GlobalStatsResponse
+			{
+				Players = WebSocketManager.GetNumberOfUsersOnline(),
+				Lobbies = m_lobbyManager.GetNumLobbies(),
+				Factions = GlobalStats.FactionsOf(Database.FactionStats.Current(game!)),
+				PlayersInMatch = GlobalStats.PlayersInMatch(m_lobbyManager.GetLobbies(), game!),
+				MatchesToday = Database.FactionStats.MatchesToday(game!),
+				QuickmatchQueue = GlobalStats.QueueOf(MatchmakingManager.QueuedSessions(), MatchmakingManager.GetPlaylists().Keys, game!)
+			});
+		}
 	}
 }

@@ -26,4 +26,11 @@ namespace GenOnlineService.Investigation
 	{
 		AddressFacts? Lookup(string ipAddress);
 	}
+
+	public static class GeoIpFiles
+	{
+		public const string DefaultCityPath = "data/GeoLite2-City.mmdb";
+
+		public static string CityPath { get; private set; } = DefaultCityPath;
+	}
 }

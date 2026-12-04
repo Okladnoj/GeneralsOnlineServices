@@ -103,6 +103,24 @@ namespace GenOnlineService.Rest
 
 		public static int StatusOf(string code) => s_statuses.TryGetValue(code, out int status) ? status : ApiResults.StatusOf(code);
 
+		public static IActionResult Fail(Failure failure) => new JsonResult(ApiResults.BodyOf(failure), ApiResults.Json) { StatusCode = StatusOf(failure.Code) };
+
+		public static IActionResult Fail(string code, object? parameters = null) => Fail(Result.Fail(code, parameters));
+
+		public static IActionResult Ok<T>(T body) where T : class => ApiResults.Ok(body);
+
+		public static IActionResult Created<T>(T body) where T : class => new JsonResult(body, ApiResults.Json) { StatusCode = StatusCodes.Status201Created };
+
+		public static IActionResult NotFound(string what) => Fail(Result.NotFound(what));
+
+		public static IActionResult Invalid(string field) => Fail(Result.Invalid(field));
+
+		public static Task WriteAsync(HttpContext context, string code, object parameters)
+		{
+			context.Response.StatusCode = StatusOf(code);
+			return context.Response.WriteAsJsonAsync(new ApiError { Error = code, Params = parameters }, ApiResults.Json);
+		}
+
 		public static bool IsRestPath(PathString path) => path.StartsWithSegments("/api") || path.StartsWithSegments("/-");
 	}
 
@@ -210,6 +228,12 @@ namespace GenOnlineService.Rest
 
 	public static class RestSetup
 	{
+		public static IActionResult InvalidModelState(ActionContext context)
+		{
+			string field = context.ModelState.Where(pair => pair.Value?.ValidationState == ModelValidationState.Invalid).Select(pair => pair.Key).FirstOrDefault() ?? "body";
+			field = field.StartsWith("$.", StringComparison.Ordinal) ? field.Substring(2) : field;
+			return RestResults.Invalid(field.Length == 0 ? "body" : JsonNamingPolicy.SnakeCaseLower.ConvertName(field));
+		}
 
 		// An empty 404 or 405 on /api and /-/ (no route, or a route without that method) gets the single error body
 		public static async Task StatusBodies(HttpContext context, Func<Task> next)
@@ -218,6 +242,14 @@ namespace GenOnlineService.Rest
 			if (context.Response.HasStarted || context.Response.ContentType != null || !RestResults.IsRestPath(context.Request.Path))
 			{
 				return;
+			}
+			if (context.Response.StatusCode == StatusCodes.Status404NotFound)
+			{
+				await RestResults.WriteAsync(context, ErrorCodes.NotFound, new { What = "route" });
+			}
+			else if (context.Response.StatusCode == StatusCodes.Status405MethodNotAllowed)
+			{
+				await RestResults.WriteAsync(context, RestCodes.MethodNotAllowed, Empty.Instance);
 			}
 		}
 	}

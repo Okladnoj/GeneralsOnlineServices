@@ -51,6 +51,12 @@ namespace GenOnlineService
 			public CliException(string message) : base(message) { }
 		}
 
+		// The OpenIddict stores need a factory; each scope opens its own configured context
+		private sealed class ConfiguredDbContextFactory : IDbContextFactory<AppDbContext>
+		{
+			public AppDbContext CreateDbContext() => Program.OpenConfiguredDbContext();
+		}
+
 		private sealed record Arguments(List<string> Positional, Dictionary<string, string> Options);
 
 		private static Arguments Parse(string[] args)
@@ -146,6 +152,62 @@ namespace GenOnlineService
 
 			return await db.ServiceAccounts.AsNoTracking().Where(a => a.Name == name).Select(a => (Int64?)a.ID).FirstOrDefaultAsync()
 				?? throw new CliException($"Service account {name} does not exist.");
+		}
+
+		public static async Task<int> RunClients(string[] args)
+		{
+			try
+			{
+				Arguments parsed = Parse(args);
+				if (parsed.Positional.Count == 0)
+				{
+					throw new CliException(Usage);
+				}
+
+				var services = new ServiceCollection();
+				services.AddLogging();
+				services.AddSingleton<IDbContextFactory<AppDbContext>, ConfiguredDbContextFactory>();
+				services.AddOpenIddictCore();
+				await using ServiceProvider provider = services.BuildServiceProvider();
+				await using AsyncServiceScope scope = provider.CreateAsyncScope();
+
+				AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+				if ((await db.Database.GetPendingMigrationsAsync()).Any())
+				{
+					throw new CliException("The database has pending migrations. Run \"GenOnlineService migrate\" first.");
+				}
+
+				var applications = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
+				string command = parsed.Positional[0].ToLowerInvariant();
+
+				switch (command)
+				{
+					case "list" when parsed.Positional.Count == 1:
+						return await List(db, applications);
+					case "add" when parsed.Positional.Count == 2:
+						return await Add(db, applications, parsed.Positional[1], parsed.Options);
+					case "update" when parsed.Positional.Count == 2:
+						return await Update(db, applications, parsed.Positional[1], parsed.Options);
+					case "disable" when parsed.Positional.Count == 2:
+						return await Update(db, applications, parsed.Positional[1], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+						{
+							["--enabled"] = "false",
+							["--reason"] = parsed.Options.GetValueOrDefault("--reason", String.Empty)
+						}, "client_disable");
+					default:
+						throw new CliException(Usage);
+				}
+			}
+			catch (CliException ex)
+			{
+				Console.Error.WriteLine(ex.Message);
+				return 2;
+			}
+			catch (Exception ex)
+			{
+				Console.Error.WriteLine($"Failed: {ex.GetType().Name}: {ex.Message}");
+				return 1;
+			}
 		}
 
 		private static async Task<int> List(AppDbContext db, IOpenIddictApplicationManager applications)

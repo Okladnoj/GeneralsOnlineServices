@@ -235,4 +235,36 @@ namespace GenOnlineService.Rest
 			return (Convert.FromBase64String(row.RootElement.GetProperty("data").GetString()!), row.RootElement.GetProperty("type").GetString()!);
 		}
 	}
+
+	public sealed class MotdImagesController : ApiControllerBase
+	{
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+
+		public MotdImagesController(IDbContextFactory<AppDbContext> dbFactory, IAuthorizationService authorization) : base(authorization)
+		{
+			m_dbFactory = dbFactory;
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Reads a stored message of the day image.")]
+		[ProducesResponseType(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/motd-images/{id}")]
+		public async Task<IActionResult> Download(string id)
+		{
+			if (!MotdImages.IsId(id))
+			{
+				return RestResults.NotFound("motd_image");
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			(byte[] Data, string Type)? image = await MotdImages.LoadAsync(db, id);
+			if (image == null)
+			{
+				return RestResults.NotFound("motd_image");
+			}
+
+			Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+			return File(image.Value.Data, image.Value.Type);
+		}
+	}
 }

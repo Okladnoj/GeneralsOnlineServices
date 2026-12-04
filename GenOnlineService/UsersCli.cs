@@ -44,6 +44,11 @@ namespace GenOnlineService
 			public CliException(string message) : base(message) { }
 		}
 
+		private sealed class ConfiguredDbContextFactory : IDbContextFactory<AppDbContext>
+		{
+			public AppDbContext CreateDbContext() => Program.OpenConfiguredDbContext();
+		}
+
 		private sealed record Arguments(string Command, Int64 UserID, bool PasswordFromStdin, string? Reason, bool Confirmed, string? Discord = null, bool Clear = false);
 
 		private static Arguments Parse(string[] args)

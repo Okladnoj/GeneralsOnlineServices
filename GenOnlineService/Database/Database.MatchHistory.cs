@@ -540,24 +540,6 @@ namespace Database
 		};
 
 
-		private static Action<Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<MatchHistoryEntry>>
-	BuildSetter(int slotIndex, string? json)
-		{
-			return slotIndex switch
-			{
-				0 => s => s.SetProperty(m => m.MemberSlot0, json),
-				1 => s => s.SetProperty(m => m.MemberSlot1, json),
-				2 => s => s.SetProperty(m => m.MemberSlot2, json),
-				3 => s => s.SetProperty(m => m.MemberSlot3, json),
-				4 => s => s.SetProperty(m => m.MemberSlot4, json),
-				5 => s => s.SetProperty(m => m.MemberSlot5, json),
-				6 => s => s.SetProperty(m => m.MemberSlot6, json),
-				7 => s => s.SetProperty(m => m.MemberSlot7, json),
-				_ => throw new ArgumentOutOfRangeException(nameof(slotIndex))
-			};
-		}
-
-
 
 
 		private static async Task<string?> _getMemberSlot(
@@ -687,74 +669,66 @@ namespace Database
 			return stored.duration != duration || stored.desynced != desynced || storedResult != (won ? MatchResults.Win : MatchResults.Loss);
 		}
 
-
-
-		public static async Task CommitPlayerOutcome(
-	AppDbContext db,
-	int slotIndex,
-	ulong matchId,
-	int side,
-	int buildingsBuilt,
-	int buildingsKilled,
-	int buildingsLost,
-	int unitsBuilt,
-	int unitsKilled,
-	int unitsLost,
-	int totalMoney,
-	bool won,
-	bool desynced,
-	uint duration)
+		// True when the stored outcome of the player changed
+		public static async Task<bool> CommitPlayerOutcome(
+			AppDbContext db,
+			int slotIndex,
+			ulong matchId,
+			int side,
+			int buildingsBuilt,
+			int buildingsKilled,
+			int buildingsLost,
+			int unitsBuilt,
+			int unitsKilled,
+			int unitsLost,
+			int totalMoney,
+			bool won,
+			bool desynced,
+			uint duration)
 		{
-			if (slotIndex < 0 || slotIndex > 7)
-				return;
+			if (slotIndex < 0 || slotIndex >= SlotCount)
+				return false;
 
 			try
 			{
-				// 1. Load JSON for this slot
-				string? json = await _getMemberSlot(db, (long)matchId, slotIndex);
-				if (string.IsNullOrEmpty(json))
-					return;
+				MatchPlayer? player = await GetPlayer(db, (long)matchId, slotIndex);
+				if (player == null)
+					return false;
 
-				// 2. Deserialize
-				MatchdataMemberModel? modelNullable = JsonSerializer.Deserialize<MatchdataMemberModel?>(json);
-				if (modelNullable == null)
-					return;
+				MatchPlayerDetails details = ReadDetails(player.Details);
+				bool changed = OutcomeChanged(details, player.Result, won, desynced, duration);
+				details.buildings_built = buildingsBuilt;
+				details.buildings_killed = buildingsKilled;
+				details.buildings_lost = buildingsLost;
+				details.units_built = unitsBuilt;
+				details.units_killed = unitsKilled;
+				details.units_lost = unitsLost;
+				details.total_money = totalMoney;
+				details.desynced = desynced;
+				details.duration = duration;
 
-				// 3. Update fields
-				MatchdataMemberModel model = modelNullable.Value;
-				model.side = side;
-				model.buildings_built = buildingsBuilt;
-				model.buildings_killed = buildingsKilled;
-				model.buildings_lost = buildingsLost;
-				model.units_built = unitsBuilt;
-				model.units_killed = unitsKilled;
-				model.units_lost = unitsLost;
-				model.total_money = totalMoney;
-				model.won = won;
-				model.desynced = desynced;
-				model.duration = duration;
+				player.Side = side;
+				player.Result = won ? MatchResults.Win : MatchResults.Loss;
+				player.Details = WriteDetails(details);
 
-				// 4. Serialize back
-				string updatedJson = JsonSerializer.Serialize(model);
+				await db.SaveChangesAsync();
 
-				// 5. Update DB (single SQL UPDATE)
-				await _updateMemberSlot(db, (long)matchId, slotIndex, updatedJson);
+				if (desynced)
+				{
+					await db.Matches.Where(m => m.Id == (long)matchId).ExecuteUpdateAsync(s => s.SetProperty(m => m.Desynced, true));
+				}
+
+				return changed;
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] CommitPlayerOutcome failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "CommitPlayerOutcome failed");
+				return false;
 			}
-		}
-
-		public static async Task _updateMemberSlot(
-	AppDbContext db, long matchId, int slotIndex, string? json)
-		{
-			var setter = BuildSetter(slotIndex, json);
-
-			await db.MatchHistory
-				.Where(m => m.MatchId == matchId)
-				.ExecuteUpdateAsync(setter);
+			finally
+			{
+				db.ChangeTracker.Clear();
+			}
 		}
 
 		// Observers keep the random side (-2), and a player without a team counts as a team of 1

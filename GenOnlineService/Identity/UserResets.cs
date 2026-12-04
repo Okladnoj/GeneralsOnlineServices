@@ -79,6 +79,7 @@ namespace GenOnlineService.Identity
 		internal static async Task<(int SignIns, int Tokens)> RevokeSignIns(AppDbContext db, Int64 userID, Database.ModerationActor actor, string action)
 		{
 			int signIns = await SignInRevocation.RevokeStored(db, userID);
+			await Database.GameSessionStore.DeleteUser(db, userID, null);
 
 			DateTime now = DateTime.UtcNow;
 			List<ApiToken> owned = await db.ApiTokens.AsTracking()

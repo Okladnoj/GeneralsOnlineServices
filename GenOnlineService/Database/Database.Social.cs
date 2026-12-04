@@ -20,28 +20,6 @@ using GenOnlineService;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
-public class FriendEntry
-{
-	public long UserId1 { get; set; }
-	public long UserId2 { get; set; }
-}
-
-public class FriendConfiguration : IEntityTypeConfiguration<FriendEntry>
-{
-	public void Configure(EntityTypeBuilder<FriendEntry> builder)
-	{
-		builder.ToTable("friends");
-
-		builder.HasKey(f => new { f.UserId1, f.UserId2 });
-
-		builder.Property(f => f.UserId1)
-			.HasColumnName("user_id_1");
-
-		builder.Property(f => f.UserId2)
-			.HasColumnName("user_id_2");
-	}
-}
-
 // One row per pair, stored with the lower user id first
 public class Friendship
 {

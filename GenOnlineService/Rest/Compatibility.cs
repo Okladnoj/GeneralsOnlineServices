@@ -46,6 +46,38 @@ namespace GenOnlineService.Rest
 		public static string ServiceVersion { get; } = typeof(Compatibility).Assembly
 			.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
+		public static Task<Result<CompatibilityResponse>> CheckAsync(string? clientID, string? version)
+		{
+			return EvaluateAsync(clientID, version, id => ClientRegistry.FindEnabled(id));
+		}
+
+		// Arguments first, then the client
+		public static Task<Result<CompatibilityResponse>> EvaluateAsync(string? clientID, string? version, Func<string, RegisteredClient?> findEnabled)
+		{
+			if (String.IsNullOrEmpty(clientID))
+			{
+				return Task.FromResult<Result<CompatibilityResponse>>(Result.Invalid("client"));
+			}
+
+			if (!TryParseVersion(version, out (int, int, int) parsed))
+			{
+				return Task.FromResult<Result<CompatibilityResponse>>(Result.Invalid("version"));
+			}
+
+			RegisteredClient? client = findEnabled(clientID);
+			if (client == null)
+			{
+				return Task.FromResult<Result<CompatibilityResponse>>(Result.NotFound("client"));
+			}
+
+			return Task.FromResult<Result<CompatibilityResponse>>(Result.Success(new CompatibilityResponse
+			{
+				Compatible = IsCompatible(parsed, client.MinVersion),
+				MinVersion = client.MinVersion,
+				ServiceVersion = ServiceVersion
+			}));
+		}
+
 		public static bool TryParseVersion(string? version, out (int Year, int Month, int Patch) parsed)
 		{
 			parsed = default;

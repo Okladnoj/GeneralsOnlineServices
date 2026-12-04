@@ -33,6 +33,158 @@ namespace GenOnlineService.Rest
 		{
 		}
 
+		[AllowSignInCookie]
+		[EndpointSummary("Lists the service accounts of partners.")]
+		[ProducesResponseType<ServiceAccountsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/service_accounts")]
+		public async Task<IActionResult> List()
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			(OffsetPage page, Failure? badPage) = Paging.ReadOffset(Request);
+			if (badPage != null)
+			{
+				return RestResults.Fail(badPage.Value);
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			int total = await db.ServiceAccounts.CountAsync();
+			List<ServiceAccount> accounts = await db.ServiceAccounts.AsNoTracking().OrderBy(a => a.Name).Skip(page.Skip).Take(page.PerPage).ToListAsync();
+			List<Int64> ids = accounts.Select(a => a.ID).ToList();
+			ILookup<Int64, string> grants = (await db.ServiceAccountPermissions.AsNoTracking().Where(p => ids.Contains(p.ServiceAccountID)).ToListAsync())
+				.ToLookup(p => p.ServiceAccountID, p => p.Permission);
+
+			Dictionary<Int64, TokenSummary> summaries = await SummariesOf(db, ids);
+
+			Paging.WriteOffsetHeaders(HttpContext, page, total);
+			return RestResults.Ok(new ServiceAccountsResponse { ServiceAccounts = accounts.Select(a => InfoOf(a, grants[a.ID], summaries.GetValueOrDefault(a.ID))).ToList() });
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Reads one service account.")]
+		[ProducesResponseType<ServiceAccountInfo>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/service_accounts/{accountID:long}")]
+		public async Task<IActionResult> Get(long accountID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ServiceAccount? account = await db.ServiceAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.ID == accountID);
+			if (account == null)
+			{
+				return RestResults.NotFound("service_account");
+			}
+
+			List<string> grants = await db.ServiceAccountPermissions.AsNoTracking().Where(p => p.ServiceAccountID == accountID).Select(p => p.Permission).ToListAsync();
+			return RestResults.Ok(InfoOf(account, grants, (await SummariesOf(db, [accountID])).GetValueOrDefault(accountID)));
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Creates a service account.")]
+		[ProducesResponseType<ServiceAccountInfo>(StatusCodes.Status201Created)]
+		[ApiRequestBody(typeof(CreateServiceAccountRequest))]
+		[HttpPost("~/api/v1/service_accounts")]
+		public async Task<IActionResult> Create()
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			(CreateServiceAccountRequest? body, Failure? malformed) = await ReadBodyAsync<CreateServiceAccountRequest>();
+			if (malformed != null)
+			{
+				return RestResults.Fail(malformed.Value);
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			return await Answer(async () =>
+			{
+				try
+				{
+					ServiceAccount account = await ApiTokenAdmin.CreateServiceAccount(db, Actor, body?.Name ?? String.Empty, (body?.Description ?? String.Empty).Trim());
+					return RestResults.Created(InfoOf(account, [], default));
+				}
+				catch (DbUpdateException)
+				{
+					// a concurrent create of the same name hits the unique index
+					return RestResults.Fail(RestCodes.Conflict);
+				}
+			});
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Lists the tokens of a service account.")]
+		[ProducesResponseType<PersonalAccessTokensResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/service_accounts/{accountID:long}/personal_access_tokens")]
+		public async Task<IActionResult> ListAccountTokens(long accountID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ServiceAccount? account = await db.ServiceAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.ID == accountID);
+			return account == null ? RestResults.NotFound("service_account") : await ListTokens(db, ApiTokenOwner.Service(account));
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Creates a token for a service account; the answer is the only time the secret is shown.")]
+		[ProducesResponseType<CreatedPersonalAccessToken>(StatusCodes.Status201Created)]
+		[ApiRequestBody(typeof(CreatePersonalAccessTokenRequest))]
+		[HttpPost("~/api/v1/service_accounts/{accountID:long}/personal_access_tokens")]
+		public async Task<IActionResult> CreateToken(long accountID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ServiceAccount? account = await db.ServiceAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.ID == accountID);
+			return account == null ? RestResults.NotFound("service_account") : await MintToken(db, ApiTokenOwner.Service(account));
+		}
+
+		// Same query as the personal token rotate; a token of another owner answers not_found {what: token}
+		[AllowSignInCookie]
+		[EndpointSummary("Replaces a token of a service account with a new secret.")]
+		[ProducesResponseType<CreatedPersonalAccessToken>(StatusCodes.Status201Created)]
+		[HttpPost("~/api/v1/service_accounts/{accountID:long}/personal_access_tokens/{tokenID:long}/rotate")]
+		public async Task<IActionResult> RotateAccountToken(long accountID, long tokenID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ApiToken? old = await FindAccountToken(db, accountID, tokenID);
+			return old == null ? RestResults.NotFound("token") : await RotateToken(db, old);
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Revokes a token of a service account.")]
+		[ProducesResponseType(StatusCodes.Status204NoContent)]
+		[HttpDelete("~/api/v1/service_accounts/{accountID:long}/personal_access_tokens/{tokenID:long}")]
+		public async Task<IActionResult> RevokeAccountToken(long accountID, long tokenID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ApiToken? token = await FindAccountToken(db, accountID, tokenID);
+			return token == null ? RestResults.NotFound("token") : await RevokeToken(db, token);
+		}
+
 		private static Task<ApiToken?> FindAccountToken(AppDbContext db, long accountID, long tokenID)
 		{
 			return db.ApiTokens.AsTracking().FirstOrDefaultAsync(t => t.ID == tokenID && t.OwnerServiceID == accountID);

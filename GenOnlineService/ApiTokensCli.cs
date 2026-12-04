@@ -100,10 +100,132 @@ namespace GenOnlineService
 			}
 		}
 
+		private static async Task<AppDbContext> OpenDatabase()
+		{
+			AppDbContext db = Program.OpenConfiguredDbContext();
+
+			if ((await db.Database.GetPendingMigrationsAsync()).Any())
+			{
+				await db.DisposeAsync();
+				throw new CliException("The database has pending migrations. Run \"GenOnlineService migrate\" first.");
+			}
+
+			return db;
+		}
+
 		private static async Task<ServiceAccount> RequireServiceAccount(AppDbContext db, string name)
 		{
 			return await db.ServiceAccounts.AsTracking().FirstOrDefaultAsync(a => a.Name == name)
 				?? throw new CliException($"Service account {name} does not exist.");
+		}
+
+		public static Task<int> RunServiceAccounts(string[] args)
+		{
+			return Run(async () =>
+			{
+				Arguments parsed = Parse(args, ServiceAccountsUsage, "--description");
+				if (parsed.Positional.Count == 0)
+				{
+					throw new CliException(ServiceAccountsUsage);
+				}
+
+				await using AppDbContext db = await OpenDatabase();
+				string command = parsed.Positional[0].ToLowerInvariant();
+
+				switch (command)
+				{
+					case "list" when parsed.Positional.Count == 1:
+					{
+						List<ServiceAccount> accounts = await db.ServiceAccounts.AsNoTracking().OrderBy(a => a.Name).ToListAsync();
+						List<ServiceAccountPermission> grants = await db.ServiceAccountPermissions.AsNoTracking().ToListAsync();
+						foreach (ServiceAccount account in accounts)
+						{
+							string permissions = String.Join(",", grants.Where(g => g.ServiceAccountID == account.ID).Select(g => g.Permission).OrderBy(p => p, StringComparer.Ordinal));
+							Console.WriteLine($"{account.ID}\t{account.Name}\t{(account.DisabledAt == null ? "active" : "disabled")}\t{permissions}\t{account.Description}");
+						}
+						return 0;
+					}
+
+					case "create" when parsed.Positional.Count == 2:
+					{
+						string name = parsed.Positional[1];
+						string description = parsed.Options.GetValueOrDefault("--description", String.Empty).Trim();
+						ServiceAccount account = await ApiTokenAdmin.CreateServiceAccount(db, s_actor, name, description);
+						Console.WriteLine($"Created service account {name} ({account.ID}).");
+						return 0;
+					}
+
+					case "grant" when parsed.Positional.Count == 3:
+					case "revoke-grant" when parsed.Positional.Count == 3:
+					{
+						ServiceAccount account = await RequireServiceAccount(db, parsed.Positional[1]);
+						string permission = ApiTokenAdmin.RequirePermission(parsed.Positional[2], "permission");
+
+						if (command == "grant")
+						{
+							if (!await ApiTokenAdmin.StageGrant(db, s_actor, account, permission))
+							{
+								Console.WriteLine($"{account.Name} already holds {permission}.");
+								return 0;
+							}
+						}
+						else
+						{
+							if (!await ApiTokenAdmin.StageRevokeGrant(db, s_actor, account, permission))
+							{
+								Console.WriteLine($"{account.Name} does not hold {permission}.");
+								return 0;
+							}
+						}
+
+						await db.SaveChangesAsync();
+						Console.WriteLine($"{(command == "grant" ? "Granted" : "Revoked")} {permission} {(command == "grant" ? "to" : "from")} {account.Name}.");
+						return 0;
+					}
+
+					case "disable" when parsed.Positional.Count == 2:
+					case "enable" when parsed.Positional.Count == 2:
+					{
+						ServiceAccount account = await RequireServiceAccount(db, parsed.Positional[1]);
+						ApiTokenAdmin.StageSetDisabled(db, s_actor, account, command == "disable");
+						await db.SaveChangesAsync();
+						Console.WriteLine($"{account.Name} is {(command == "disable" ? "disabled" : "enabled")}.");
+						return 0;
+					}
+
+					default:
+						throw new CliException(ServiceAccountsUsage);
+				}
+			});
+		}
+
+		public static Task<int> RunTokens(string[] args)
+		{
+			return Run(async () =>
+			{
+				Arguments parsed = Parse(args, TokensUsage, "--owner", "--name", "--scopes", "--expires", "--allowed-ips", "--overlap-minutes", "--reason", "--all");
+				if (parsed.Positional.Count == 0)
+				{
+					throw new CliException(TokensUsage);
+				}
+
+				await using AppDbContext db = await OpenDatabase();
+				ApiTokenSettings settings = ApiTokenSettings.Read(Program.OpenConfiguration());
+
+				switch (parsed.Positional[0].ToLowerInvariant())
+				{
+					case "list" when parsed.Positional.Count == 1:
+						return await List(db, parsed);
+					case "create" when parsed.Positional.Count == 1:
+						return await Create(db, settings, parsed);
+					case "rotate" when parsed.Positional.Count == 2:
+						return await Rotate(db, settings, parsed);
+					case "revoke" when parsed.Positional.Count == 2:
+						return await Revoke(db, parsed);
+					default:
+						throw new CliException(TokensUsage);
+				}
+			});
 		}
 
 		private static async Task<ApiTokenOwner> ResolveOwner(AppDbContext db, string text)

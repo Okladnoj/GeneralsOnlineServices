@@ -30,4 +30,9 @@ public partial class LobbyManager
 		if (expiredOnly && !WebSocketManager.ShouldStillClearAbandonedSession(session, session)) return false;
 		return true;
 	}
+
+	internal async Task CancelMatchmakingAsync(UserSession session)
+	{
+		var detached = await MatchmakingManager.DetachSessionAsync(session);
+	}
 }

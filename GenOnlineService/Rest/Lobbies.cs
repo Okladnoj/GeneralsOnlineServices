@@ -40,5 +40,32 @@ namespace GenOnlineService.Rest
 		{
 			m_lobbyManager = lobbyManager;
 		}
+
+		// A player connected to the hub sees the list WatchLobbyList gives them. Any other caller (a lobbies.read token,
+		// or a player without a hub connection) sees every public custom lobby in setup or countdown, of every build, with latency_ms 0.
+		[EndpointSummary("Lists the open lobbies.")]
+		[ProducesResponseType<LobbyListResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/lobbies")]
+		public IActionResult List()
+		{
+			UserSession? viewer = ViewerOf(User);
+			List<LobbySummary> lobbies = new();
+			return RestResults.Ok(new LobbyListResponse { Lobbies = lobbies.OrderBy(lobby => lobby.Id).ToArray() });
+		}
+
+		private static UserSession? ViewerOf(System.Security.Claims.ClaimsPrincipal user)
+		{
+			EUserSessionType sessionType = RealtimeClaims.SessionType(user);
+			long userID = RealtimeClaims.UserID(user);
+			return sessionType == EUserSessionType.None || userID == -1 ? null : WebSocketManager.GetSessionFromUser(userID, sessionType);
+		}
+
+		private static bool IsPublicListed(Lobby lobby)
+		{
+			return lobby.LobbyType == ELobbyType.CustomGame
+				&& (lobby.State == ELobbyState.GAME_SETUP || lobby.State == ELobbyState.COUNTDOWN)
+				&& lobby.GetNumberOfHumans() > 0
+				&& lobby.LobbyJoinability != ELobbyJoinability.FriendsOnly;
+		}
 	}
 }

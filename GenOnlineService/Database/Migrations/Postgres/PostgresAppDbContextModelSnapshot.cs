@@ -256,6 +256,236 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("application_settings", (string)null);
                 });
 
+            modelBuilder.Entity("ChatGroup", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ID"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(140)
+                        .HasColumnType("character varying(140)")
+                        .HasColumnName("description");
+
+                    b.Property<short>("Kind")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0)
+                        .HasColumnName("kind");
+
+                    b.Property<int?>("MemberLimit")
+                        .HasColumnType("integer")
+                        .HasColumnName("member_limit");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("name");
+
+                    b.Property<long>("OwnerID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("Tag")
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)")
+                        .HasColumnName("tag");
+
+                    b.Property<string>("TagKey")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("tag_key");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("TagKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_chat_groups_tag_key");
+
+                    b.ToTable("chat_groups", (string)null);
+                });
+
+            modelBuilder.Entity("ChatGroupMember", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ID"));
+
+                    b.Property<bool?>("ClanSlot")
+                        .HasColumnType("boolean")
+                        .HasColumnName("clan_slot");
+
+                    b.Property<long>("GroupID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("group_id");
+
+                    b.Property<DateTime>("JoinedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("joined_at");
+
+                    b.Property<short>("Rank")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0)
+                        .HasColumnName("rank");
+
+                    b.Property<long>("UserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("UserID")
+                        .HasDatabaseName("ix_chat_group_members_user_id");
+
+                    b.HasIndex("GroupID", "UserID")
+                        .IsUnique()
+                        .HasDatabaseName("ux_chat_group_members_group_user");
+
+                    b.HasIndex("UserID", "ClanSlot")
+                        .IsUnique()
+                        .HasDatabaseName("ux_chat_group_members_user_clan_slot");
+
+                    b.ToTable("chat_group_members", (string)null);
+                });
+
+            modelBuilder.Entity("ChatMessage", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ID"));
+
+                    b.Property<long?>("ChannelID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("channel_id");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("content");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<long?>("GroupID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("group_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<long?>("LobbyID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<long?>("MatchID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<string>("Mentions")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("mentions");
+
+                    b.Property<long?>("RecipientID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("recipient_id");
+
+                    b.Property<string>("Recipients")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("recipients");
+
+                    b.Property<string>("Scope")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("scope");
+
+                    b.Property<long>("SenderID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("sender_id");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("type");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_chat_messages_created_at");
+
+                    b.HasIndex("GroupID", "ID")
+                        .HasDatabaseName("ix_chat_messages_group");
+
+                    b.HasIndex("LobbyID", "ID")
+                        .HasDatabaseName("ix_chat_messages_lobby");
+
+                    b.HasIndex("MatchID", "ID")
+                        .HasDatabaseName("ix_chat_messages_match");
+
+                    b.HasIndex("Kind", "ChannelID", "ID")
+                        .HasDatabaseName("ix_chat_messages_channel");
+
+                    b.HasIndex("RecipientID", "SenderID", "ID")
+                        .HasDatabaseName("ix_chat_messages_recipient_sender");
+
+                    b.HasIndex("SenderID", "RecipientID", "ID")
+                        .HasDatabaseName("ix_chat_messages_sender_recipient");
+
+                    b.ToTable("chat_messages", (string)null);
+                });
+
+            modelBuilder.Entity("ChatReadMarker", b =>
+                {
+                    b.Property<long>("UserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("Conversation")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("conversation");
+
+                    b.Property<long>("LastReadMessageID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_read_message_id");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserID", "Conversation");
+
+                    b.HasIndex("UpdatedAt")
+                        .HasDatabaseName("ix_chat_read_markers_updated_at");
+
+                    b.ToTable("chat_read_markers", (string)null);
+                });
+
             modelBuilder.Entity("Client", b =>
                 {
                     b.Property<long>("ID")
@@ -339,53 +569,76 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("client_builds", (string)null);
                 });
 
-            modelBuilder.Entity("ConnectionOutcome", b =>
+            modelBuilder.Entity("ConnectionReport", b =>
                 {
-                    b.Property<int>("DayOfYear")
+                    b.Property<long>("ID")
                         .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ID"));
+
+                    b.Property<int>("Attempt")
                         .HasColumnType("integer")
-                        .HasColumnName("day_of_year");
+                        .HasColumnName("attempt");
 
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("DayOfYear"));
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
 
-                    b.Property<int?>("FailedCount")
-                        .HasColumnType("integer")
-                        .HasColumnName("failed_count");
-
-                    b.Property<int?>("Ipv4Count")
-                        .HasColumnType("integer")
-                        .HasColumnName("ipv4_count");
-
-                    b.Property<int?>("Ipv6Count")
-                        .HasColumnType("integer")
-                        .HasColumnName("ipv6_count");
-
-                    b.Property<int?>("SuccessCount")
-                        .HasColumnType("integer")
-                        .HasColumnName("success_count");
-
-                    b.HasKey("DayOfYear");
-
-                    b.ToTable("connection_outcomes", (string)null);
-                });
-
-            modelBuilder.Entity("DailyStat", b =>
-                {
-                    b.Property<int>("DayOfYear")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasColumnName("day_of_year");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("DayOfYear"));
-
-                    b.Property<string>("Stats")
+                    b.Property<string>("Events")
                         .IsRequired()
-                        .HasColumnType("longtext")
-                        .HasColumnName("stats_structure");
+                        .HasColumnType("text")
+                        .HasColumnName("events");
 
-                    b.HasKey("DayOfYear");
+                    b.Property<int>("IpVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("ip_version");
 
-                    b.ToTable("daily_stats", (string)null);
+                    b.Property<long>("LobbyID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("outcome");
+
+                    b.Property<long>("ReporterID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<long>("TargetUserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("target_user_id");
+
+                    b.Property<string>("Transport")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("transport");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("LobbyID")
+                        .HasDatabaseName("ix_connection_reports_lobby_id");
+
+                    b.HasIndex("UpdatedAt")
+                        .HasDatabaseName("ix_connection_reports_updated_at");
+
+                    b.HasIndex("TargetUserID", "UpdatedAt")
+                        .HasDatabaseName("ix_connection_reports_target_updated_at");
+
+                    b.HasIndex("ReporterID", "LobbyID", "TargetUserID", "Attempt")
+                        .IsUnique()
+                        .HasDatabaseName("ux_connection_reports_reporter_lobby_target_attempt");
+
+                    b.ToTable("connection_reports", (string)null);
                 });
 
             modelBuilder.Entity("Device", b =>
@@ -442,21 +695,6 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("devices", (string)null);
                 });
 
-            modelBuilder.Entity("FriendEntry", b =>
-                {
-                    b.Property<long>("UserId1")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id_1");
-
-                    b.Property<long>("UserId2")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id_2");
-
-                    b.HasKey("UserId1", "UserId2");
-
-                    b.ToTable("friends", (string)null);
-                });
-
             modelBuilder.Entity("FriendRequest", b =>
                 {
                     b.Property<long>("FromUserId")
@@ -499,6 +737,63 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasDatabaseName("ix_friendships_user_id_high");
 
                     b.ToTable("friendships", (string)null);
+                });
+
+            modelBuilder.Entity("GameSessionRow", b =>
+                {
+                    b.Property<long>("UserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("SessionType")
+                        .HasColumnType("integer")
+                        .HasColumnName("session_type");
+
+                    b.Property<int>("AnticheatID")
+                        .HasColumnType("integer")
+                        .HasColumnName("anticheat_id");
+
+                    b.Property<string>("AuthorizationID")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("authorization_id");
+
+                    b.Property<string>("ClientID")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("client_id");
+
+                    b.Property<long?>("ExeCrc")
+                        .HasColumnType("bigint")
+                        .HasColumnName("exe_crc");
+
+                    b.Property<string>("Game")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("game");
+
+                    b.Property<long?>("IniCrc")
+                        .HasColumnType("bigint")
+                        .HasColumnName("ini_crc");
+
+                    b.Property<long?>("MachineID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("machine_id");
+
+                    b.Property<DateTime>("RegisteredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("registered_at");
+
+                    b.HasKey("UserID", "SessionType");
+
+                    b.HasIndex("AuthorizationID")
+                        .HasDatabaseName("ix_game_sessions_authorization_id");
+
+                    b.HasIndex("MachineID");
+
+                    b.ToTable("game_sessions", (string)null);
                 });
 
             modelBuilder.Entity("GenOnlineService.Identity.DataProtectionKeyRow", b =>
@@ -1543,6 +1838,104 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("player_ratings", (string)null);
                 });
 
+            modelBuilder.Entity("PlayerReport", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ID"));
+
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("category");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Evidence")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("evidence");
+
+                    b.Property<long?>("LobbyID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<long?>("MatchID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<long?>("MessageID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("message_id");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("reason");
+
+                    b.Property<long>("ReportedUserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reported_user_id");
+
+                    b.Property<long>("ReporterID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<string>("ResolutionNote")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("resolution_note");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at");
+
+                    b.Property<long?>("ResolvedByID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("resolved_by_id");
+
+                    b.Property<string>("ResolvedByKind")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("resolved_by_kind");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("status");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_player_reports_case");
+
+                    b.HasIndex("MatchID")
+                        .HasDatabaseName("ix_player_reports_match");
+
+                    b.HasIndex("ReportedUserID", "CreatedAt")
+                        .HasDatabaseName("ix_player_reports_reported_user_created_at");
+
+                    b.HasIndex("ReporterID", "MessageID")
+                        .IsUnique()
+                        .HasDatabaseName("ux_player_reports_reporter_message");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_player_reports_status_created_at");
+
+                    b.ToTable("player_reports", (string)null);
+                });
+
             modelBuilder.Entity("SanctionEvidence", b =>
                 {
                     b.Property<long>("ID")
@@ -1772,9 +2165,6 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
-                    b.Property<string>("DisplayName")
-                        .HasColumnType("text");
-
                     b.Property<string>("Email")
                         .HasMaxLength(254)
                         .HasColumnType("character varying(254)")
@@ -1801,12 +2191,6 @@ namespace GenOnlineService.Migrations.Postgres
 
                     b.Property<bool>("IsBanned")
                         .HasColumnType("boolean");
-
-                    b.Property<string>("LastIPAddress")
-                        .HasColumnType("text");
-
-                    b.Property<DateTime>("LastLogin")
-                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("LastSignInAt")
                         .HasColumnType("timestamp with time zone")
@@ -2112,6 +2496,20 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasForeignKey("ClientDbID")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("GameSessionRow", b =>
+                {
+                    b.HasOne("OpenIddict.EntityFrameworkCore.Models.OpenIddictEntityFrameworkCoreAuthorization", null)
+                        .WithMany()
+                        .HasForeignKey("AuthorizationID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Machine", null)
+                        .WithMany()
+                        .HasForeignKey("MachineID")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Machine", b =>

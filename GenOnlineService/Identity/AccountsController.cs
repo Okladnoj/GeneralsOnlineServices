@@ -597,6 +597,8 @@ namespace GenOnlineService.Identity
 				return LocalRedirect(target);
 			}
 
+			Realtime.Result<Realtime.Empty> chosen = await m_names.ChooseAsync(user.ID, displayName);
+
 			NameSuggestion.Clear(HttpContext);
 			User? renamed = await m_users.FindByIdAsync(user.ID.ToString(CultureInfo.InvariantCulture));
 			if (renamed != null)

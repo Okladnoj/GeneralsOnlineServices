@@ -23,5 +23,7 @@ namespace GenOnlineService.Rules
 	{
 		public const string SignIn = "sign_in";
 		public const string GameSession = "game_session";
+		public const string LobbyJoin = "lobby_join";
+		public const string MatchResult = "match_result";
 	}
 }

@@ -21,10 +21,52 @@ using System.Reflection;
 
 namespace GenOnlineService.Realtime
 {
+	public static class RealtimeGroups
+	{
+		public const string LobbyList = "lobby-list";
+
+		public static string User(Int64 userID) => $"user:{userID}";
+		public static string UserGame(Int64 userID) => $"user:{userID}:game";
+
+		// The one connection of a user and session type, a newer connection supersedes the older one
+		public static string UserSession(Int64 userID, EUserSessionType sessionType) => sessionType switch
+		{
+			EUserSessionType.GameLauncher => $"user:{userID}:launcher",
+			EUserSessionType.ChatClient => $"user:{userID}:chat",
+			_ => UserGame(userID),
+		};
+
+		public static string Channel(Int64 channelID) => $"channel:{channelID}";
+		public static string Lobby(Int64 lobbyID) => $"lobby:{lobbyID}";
+	}
 
 	// Sends server events from anywhere in the service, only through SignalR users and groups so a backplane carries them to every copy
 	public static class RealtimeOut
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(RealtimeOut));
+		private static readonly IRealtimeClient s_nullClient = NullRealtimeClient.Create();
+		private static IHubContext<RealtimeHub, IRealtimeClient>? s_hub;
+
+		public static void Initialize(IHubContext<RealtimeHub, IRealtimeClient> hub)
+		{
+			s_hub = hub;
+		}
+
+		public static IRealtimeClient All => s_hub?.Clients.All ?? s_nullClient;
+		public static IRealtimeClient Group(string group) => s_hub?.Clients.Group(group) ?? s_nullClient;
+		public static IRealtimeClient Groups(IReadOnlyList<string> groups) => groups.Count == 0 ? s_nullClient : s_hub?.Clients.Groups(groups) ?? s_nullClient;
+
+		// The excluded connection ids come from this copy's sessions, so chat uses it only with backplane none and RealtimeFanout otherwise
+		public static IRealtimeClient GroupExcept(string group, IReadOnlyList<string> excludedConnectionIDs) => s_hub?.Clients.GroupExcept(group, excludedConnectionIDs) ?? s_nullClient;
+
+		// Every connection of the user on any copy through the user group, which a connection joins just before Ready so Ready stays the first event
+		public static IRealtimeClient User(Int64 userID) => Group(RealtimeGroups.User(userID));
+		public static IRealtimeClient Users(IEnumerable<Int64> userIDs) => Groups(userIDs.Distinct().Select(RealtimeGroups.User).ToArray());
+		public static IRealtimeClient UserGame(Int64 userID) => Group(RealtimeGroups.UserGame(userID));
+		public static IRealtimeClient Lobby(Int64 lobbyID) => Group(RealtimeGroups.Lobby(lobbyID));
+
+		public static Task AddToGroupAsync(string connectionID, string group) => s_hub?.Groups.AddToGroupAsync(connectionID, group) ?? Task.CompletedTask;
+		public static Task RemoveFromGroupAsync(string connectionID, string group) => s_hub?.Groups.RemoveFromGroupAsync(connectionID, group) ?? Task.CompletedTask;
 
 		// a failed send is only logged
 		public static void Fire(Task send)
@@ -33,7 +75,33 @@ namespace GenOnlineService.Realtime
 			{
 				return;
 			}
+
+			send.ContinueWith(t => s_log.LogWarning(t.Exception, "Realtime send failed"), TaskContinuationOptions.OnlyOnFaulted);
 		}
+
+		public static IRealtimeClient Session(UserSession? session)
+		{
+			return Group(RealtimeGroups.UserSession(session.m_UserID, session.GetSessionType()));
+		}
+	}
+
+	// Names SignalR users by the user id the session principal carries in ClaimTypes.NameIdentifier, the OpenIddict subject
+	public sealed class RealtimeUserIdProvider : IUserIdProvider
+	{
+		public static string Format(Int64 userID) => userID.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+		public string? GetUserId(HubConnectionContext connection)
+		{
+			Int64 userID = RealtimeClaims.UserID(connection.User);
+			return userID > 0 ? Format(userID) : null;
+		}
+	}
+
+	public class NullRealtimeClient : DispatchProxy
+	{
+		public static IRealtimeClient Create() => DispatchProxy.Create<IRealtimeClient, NullRealtimeClient>();
+
+		protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => Task.CompletedTask;
 	}
 
 	public static class RealtimeMembers
@@ -44,10 +112,58 @@ namespace GenOnlineService.Realtime
 			EUserSessionType.ChatClient => ClientType.Chat,
 			_ => ClientType.Game,
 		};
+
+		public static string NameOf(Int64 userID) => WebSocketManager.GetSharedDataForUser(userID)?.m_strDisplayName ?? String.Empty;
+
+		// The tag of an online user; 0 when offline or not known
+		public static int TagOf(Int64 userID) => WebSocketManager.GetSharedDataForUser(userID)?.m_NameTag ?? 0;
+
+		public static PresenceStatus? VisibleStatusOf(Int64 userID)
+		{
+			PresenceStatus? status = WebSocketManager.GetSharedDataForUser(userID)?.PresenceStatus;
+			return status == PresenceStatus.Invisible ? null : status;
+		}
 	}
 
 	// Every role with a tag or a colour shows a badge of its own name, so a role edited in the portal reaches the game
 	public static class RealtimeBadges
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(RealtimeBadges));
+
+		public static IReadOnlyDictionary<string, BadgeDefinition> Definitions(RoleCatalog catalog) =>
+			catalog.Assignable
+				.Where(r => !String.IsNullOrEmpty(r.Tag) || !String.IsNullOrEmpty(r.Color))
+				.ToDictionary(r => r.Name, r => new BadgeDefinition { Text = r.Tag ?? "", Color = r.Color ?? "" }, StringComparer.Ordinal);
+
+		// The game takes the tag and the colour from the first listed badge that has one, so the highest position goes first
+		public static IReadOnlyList<string> ForRoles(IEnumerable<string> roles, RoleCatalog catalog)
+		{
+			IReadOnlyDictionary<string, BadgeDefinition> definitions = Definitions(catalog);
+			return roles.Distinct(StringComparer.Ordinal).Where(definitions.ContainsKey).OrderByDescending(r => catalog.Roles[r].Position).ToArray();
+		}
+
+		// Each copy sends only to its own connections, and one failed send never stops the rest
+		public static void PublishChanges(RoleCatalog before, RoleCatalog after)
+		{
+			IReadOnlyDictionary<string, BadgeDefinition> next = Definitions(after);
+			IReadOnlyDictionary<string, BadgeDefinition> old = Definitions(before);
+			if (old.Count == next.Count && old.All(b => next.TryGetValue(b.Key, out BadgeDefinition? d) && d == b.Value))
+			{
+				return;
+			}
+
+			BadgesUpdateEvent update = new BadgesUpdateEvent { Badges = next };
+			foreach (UserSession session in RealtimeAudience.AllSessions().ToList())
+			{
+				try
+				{
+					RealtimeOut.Fire(RealtimeOut.Session(session).BadgesUpdate(update));
+				}
+				catch (Exception ex)
+				{
+					s_log.LogWarning(ex, "BadgesUpdate for user {UserID} failed", session.m_UserID);
+				}
+			}
+		}
 	}
 }

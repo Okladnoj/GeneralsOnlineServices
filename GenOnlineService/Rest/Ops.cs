@@ -73,6 +73,66 @@ namespace GenOnlineService.Rest
 			m_dbFactory = dbFactory;
 		}
 
+		[AllowAnonymous]
+		[HttpGet("~/-/health")]
+		[HttpHead("~/-/health")]
+		public IActionResult Health()
+		{
+			DateTime started = Program.g_LastStartTime;
+			return RestResults.Ok(new HealthResponse
+			{
+				Version = Compatibility.ServiceVersion,
+				StartedAt = started,
+				UptimeS = (long)Math.Max(0, (DateTime.UtcNow - started).TotalSeconds)
+			});
+		}
+
+		[AllowAnonymous]
+		[HttpGet("~/-/liveness")]
+		public IActionResult Liveness() => RestResults.Ok(new ProbeResponse());
+
+		// Ready while the database answers, with Realtime:failover only on the lease holder and the handover target
+		[AllowAnonymous]
+		[HttpGet("~/-/readiness")]
+		public async Task<IActionResult> Readiness()
+		{
+			if (!GenOnlineService.Failover.RealtimeFailover.Serving)
+			{
+				return RestResults.Fail(RestCodes.ServiceUnavailable, new { What = GenOnlineService.Failover.RealtimeFailover.StandbyWhat });
+			}
+			return await DatabaseAnswers() ? RestResults.Ok(new ProbeResponse()) : RestResults.Fail(RestCodes.ServiceUnavailable, new { What = "database" });
+		}
+
+		[Authorize(Policy = PermissionPolicies.Prefix + Permissions.OpsDatabase)]
+		[HttpGet("~/-/database")]
+		public async Task<IActionResult> DatabaseState() => RestResults.Ok(new DatabaseStateResponse { Ok = await DatabaseAnswers() });
+
+		[Authorize(Policy = PermissionPolicies.Prefix + Permissions.ServerStats)]
+		[HttpGet("~/-/self_check/version")]
+		public async Task<IActionResult> VersionSelfCheck()
+		{
+			var clients = new List<ClientCheck>();
+			foreach (RegisteredClient client in ClientRegistry.All.Where(c => c.Enabled && c.Kind == ClientKinds.Game).OrderBy(c => c.ClientID, StringComparer.Ordinal))
+			{
+				bool ok;
+				try
+				{
+					// A client without a minimum accepts every version, the lowest CalVer stands for any
+					var result = await Compatibility.CheckAsync(client.ClientID, client.MinVersion ?? "2000.1.0");
+					ok = result.Ok && result.Data!.Compatible;
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "Version self check failed for client {ClientId}", client.ClientID);
+					ok = false;
+				}
+				clients.Add(new ClientCheck { ClientId = client.ClientID, Ok = ok });
+			}
+
+			// no game client to check is a failed check, not a pass
+			return RestResults.Ok(new VersionSelfCheckResponse { Ok = clients.Count > 0 && clients.All(c => c.Ok), Clients = clients });
+		}
+
 		private async Task<bool> DatabaseAnswers()
 		{
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);

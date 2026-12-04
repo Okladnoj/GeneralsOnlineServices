@@ -57,4 +57,84 @@ namespace GenOnlineService.Rest
 		public string? Document { get; init; }
 		public string? Version { get; init; }
 	}
+
+	public sealed class AgreementsController : ApiControllerBase
+	{
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+		private readonly AgreementsSettings m_settings;
+
+		public AgreementsController(IDbContextFactory<AppDbContext> dbFactory, AccountsSettings accounts, IAuthorizationService authorization) : base(authorization)
+		{
+			m_dbFactory = dbFactory;
+			m_settings = accounts.Agreements;
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Lists the agreements of the caller: the versions in force, the versions agreed and what is owed.")]
+		[ProducesResponseType<AgreementsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/me/agreements")]
+		public async Task<IActionResult> Get()
+		{
+			return ApiResults.Ok(await StateAsync(m_dbFactory, m_settings, Me, HttpContext.RequestAborted));
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Agrees to the version in force of one document for the caller.")]
+		[ProducesResponseType(StatusCodes.Status204NoContent)]
+		[ApiRequestBody(typeof(AcceptAgreementRequest))]
+		[HttpPost("~/api/v1/me/agreements")]
+		public async Task<IActionResult> Accept()
+		{
+			(AcceptAgreementRequest? body, Failure? malformed) = await ReadBodyAsync<AcceptAgreementRequest>();
+			if (malformed is Failure broken)
+			{
+				return ApiResults.Fail(broken);
+			}
+
+			AgreementDocument? document = m_settings.Find(body?.Document);
+			if (document == null || !document.Required)
+			{
+				return ApiResults.Fail(Result.Invalid("document"));
+			}
+			// only the version in force: a page loaded before a new version was published cannot agree to the old one
+			if (body!.Version != document.Version)
+			{
+				return ApiResults.Fail(Result.Invalid("version"));
+			}
+
+			await Agreements.AcceptAsync(m_dbFactory, m_settings, Me, document.Name, document.Version!, ModerationSources.Api);
+			return NoContent();
+		}
+
+		public static async Task<AgreementsResponse> StateAsync(IDbContextFactory<AppDbContext> dbFactory, AgreementsSettings settings, Int64 userID, CancellationToken cancellationToken = default)
+		{
+			if (!settings.Any)
+			{
+				return new AgreementsResponse { PrivacyUrl = settings.PrivacyUrl };
+			}
+
+			Dictionary<string, UserAgreement> latest;
+			IReadOnlyList<AgreementDocument> owed;
+			await using (AppDbContext db = await dbFactory.CreateDbContextAsync(cancellationToken))
+			{
+				latest = await Agreements.LatestAsync(db, userID, cancellationToken);
+				owed = await Agreements.OwedAsync(db, settings, userID, cancellationToken);
+			}
+
+			return new AgreementsResponse
+			{
+				Documents = settings.Required.Select(d => new AgreementDocumentState
+				{
+					Document = d.Name,
+					Version = d.Version!,
+					Date = d.Date?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+					Url = d.Url!,
+					Agreed = latest.TryGetValue(d.Name, out UserAgreement? agreed) ? new AgreedVersion { Version = agreed.Version, AgreedAt = agreed.AgreedAt } : null,
+					Owed = owed.Contains(d)
+				}).ToList(),
+				PrivacyUrl = settings.PrivacyUrl,
+				Owed = owed.Select(d => d.Name).ToList()
+			};
+		}
+	}
 }

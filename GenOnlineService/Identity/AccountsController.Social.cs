@@ -108,6 +108,23 @@ namespace GenOnlineService.Identity
 		private string RequestMeta(string textKey, DateTime? at)
 			=> WebUtility.HtmlEncode(T(textKey)) + (at is DateTime day && day > DateTime.UnixEpoch ? " · " + WebUtility.HtmlEncode(Day(day)) : String.Empty);
 
+		[HttpPost("~" + FriendsPath + "/accept")]
+		public Task<IActionResult> FriendsAccept([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user => SocialRow(id, target => SocialActions.AcceptFriendRequestAsync(Db, user.ID, target), "accepted"));
+
+		[HttpPost("~" + FriendsPath + "/decline")]
+		public Task<IActionResult> FriendsDecline([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user => SocialRow(id, target => SocialActions.DeleteFriendRequestAsync(Db, user.ID, target), "declined"));
+
+		[HttpPost("~" + FriendsPath + "/cancel")]
+		public Task<IActionResult> FriendsCancel([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user => SocialRow(id, target => SocialActions.DeleteFriendRequestAsync(Db, user.ID, target), "cancelled"));
+
+		[HttpPost("~" + FriendsPath + "/remove")]
+		public Task<IActionResult> FriendsRemove([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user => SocialRow(id, target => SocialActions.RemoveFriendAsync(Db, user.ID, target), "removed"));
+
+		// Shares the add limit: it takes any id, so otherwise it would answer whether a player with that id exists.
+		[HttpPost("~" + FriendsPath + "/block")]
+		public Task<IActionResult> FriendsBlock([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user =>
+			SocialTryConsume(user) ? SocialRow(id, target => SocialActions.BlockAsync(Db, user.ID, target), "blocked", refused: "neutral") : Task.FromResult("toomany"));
+
 		private string PresenceOf(FriendMember friend)
 		{
 			if (!friend.Online)
@@ -123,5 +140,8 @@ namespace GenOnlineService.Identity
 			};
 			return PortalLook.Presence(T(key), online: true);
 		}
+
+		[HttpPost("~" + BlockedPath + "/remove")]
+		public Task<IActionResult> BlockedRemove([FromForm(Name = UserField)] string? id) => SocialPost(BlockedPath, user => SocialRow(id, target => SocialActions.UnblockAsync(Db, user.ID, target), "unblocked"));
 	}
 }

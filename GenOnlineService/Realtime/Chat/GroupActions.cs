@@ -1,0 +1,208 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Api;
+using Microsoft.EntityFrameworkCore;
+
+namespace GenOnlineService.Realtime
+{
+	// Who acts on a group: the caller, the audit actor, and whether the caller holds groups.manage
+	public sealed record GroupCaller(Int64 Me, Database.ModerationActor Actor, bool Manage);
+
+	public static class GroupActions
+	{
+		// Membership changes of one group run one at a time on this copy, so the size limit and the rank checks hold
+		private static readonly SemaphoreSlim[] s_groupLocks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+		public static async Task<Result<CreateGroupResponse>> CreateAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, CreateGroupRequest request)
+		{
+
+			Int64 me = caller.Me;
+			if (!IsValidGroupName(request.Name))
+			{
+				return Result.Invalid("name");
+			}
+
+			Int64[] invited = (request.UserIds ?? []).Where(id => id != me).Distinct().ToArray();
+			if (invited.Length == 0)
+			{
+				return Result.Invalid("user_ids");
+			}
+			if (invited.Length + 1 > RealtimeHub.GroupMaxMembers)
+			{
+				return Result.Fail(ErrorCodes.GroupFull, new { Max = RealtimeHub.GroupMaxMembers });
+			}
+
+			Database.GroupInfo group;
+			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+			{
+				Failure? refused = await CheckInviteesAsync(db, me, invited);
+				if (refused != null)
+				{
+					return refused.Value;
+				}
+
+				group = await Database.Chat.CreateGroup(db, me, request.Name, invited);
+				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
+			}
+			return Result.Success(new CreateGroupResponse { GroupId = group.Group.ID });
+		}
+
+		public static async Task<Result<Empty>> AddMembersAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, Int64 groupID, AddGroupMembersRequest request)
+		{
+			Int64 me = caller.Me;
+			Int64[] requested = (request.UserIds ?? []).Where(id => id != me).Distinct().ToArray();
+			if (requested.Length == 0)
+			{
+				return Result.Invalid("user_ids");
+			}
+
+			Database.GroupInfo group;
+			Int64[] added;
+			Dictionary<long, (string Name, int Tag)> names;
+			SemaphoreSlim gate = GroupLock(groupID);
+			await gate.WaitAsync();
+			return Result.Success();
+		}
+
+		// The caller's own id leaves the group, another member's id is a removal: by the owner of a friend chat, by rank in a clan
+		public static async Task<Result<Empty>> RemoveMemberAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, Int64 groupID, Int64 userID)
+		{
+			if (userID == caller.Me)
+			{
+				return await LeaveAsync(dbFactory, caller, groupID);
+			}
+
+			Database.GroupInfo? remaining;
+			GroupKind kind;
+			List<long> invitees = new();
+			Dictionary<long, (string Name, int Tag)> names;
+			SemaphoreSlim gate = GroupLock(groupID);
+			await gate.WaitAsync();
+			return Result.Success();
+		}
+
+		// The rank rules of removing another member, null when the caller may. groups.manage kicks in any clan without being a member.
+		internal static Failure? CheckKick(Database.GroupInfo group, GroupCaller caller, Int64 targetID)
+		{
+			if (group.Group.Kind == GroupKind.Staff)
+			{
+				if (!caller.Manage)
+				{
+					return Result.Forbidden(Permissions.GroupsManage);
+				}
+				return group.MemberIDs.Contains(targetID) ? null : Result.NotFound("user");
+			}
+
+			bool clan = group.Group.Kind == GroupKind.Clan;
+			if (!(clan && caller.Manage) && !group.MemberIDs.Contains(caller.Me))
+			{
+				return Result.Fail(ErrorCodes.GroupNotMember);
+			}
+			if (!group.MemberIDs.Contains(targetID))
+			{
+				return Result.NotFound("user");
+			}
+			if (clan)
+			{
+				GroupRank actor = group.RankOf(caller.Me);
+				return caller.Manage || GroupRules.CanKick(actor, group.RankOf(targetID)) ? null : GroupRules.KickRefusal(actor);
+			}
+			return group.Group.OwnerID == caller.Me ? null : Result.Fail(ErrorCodes.GroupNotOwner);
+		}
+
+		public static async Task<Result<Empty>> RenameAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, Int64 groupID, RenameGroupRequest request)
+		{
+			if (!request.Name.HasValue || !IsValidGroupName(request.Name.Value))
+			{
+				return Result.Invalid("name");
+			}
+
+			Int64 me = caller.Me;
+			Database.GroupInfo? group;
+			Dictionary<long, (string Name, int Tag)> names;
+			SemaphoreSlim gate = GroupLock(groupID);
+			await gate.WaitAsync();
+			return Result.Success();
+		}
+
+		private static async Task<Result<Empty>> LeaveAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, Int64 groupID)
+		{
+			Int64 me = caller.Me;
+			Database.GroupLeaveResult result;
+			GroupKind kind;
+			List<long> invitees = new();
+			Dictionary<long, (string Name, int Tag)> names;
+			SemaphoreSlim gate = GroupLock(groupID);
+			await gate.WaitAsync();
+			return Result.Success();
+		}
+
+		// The one who went hears GroupRemoved unless a linked role still keeps them in a staff group, everyone left hears the update
+		private static async Task AnnounceDepartureAsync(Int64 groupID, Int64 userID, GroupRemovedReason reason, Database.GroupInfo? remaining, IReadOnlyDictionary<long, (string Name, int Tag)> names)
+		{
+		}
+
+		private static async Task<GroupKind> KindOfAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 groupID)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			return await db.ChatGroups.AsNoTracking().Where(g => g.ID == groupID).Select(g => g.Kind).FirstOrDefaultAsync();
+		}
+
+		// a block is reported before a missing friendship
+		internal static async Task<Failure?> CheckInviteesAsync(AppDbContext db, Int64 me, IReadOnlyCollection<Int64> invitees)
+		{
+			HashSet<long> blocked = await RealtimeHub.BlockedEitherWayAsync(db, me);
+			HashSet<long> friends = await Database.Social.GetFriends(db, me);
+			return CheckInvitees(blocked, friends, invitees);
+		}
+
+		internal static Failure? CheckInvitees(HashSet<long> blocked, HashSet<long> friends, IReadOnlyCollection<long> invitees)
+		{
+			if (invitees.Any(blocked.Contains))
+			{
+				return Result.Fail(ErrorCodes.SocialBlocked);
+			}
+			return invitees.All(friends.Contains) ? null : Result.Fail(ErrorCodes.ChatNotFriends);
+		}
+
+		// null means no name
+		internal static bool IsValidGroupName(string? name)
+		{
+			if (name == null)
+			{
+				return true;
+			}
+
+			return name.Length >= 1 && name.Length <= Database.Chat.MaximumGroupNameLength
+				&& !String.IsNullOrWhiteSpace(name)
+				&& !name.Any(Char.IsControl)
+				&& String.Equals(TextSanitizer.Clean(name, Database.Chat.MaximumGroupNameLength), name, StringComparison.Ordinal);
+		}
+
+		internal static SemaphoreSlim GroupLock(Int64 groupID) => s_groupLocks[(int)((UInt64)groupID % (UInt64)s_groupLocks.Length)];
+	}
+
+	// Every clan and staff group change leaves an audit row, ids and rank words only
+	internal static class GroupAudit
+	{
+		public static Task LogAsync(AppDbContext db, Database.ModerationActor actor, string action, Int64 groupID, object? details = null) =>
+			Database.Moderation.LogAction(db, actor, action, AuditTargetKinds.Group, groupID, null, details);
+	}
+}

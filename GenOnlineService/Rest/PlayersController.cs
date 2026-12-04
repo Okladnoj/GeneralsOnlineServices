@@ -109,4 +109,49 @@ namespace GenOnlineService.Rest
 			return (total, page);
 		}
 	}
+
+	public sealed class PlayersController : ApiControllerBase
+	{
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+
+		public PlayersController(IDbContextFactory<AppDbContext> dbFactory, IAuthorizationService authorization) : base(authorization)
+		{
+			m_dbFactory = dbFactory;
+		}
+
+		[EndpointSummary("Lists connected players or searches players by name.")]
+		[ProducesResponseType<PlayerListResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/players")]
+		public async Task<IActionResult> List()
+		{
+			(PlayerListArgs args, Failure? failure) = PlayerArgs.ReadList(Request.Query);
+			return RestResults.Fail(failure.Value);
+		}
+
+		// Up to 100 players in one bulk read of the caller's game; unknown ids are left out
+		[EndpointSummary("Reads the stats of several players.")]
+		[ApiQueryParameter("game", "string", "The game of the stats, the caller's game by default.", Enum = new[] { "zerohour", "generals" })]
+		[ProducesResponseType<PlayerStatsBatchResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/players/stats")]
+		public async Task<IActionResult> GetStatsBatch([FromQuery] string? ids)
+		{
+			(IReadOnlyList<long> userIDs, Failure? failure) = PlayerArgs.ReadIds(ids);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+			(string? game, Failure? gameFailure) = LeaderboardArgs.ReadCallerGame(this);
+			if (gameFailure != null)
+			{
+				return RestResults.Fail(gameFailure.Value);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync(HttpContext.RequestAborted);
+			Dictionary<long, PlayerStats> found = await Database.UserStats.GetPlayerStatsBulk(db, userIDs.ToList(), game!);
+			return RestResults.Ok(new PlayerStatsBatchResponse
+			{
+				Stats = userIDs.Where(found.ContainsKey).Select(userID => PlayerStatsResponse.Of(found[userID])).ToArray()
+			});
+		}
+	}
 }

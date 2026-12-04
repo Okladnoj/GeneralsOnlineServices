@@ -20,6 +20,64 @@ namespace GenOnlineService.Realtime
 {
 	public interface IRealtimeClient
 	{
+		Task Ready(ReadyEvent e);
+		Task BadgesUpdate(BadgesUpdateEvent e);
+		Task FeaturesUpdate(FeaturesUpdateEvent e);
+		Task PermissionsUpdate(PermissionsUpdateEvent e);
+		Task ChatFilterUpdate(ChatFilterUpdateEvent e);
+		Task MotdUpdate(MotdUpdateEvent e);
+		Task ChannelsUpdate(ChannelsUpdateEvent e);
 		Task Notice(NoticeEvent e);
+		Task ModerationNotice(ModerationNoticeEvent e);
+		Task ServerSwitching(ServerSwitchingEvent e);
+
+		Task ChannelMembers(ChannelMembersEvent e);
+		Task MemberAdd(MemberAddEvent e);
+		Task MemberRemove(MemberRemoveEvent e);
+		Task MemberUpdate(MemberUpdateEvent e);
+		Task ChannelHistory(ChannelHistoryEvent e);
+		Task MessageCreate(Message e);
+		Task MessageDelete(MessageRefEvent e);
+		Task MentionCreate(MentionCreateEvent e);
+		Task Conversations(ConversationsEvent e);
+		Task ReadMarker(ReadMarkerEvent e);
+		Task GroupCreate(GroupEvent e);
+		Task GroupUpdate(GroupEvent e);
+		Task GroupRemoved(GroupRemovedEvent e);
+		Task GroupInviteCreate(GroupInviteCreateEvent e);
+		Task GroupInviteRemove(GroupInviteRemoveEvent e);
+
+		Task LobbyListUpsert(LobbyListUpsertEvent e);
+		Task LobbyListRemove(LobbyIdEvent e);
+		Task LobbyState(LobbyStateEvent e);
+		Task LobbyLeft(LobbyLeftEvent e);
+		Task LobbyMemberMute(LobbyMemberMuteEvent e);
+		Task LobbyHealth(LobbyHealthEvent e);
+		Task LobbyInvite(LobbyInviteEvent e);
+		Task CountdownStarted(CountdownStartedEvent e);
+		Task CountdownCancelled(CountdownCancelledEvent e);
+		Task GameStart(GameStartEvent e);
+
+		Task MatchmakingStatus(MatchmakingStatusEvent e);
+		Task MatchFound(MatchFoundEvent e);
+		Task MatchSetupProgress(MatchSetupProgressEvent e);
+		Task MatchStart(LobbyIdEvent e);
+		Task MatchRequeue(MatchRequeueEvent e);
+
+		Task Friends(FriendsEvent e);
+		Task FriendRequestReceived(FriendRequestReceivedEvent e);
+		Task FriendRequestAccepted(FriendRequestAcceptedEvent e);
+		Task FriendRemoved(UserIdEvent e);
+		Task FriendPresence(FriendPresenceEvent e);
+
+		Task StartSignalling(StartSignallingEvent e);
+		Task DisconnectPeer(DisconnectPeerEvent e);
+		Task Signal(RelayEvent e);
+		Task MeshCheckRequest(MeshCheckRequestEvent e);
+		Task MeshCheckResult(MeshCheckResultEvent e);
+		Task AnticheatRegister(AnticheatPeerEvent e);
+		Task AnticheatDeregister(AnticheatPeerEvent e);
+		Task ProbeRequest(ProbeRequestEvent e);
+		Task ModuleScanRequest(ModuleScanRequestEvent e);
 	}
 }

@@ -40,6 +40,46 @@ namespace GenOnlineService.Rest
 
 		protected ApiTokenSettings Settings { get; }
 
+		protected Int64 Me => RealtimeClaims.UserID(User);
+
+		protected ApiTokenActor Actor => ApiTokenActor.User(Me);
+
+		protected IActionResult? RequireWebSession()
+		{
+			return ApiTokenAdmin.CallerOf(User) == ApiTokenCallers.WebSession ? null : RestResults.Fail(Result.Forbidden(Permissions.TokensManage));
+		}
+
+		protected static async Task<IActionResult> Answer(Func<Task<IActionResult>> action)
+		{
+			try
+			{
+				return await action();
+			}
+			catch (ApiTokenAdminException ex)
+			{
+				return RestResults.Fail(ex.Failure);
+			}
+		}
+
+		protected async Task<(T? Body, Failure? Failure)> ReadBodyAsync<T>() where T : class
+		{
+			try
+			{
+				using StreamReader reader = new StreamReader(Request.Body);
+				string text = await reader.ReadToEndAsync();
+				if (String.IsNullOrWhiteSpace(text))
+				{
+					return (null, null);
+				}
+				return (JsonSerializer.Deserialize<T>(text, ApiResults.Json), null);
+			}
+			catch (JsonException ex)
+			{
+				string field = ex.Path is string path && path.StartsWith("$.", StringComparison.Ordinal) ? path.Substring(2) : "body";
+				return (null, Result.Invalid(field));
+			}
+		}
+
 		protected string? QueryValue(string name) => Request.Query.TryGetValue(name, out var value) ? value.ToString() : null;
 
 		protected static PersonalAccessTokenInfo InfoOf(ApiToken token) => new PersonalAccessTokenInfo
@@ -74,5 +114,67 @@ namespace GenOnlineService.Rest
 
 		private static IReadOnlyList<string> AllowedIPsOf(ApiToken token) =>
 			String.IsNullOrWhiteSpace(token.AllowedIPs) ? [] : token.AllowedIPs.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+		protected async Task<IActionResult> ListTokens(AppDbContext db, ApiTokenOwner owner)
+		{
+			(OffsetPage page, Failure? badPage) = Paging.ReadOffset(Request);
+			if (badPage != null)
+			{
+				return RestResults.Fail(badPage.Value);
+			}
+
+			IQueryable<ApiToken> query = ApiTokenAdmin.OwnedBy(db.ApiTokens.AsNoTracking(), owner);
+			int total = await query.CountAsync();
+			List<ApiToken> tokens = await query.OrderByDescending(t => t.ID).Skip(page.Skip).Take(page.PerPage).ToListAsync();
+			Paging.WriteOffsetHeaders(HttpContext, page, total);
+			return RestResults.Ok(new PersonalAccessTokensResponse { PersonalAccessTokens = tokens.Select(InfoOf).ToList() });
+		}
+
+		// Privileged scopes stay CLI only
+		protected async Task<IActionResult> MintToken(AppDbContext db, ApiTokenOwner owner)
+		{
+			(CreatePersonalAccessTokenRequest? body, Failure? malformed) = await ReadBodyAsync<CreatePersonalAccessTokenRequest>();
+			if (malformed != null)
+			{
+				return RestResults.Fail(malformed.Value);
+			}
+
+			body ??= new CreatePersonalAccessTokenRequest();
+			List<string> scopes = ApiTokenFormat.ParseScopes(String.Join(' ', body.Scopes ?? []));
+			string? allowedIPs = body.AllowedIps is { Count: > 0 } ips ? String.Join(',', ips) : null;
+
+			return await Answer(async () =>
+			{
+				(ApiToken token, string secret) = await ApiTokenAdmin.Mint(db, Settings, Actor, owner, (body.Name ?? String.Empty).Trim(), scopes, allowedIPs,
+					() => ApiTokenAdmin.ParseExpiresAt(body.ExpiresAt), bFromHost: false);
+				// Other instances follow on the reconcile tick
+				await ApiTokenCache.Reload(db);
+				return RestResults.Created(CreatedOf(token, secret));
+			});
+		}
+
+		// ?overlap_minutes= (0 to 1440, default 0) keeps the old token working that long; ?expires_at= replaces the old lifetime
+		protected async Task<IActionResult> RotateToken(AppDbContext db, ApiToken old)
+		{
+			return await Answer(async () =>
+			{
+				(ApiToken token, string secret) = await ApiTokenAdmin.Rotate(db, Settings, Actor, old,
+					() => ApiTokenAdmin.CheckOverlap(QueryValue("overlap_minutes")),
+					() => QueryValue("expires_at") is string text ? ApiTokenAdmin.ParseExpiresAt(text) : null, bFromHost: false);
+				await ApiTokenCache.Reload(db);
+				return RestResults.Created(CreatedOf(token, secret));
+			});
+		}
+
+		// 204 also for a token revoked before, which changes nothing
+		protected async Task<IActionResult> RevokeToken(AppDbContext db, ApiToken token)
+		{
+			return await Answer(async () =>
+			{
+				await ApiTokenAdmin.Revoke(db, Actor, token, String.Empty);
+				await ApiTokenCache.Reload(db);
+				return NoContent();
+			});
+		}
 	}
 }

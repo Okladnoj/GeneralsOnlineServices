@@ -35,6 +35,17 @@ namespace GenOnlineService.Tests
 {
 	public class RenameTests
 	{
+		// The plugin's key: Bob, BOB and B0b are one name, so are look-alike letters from other scripts
+		// REST staff actions are audited as api, the realtime hub keeps realtime
+		private static object? Param(Failure failure, string name)
+		{
+			JsonElement element = JsonSerializer.SerializeToElement(failure.Params, ApiResults.Json);
+			if (!element.TryGetProperty(name, out JsonElement value))
+			{
+				return null;
+			}
+			return value.ValueKind == JsonValueKind.Number ? value.GetInt32() : value.GetString();
+		}
 
 		[Fact]
 		public void StaffRenameFollowsTheRankRule()

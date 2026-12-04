@@ -79,6 +79,21 @@ namespace GenOnlineService.Rest
 			m_dbFactory = dbFactory;
 		}
 
+		[EndpointSummary("Removes every role of a player.")]
+		[ProducesResponseType(StatusCodes.Status204NoContent)]
+		[HttpDelete("~/api/v1/players/{id:long}/roles")]
+		public async Task<IActionResult> Delete(long id)
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, id))
+			{
+				return RestResults.NotFound("user");
+			}
+
+			Failure? failure = await SetLocalRoles(db, id, []);
+			return failure != null ? RestResults.Fail(failure.Value) : new NoContentResult();
+		}
+
 		// Revokes one local role; a role held only through a sign-in provider follows its sign-ins and is refused
 		[AllowSignInCookie]
 		[EndpointSummary("Revokes one role of a player.")]
@@ -89,6 +104,10 @@ namespace GenOnlineService.Rest
 			string name = role.ToLowerInvariant();
 
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, id))
+			{
+				return RestResults.NotFound("user");
+			}
 			return new NoContentResult();
 		}
 

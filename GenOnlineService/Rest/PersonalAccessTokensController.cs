@@ -27,5 +27,75 @@ namespace GenOnlineService.Rest
 		public PersonalAccessTokensController(IDbContextFactory<AppDbContext> dbFactory, IConfiguration configuration) : base(dbFactory, configuration)
 		{
 		}
+
+		[EndpointSummary("Lists the personal access tokens of the caller.")]
+		[ProducesResponseType<PersonalAccessTokensResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/personal_access_tokens")]
+		public async Task<IActionResult> List()
+		{
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			return await ListTokens(db, ApiTokenOwner.User(Me));
+		}
+
+		[EndpointSummary("Creates a personal access token; the answer is the only time the secret is shown.")]
+		[ProducesResponseType<CreatedPersonalAccessToken>(StatusCodes.Status201Created)]
+		[ApiRequestBody(typeof(CreatePersonalAccessTokenRequest))]
+		[HttpPost("~/api/v1/personal_access_tokens")]
+		public async Task<IActionResult> Create()
+		{
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			return await MintToken(db, ApiTokenOwner.User(Me));
+		}
+
+		[EndpointSummary("Reads the personal access token the call is made with.")]
+		[ProducesResponseType<PersonalAccessTokenInfo>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/personal_access_tokens/self")]
+		public async Task<IActionResult> Self()
+		{
+			Int64? tokenID = ApiTokenAdmin.CallerOf(User) == ApiTokenCallers.Token ? GenOnlineService.ApiTokenPrincipals.TokenID(User) : null;
+			if (tokenID == null)
+			{
+				return RestResults.NotFound("token");
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ApiToken? token = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.ID == tokenID);
+			return token == null ? RestResults.NotFound("token") : RestResults.Ok(InfoOf(token));
+		}
+
+		[EndpointSummary("Replaces a personal access token with a new secret.")]
+		[ProducesResponseType<CreatedPersonalAccessToken>(StatusCodes.Status201Created)]
+		[HttpPost("~/api/v1/personal_access_tokens/{tokenID:long}/rotate")]
+		public async Task<IActionResult> Rotate(long tokenID)
+		{
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ApiToken? old = await FindOwn(db, tokenID);
+			return old == null ? RestResults.NotFound("token") : await RotateToken(db, old);
+		}
+
+		// Revoking needs no staff permission, so a user who lost their role can still stop their own tokens
+		[EndpointSummary("Revokes a personal access token.")]
+		[ProducesResponseType(StatusCodes.Status204NoContent)]
+		[HttpDelete("~/api/v1/personal_access_tokens/{tokenID:long}")]
+		public async Task<IActionResult> Revoke(long tokenID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ApiToken? token = await FindOwn(db, tokenID);
+			return token == null ? RestResults.NotFound("token") : await RevokeToken(db, token);
+		}
+
+		private Task<ApiToken?> FindOwn(AppDbContext db, long tokenID)
+		{
+			Int64 me = Me;
+			return db.ApiTokens.AsTracking().FirstOrDefaultAsync(t => t.ID == tokenID && t.OwnerUserID == me);
+		}
 	}
 }

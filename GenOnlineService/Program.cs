@@ -398,45 +398,37 @@ namespace GenOnlineService
 		private enum DbProvider
 		{
 			MySql,
+			Postgres
 		}
 
-		private static ServerVersion? DetectMySqlServerVersion(DbProvider provider, string connectionString)
+		private static DbProvider GetDbProvider(IConfiguration config)
 		{
-			return provider == DbProvider.MySql ? ServerVersion.AutoDetect(connectionString) : null;
-		}
+			string? value = config.GetSection("Database").GetValue<string>("db_provider");
 
-		private static void ConfigureDbContextOptions(DbContextOptionsBuilder options, DbProvider provider, string connectionString, ServerVersion? mySqlServerVersion, SlowDatabaseCommandInterceptor? slowCommandInterceptor = null)
-		{
-
-			options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
-
-			// command events carry SQL text; ignoring them here holds whatever the logging configuration says
-			options.ConfigureWarnings(warnings => warnings.Ignore(
-				RelationalEventId.CommandExecuting,
-				RelationalEventId.CommandExecuted,
-				RelationalEventId.CommandError,
-				RelationalEventId.CommandCanceled));
-
-			if (slowCommandInterceptor != null)
+			if (string.IsNullOrWhiteSpace(value))
 			{
-				options.AddInterceptors(slowCommandInterceptor);
+				return DbProvider.Postgres;
 			}
 
-#if RELEASE
-			options.EnableSensitiveDataLogging(false);
-			options.EnableDetailedErrors(false);
-#endif
+			switch (value.Trim().ToLowerInvariant())
+			{
+				case "postgres":
+					return DbProvider.Postgres;
+
+				case "mysql":
+				case "mariadb":
+					return DbProvider.MySql;
+
+				default:
+					throw new Exception($"Unsupported Database:db_provider \"{value}\" in config. Supported values are \"postgres\" (default) and \"mysql\" (also \"mariadb\").");
+			}
 		}
 
-		private static async Task InitializeDatabase(WebApplicationBuilder builder)
-		{
-			// TODO_EFCORE: Check connection immediately like old impl
-			if (Program.g_Config == null)
-			{
-				throw new Exception("Config is null. Check config file exists.");
-			}
+		internal static bool UsesPostgres(IConfiguration config) => GetDbProvider(config) == DbProvider.Postgres;
 
-			IConfiguration? dbSettings = Program.g_Config.GetSection("Database");
+		private static string BuildDbConnectionString(IConfiguration config, DbProvider provider)
+		{
+			IConfiguration? dbSettings = config.GetSection("Database");
 
 			if (dbSettings == null)
 			{
@@ -447,10 +439,8 @@ namespace GenOnlineService
 			string? dbname = dbSettings.GetValue<string>("db_name");
 			string? username = dbSettings.GetValue<string>("db_username");
 			string? password = dbSettings.GetValue<string>("db_password");
-			UInt16? port = dbSettings.GetValue<UInt16>("db_port");
+			UInt16 port = dbSettings.GetValue<UInt16?>("db_port") ?? (provider == DbProvider.Postgres ? (UInt16)5432 : (UInt16)3306);
 
-			// Fall back to MySqlConnector's own defaults when a key is absent, rather than silently
-			// disabling pooling / zeroing the pool size for deployments predating these settings.
 			int db_min_poolsize = dbSettings.GetValue<int?>("db_min_poolsize") ?? 0;
 			int db_max_poolsize = dbSettings.GetValue<int?>("db_max_poolsize") ?? 100;
 			bool db_use_pooling = dbSettings.GetValue<bool?>("db_use_pooling") ?? true;
@@ -478,10 +468,130 @@ namespace GenOnlineService
 				throw new Exception("DB Hostname is null / not set in config");
 			}
 
-			if (port == null)
+			string? targetSessionAttributes = dbSettings.GetValue<string>("db_target_session_attributes");
+
+			if (provider == DbProvider.Postgres)
 			{
-				throw new Exception("DB Hostname is null / not set in config");
+				var csb = new Npgsql.NpgsqlConnectionStringBuilder
+				{
+					Host = hostname,
+					Port = port,
+					Database = dbname,
+					Username = username,
+					Password = password,
+					Timeout = db_connect_timeout.Value,
+					CommandTimeout = db_command_timeout.Value,
+					SslMode = Npgsql.SslMode.Prefer,
+					// Password login only, and asking for GSS encryption loads libgssapi_krb5, which the container image does not ship
+					GssEncryptionMode = Npgsql.GssEncryptionMode.Disable,
+					Pooling = db_use_pooling,
+					MinPoolSize = db_min_poolsize,
+					MaxPoolSize = db_max_poolsize,
+					NoResetOnClose = !db_conn_reset
+				};
+
+				// db_host may list several servers ("a,b,c"); "primary" makes Npgsql pick the writable one after a failover
+				if (!string.IsNullOrWhiteSpace(targetSessionAttributes))
+				{
+					csb.TargetSessionAttributes = targetSessionAttributes;
+				}
+
+				return csb.ConnectionString;
 			}
+			else
+			{
+				// Refuse instead of ignoring it: the operator expects a failover guarantee that MySQL does not provide here
+				if (!string.IsNullOrWhiteSpace(targetSessionAttributes))
+				{
+					throw new Exception("Database:db_target_session_attributes is a PostgreSQL setting and has no effect with db_provider \"mysql\". Remove it or leave it empty.");
+				}
+
+				var csb = new MySqlConnector.MySqlConnectionStringBuilder
+				{
+					Server = hostname,
+					Port = port,
+					Database = dbname,
+					UserID = username,
+					Password = password,
+					ConnectionTimeout = (uint)db_connect_timeout.Value,
+					DefaultCommandTimeout = (uint)db_command_timeout.Value,
+					SslMode = MySqlConnector.MySqlSslMode.Preferred,
+					Pooling = db_use_pooling,
+					MinimumPoolSize = (uint)db_min_poolsize,
+					MaximumPoolSize = (uint)db_max_poolsize,
+					ConnectionReset = db_conn_reset,
+					// MariaDB allows '0000-00-00' dates (the old schema's defaults and website writes produce them), which would
+					// otherwise throw on read. They come back as DateTime.MinValue.
+					ConvertZeroDateTime = true
+				};
+
+				return csb.ConnectionString;
+			}
+		}
+
+		private static ServerVersion? DetectMySqlServerVersion(DbProvider provider, string connectionString)
+		{
+			return provider == DbProvider.MySql ? ServerVersion.AutoDetect(connectionString) : null;
+		}
+
+		private static void ConfigureDbContextOptions(DbContextOptionsBuilder options, DbProvider provider, string connectionString, ServerVersion? mySqlServerVersion, SlowDatabaseCommandInterceptor? slowCommandInterceptor = null)
+		{
+			if (provider == DbProvider.Postgres)
+			{
+				options.UseNpgsql(connectionString);
+			}
+			else
+			{
+				options.UseMySql(connectionString, mySqlServerVersion!);
+			}
+
+			options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+
+			// command events carry SQL text; ignoring them here holds whatever the logging configuration says
+			options.ConfigureWarnings(warnings => warnings.Ignore(
+				RelationalEventId.CommandExecuting,
+				RelationalEventId.CommandExecuted,
+				RelationalEventId.CommandError,
+				RelationalEventId.CommandCanceled));
+
+			if (slowCommandInterceptor != null)
+			{
+				options.AddInterceptors(slowCommandInterceptor);
+			}
+
+#if RELEASE
+			options.EnableSensitiveDataLogging(false);
+			options.EnableDetailedErrors(false);
+#endif
+		}
+
+		private static AppDbContext CreateDbContext(DbProvider provider, string connectionString, ServerVersion? mySqlServerVersion)
+		{
+			if (provider == DbProvider.Postgres)
+			{
+				var optionsBuilder = new DbContextOptionsBuilder<PostgresAppDbContext>();
+				ConfigureDbContextOptions(optionsBuilder, provider, connectionString, mySqlServerVersion);
+				return new PostgresAppDbContext(optionsBuilder.Options);
+			}
+			else
+			{
+				var optionsBuilder = new DbContextOptionsBuilder<MySqlAppDbContext>();
+				ConfigureDbContextOptions(optionsBuilder, provider, connectionString, mySqlServerVersion);
+				return new MySqlAppDbContext(optionsBuilder.Options);
+			}
+		}
+
+		private static async Task InitializeDatabase(WebApplicationBuilder builder)
+		{
+			// TODO_EFCORE: Check connection immediately like old impl
+			if (Program.g_Config == null)
+			{
+				throw new Exception("Config is null. Check config file exists.");
+			}
+
+			DbProvider provider = GetDbProvider(Program.g_Config);
+			string connectionString = BuildDbConnectionString(Program.g_Config, provider);
+			ServerVersion? mySqlServerVersion = DetectMySqlServerVersion(provider, connectionString);
 
 			// TODO_EFCORE: Log exceptions to disk again
 			if (!Directory.Exists("Exceptions"))
@@ -489,49 +599,32 @@ namespace GenOnlineService
 				Directory.CreateDirectory("Exceptions");
 			}
 
-			// EFCore connect
 			{
-				//var builder = WebApplication.CreateBuilder(args);
-
-				var csb = new MySqlConnector.MySqlConnectionStringBuilder
-				{
-					Server = hostname,
-					Port = (uint)port,
-					Database = dbname,
-					UserID = username,
-					Password = password,
-					ConnectionTimeout = (uint)db_connect_timeout,
-					DefaultCommandTimeout = (uint)db_command_timeout,
-					SslMode = MySqlConnector.MySqlSslMode.Preferred,
-					Pooling = db_use_pooling,
-					MinimumPoolSize = (uint)db_min_poolsize,
-					MaximumPoolSize = (uint)db_max_poolsize,
-					ConnectionReset = db_conn_reset
-				};
-
 				// TODO_EFCORE: Consider use of ExecuteDeleteAsync and options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
-				// TODO_EFCORE: Move to AddPooledDbContextFactory instead and use private readonly IDbContextFactory<AppDbContext> _factory;
-				builder.Services.AddPooledDbContextFactory<AppDbContext>(options =>
+				if (provider == DbProvider.Postgres)
 				{
-					options.UseMySql(
-						csb.ConnectionString,
-						ServerVersion.AutoDetect(csb.ConnectionString));
-
-					options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
-
-#if RELEASE
-					options.UseLoggerFactory(LoggerFactory.Create(builder => { })); // Empty logger
-					options.EnableSensitiveDataLogging(false); // Ensure sensitive data is not logged
-					options.EnableDetailedErrors(false);      // Disable detailed error messages
-#endif
-
-				});
+					builder.Services.AddPooledDbContextFactory<PostgresAppDbContext>((serviceProvider, options) => ConfigureDbContextOptions(options, provider, connectionString, mySqlServerVersion, serviceProvider.GetRequiredService<SlowDatabaseCommandInterceptor>()));
+					builder.Services.AddSingleton<IDbContextFactory<AppDbContext>, AppDbContextFactoryAdapter<PostgresAppDbContext>>();
+				}
+				else
+				{
+					builder.Services.AddPooledDbContextFactory<MySqlAppDbContext>((serviceProvider, options) => ConfigureDbContextOptions(options, provider, connectionString, mySqlServerVersion, serviceProvider.GetRequiredService<SlowDatabaseCommandInterceptor>()));
+					builder.Services.AddSingleton<IDbContextFactory<AppDbContext>, AppDbContextFactoryAdapter<MySqlAppDbContext>>();
+				}
 			}
 		}
 
 		internal static IConfiguration OpenConfiguration()
 		{
 			return WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+		}
+
+		internal static AppDbContext OpenConfiguredDbContext()
+		{
+			var config = WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+			DbProvider provider = GetDbProvider(config);
+			string connectionString = BuildDbConnectionString(config, provider);
+			return CreateDbContext(provider, connectionString, DetectMySqlServerVersion(provider, connectionString));
 		}
 
 		private static bool Confirm(bool assumeYes, string prompt, string nonInteractiveHint)
@@ -557,6 +650,103 @@ namespace GenOnlineService
 			}
 
 			return true;
+		}
+
+		private static async Task<int> RunMigrateCommand(string[] args)
+		{
+			bool assumeYes = args.Skip(1).Any(a => a.Equals("--yes", StringComparison.OrdinalIgnoreCase));
+
+			try
+			{
+				var config = WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+
+				DbProvider provider = GetDbProvider(config);
+				string connectionString = BuildDbConnectionString(config, provider);
+
+				await using var db = CreateDbContext(provider, connectionString, DetectMySqlServerVersion(provider, connectionString));
+
+				var applied =(await db.Database.GetAppliedMigrationsAsync()).ToList();
+				var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
+
+				Console.WriteLine($"Applied migrations: {applied.Count} (latest: {(applied.Count > 0 ? applied[applied.Count - 1] : "none")})");
+
+				if (pending.Count == 0)
+				{
+					Console.WriteLine("Database is up to date.");
+					return 0;
+				}
+
+				Console.WriteLine($"Pending migrations: {pending.Count}");
+				foreach (string name in pending)
+				{
+					Console.WriteLine($"  {name}");
+				}
+
+				if (!Confirm(assumeYes, $"Apply {pending.Count} pending migration(s)?", "Input is not interactive. Pass --yes to apply pending migrations in an unattended run."))
+				{
+					return 1;
+				}
+
+				await db.Database.MigrateAsync();
+				Console.WriteLine($"Applied {pending.Count} migration(s) successfully.");
+				return 0;
+			}
+			catch (Exception ex)
+			{
+				Console.Error.WriteLine($"Migration failed: {ex}");
+				return 1;
+			}
+		}
+
+		private static async Task<int> RunImportCommand(string[] args)
+		{
+			var flags = args.Skip(1).Select(a => a.ToLowerInvariant()).ToList();
+			string? unknown = flags.FirstOrDefault(f => f != "--dry-run" && f != "--yes");
+
+			if (unknown != null)
+			{
+				Console.Error.WriteLine($"Unknown option \"{unknown}\". Usage: GenOnlineService import [--dry-run] [--yes]");
+				return 1;
+			}
+
+			bool assumeYes = flags.Contains("--yes");
+
+			try
+			{
+				var config = WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+
+				DbProvider provider = GetDbProvider(config);
+				Database.ImportSettings settings = Database.Import.ReadSettings(config);
+				string connectionString = BuildDbConnectionString(config, provider);
+
+				await using var db = CreateDbContext(provider, connectionString, DetectMySqlServerVersion(provider, connectionString));
+
+				string keyPath = DeviceHasher.GetKeyPath(config);
+				if (DeviceHasher.Initialize(keyPath))
+				{
+					Console.WriteLine($"Created the device HMAC key at {keyPath}. Back it up with the database and give the service the same key.");
+				}
+
+				var options = new Database.ImportOptions
+				{
+					DryRun = flags.Contains("--dry-run"),
+					Confirm = (prompt, hint) => Confirm(assumeYes, prompt, hint)
+				};
+
+				return await Database.Import.Execute(db, settings, options);
+			}
+			catch (Database.ImportException ex)
+			{
+				Console.Error.WriteLine($"Import failed: {ex.Message}");
+				return 1;
+			}
+			catch (Exception ex)
+			{
+				// Message only: the full exception text can carry connection details
+				Console.Error.WriteLine($"Import failed: {ex.GetType().Name}: {ex.Message}");
+				Console.Error.WriteLine("The import runs in one transaction, so nothing was written to the target.");
+				return 1;
+			}
 		}
 
 		private static CorsPolicy BuildCorsPolicy(IConfiguration configuration)
@@ -701,6 +891,47 @@ namespace GenOnlineService
 
 		public static async Task Main(string[] args)
 		{
+			if (args.Length > 0 && args[0].Equals("migrate", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await RunMigrateCommand(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("import", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await RunImportCommand(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("reports", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunReports(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("connections", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunConnections(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("service-accounts", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ApiTokensCli.RunServiceAccounts(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("tokens", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ApiTokensCli.RunTokens(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("clients", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ClientsCli.RunClients(args);
+				return;
+			}
 
 			// Configure thread pool for better performance under load
 			ThreadPool.SetMinThreads(200, 200);
@@ -852,6 +1083,9 @@ namespace GenOnlineService
 			builder.Services.AddSingleton<LobbyManager>();
 			builder.Services.AddSingleton<EpicSanctionsClient>();
 
+			GenOnlineService.Realtime.RealtimeBackplaneSettings realtimeBackplane = GenOnlineService.Realtime.RealtimeBackplaneSettings.Read(builder.Configuration);
+			builder.Services.AddSingleton<Microsoft.AspNetCore.SignalR.IUserIdProvider, GenOnlineService.Realtime.RealtimeUserIdProvider>();
+
 			CorsPolicy corsPolicy = BuildCorsPolicy(builder.Configuration);
 
 			builder.Services.AddCors(options =>
@@ -904,6 +1138,10 @@ namespace GenOnlineService
 			{
 				options.JsonSerializerOptions
 				.PropertyNamingPolicy = null;
+			});
+			builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(options =>
+			{
+				options.InvalidModelStateResponseFactory = GenOnlineService.Rest.RestSetup.InvalidModelState;
 			});
 
 			ReloadingPemCertificateProvider? certificateProvider = null;
@@ -1019,6 +1257,8 @@ namespace GenOnlineService
 
 			var app = builder.Build();
 			ServiceLocator.Services = app.Services;
+			GenOnlineService.Realtime.RealtimeOut.Initialize(app.Services.GetRequiredService<Microsoft.AspNetCore.SignalR.IHubContext<GenOnlineService.Realtime.RealtimeHub, GenOnlineService.Realtime.IRealtimeClient>>());
+			await GenOnlineService.Realtime.RealtimeControl.StartAsync(realtimeBackplane);
 			GenOnlineService.Failover.FailoverCoordinator? failover = null;
 
 			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build
@@ -1111,7 +1351,9 @@ namespace GenOnlineService
 			app.UseCors();
 			app.Use(GenOnlineService.Rest.RestSetup.StatusBodies);
 			app.UseHostSplit(accountsSettings.Hosts);
+			app.UseRealtimeQueryToken();
 			app.UseAuthentication();
+			app.UseRealtimeRegistrationGate();
 			bool bTrustedProxiesConfigured = (builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>()).Any(v => !string.IsNullOrWhiteSpace(v));
 			app.Use((context, next) =>
 			{
@@ -1122,6 +1364,11 @@ namespace GenOnlineService
 			app.UseAuthorization();
 
 			app.MapControllers();
+			app.MapHub<GenOnlineService.Realtime.RealtimeHub>(GenOnlineService.Realtime.RealtimeHub.Path, options =>
+			{
+				options.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets;
+				options.ApplicationMaxBufferSize = 64 * 1024;
+			});
 
 
 

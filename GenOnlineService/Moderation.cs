@@ -8,8 +8,11 @@
 **    License, or (at your option) any later version.
 */
 
+using Microsoft.EntityFrameworkCore;
 using System.Text;
 using System.Text.Json;
+
+using GenOnlineService.Realtime;
 
 namespace GenOnlineService
 {
@@ -30,10 +33,13 @@ namespace GenOnlineService
 	{
 		public EModerationResult Result { get; init; }
 		public string TargetDisplayName { get; init; } = String.Empty;
+
+		public Int64 SanctionID { get; init; }
 	}
 
 	public static class ModerationManager
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(ModerationManager));
 		public const int MaximumReasonLength = 256;
 
 		public static async Task<ModerationResult> KickUser(Int64 targetUserID, string reason)

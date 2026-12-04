@@ -24,6 +24,7 @@ namespace GenOnlineService.Failover
 		Standby,
 		Active,
 		HandingOver,
+		Draining,
 		Target,
 	}
 
@@ -46,6 +47,13 @@ namespace GenOnlineService.Failover
 			FailoverRole.Active or FailoverRole.HandingOver => HoldsLease,
 			FailoverRole.Target => TargetValid,
 			_ => false
+		};
+
+		public bool IsFenced => Role switch
+		{
+			FailoverRole.Active or FailoverRole.HandingOver or FailoverRole.Draining => !HoldsLease,
+			FailoverRole.Target => !TargetValid,
+			_ => true
 		};
 	}
 }

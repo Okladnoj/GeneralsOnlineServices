@@ -86,5 +86,49 @@ namespace GenOnlineService.Rest
 		{
 			m_dbFactory = dbFactory;
 		}
+
+		// elo: all-time ELO of visible players with at least one rated match in the game, highest first, ties by user id;
+		// rank is the position in that order, offset paged with ?page=&per_page=
+		[EndpointSummary("Reads a leaderboard.")]
+		[ProducesResponseType<LeaderboardResponse>(StatusCodes.Status200OK)]
+		[ApiQueryParameter("game", "string", "The game the leaderboard ranks, `zerohour` by default.", Enum = new[] { "zerohour", "generals" })]
+		[HttpGet("~/api/v1/leaderboards/{id}")]
+		public async Task<IActionResult> Get(string id)
+		{
+			if (!LeaderboardIds.IsKnown(id))
+			{
+				return RestResults.NotFound("leaderboard");
+			}
+
+			(OffsetPage page, Failure? failure) = Paging.ReadOffset(Request);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+			(string? game, Failure? gameFailure) = LeaderboardArgs.ReadGame(Request.Query);
+			if (gameFailure != null)
+			{
+				return RestResults.Fail(gameFailure.Value);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync(HttpContext.RequestAborted);
+			(int total, List<Database.RankedPlayer> ranked) = await Database.PlayerRatings.GetRanked(db, game!, page.Skip, page.PerPage);
+
+			Paging.WriteOffsetHeaders(HttpContext, page, total);
+			return RestResults.Ok(new LeaderboardResponse
+			{
+				Id = id,
+				Game = game!,
+				Entries = ranked.Select((entry, index) => new LeaderboardEntryView
+				{
+					Rank = page.Skip + index + 1,
+					UserId = entry.UserID,
+					Name = entry.Name,
+					Tag = PlayerTags.Of(entry.NameTag),
+					Rating = entry.Rating,
+					Matches = entry.Matches
+				}).ToArray()
+			});
+		}
 	}
 }

@@ -89,7 +89,6 @@ public static class DbHelpers
 public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
-	public DbSet<DailyStat> DailyStats => Set<DailyStat>();
 	public DbSet<MatchHistoryEntry> MatchHistory => Set<MatchHistoryEntry>();
 	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
 	public DbSet<UserUsernameHistory> UserUsernameHistory => Set<UserUsernameHistory>();
@@ -105,13 +104,21 @@ public abstract partial class AppDbContext : DbContext
 
 	public DbSet<Friendship> Friendships => Set<Friendship>();
 	public DbSet<FriendRequest> FriendRequests => Set<FriendRequest>();
-	public DbSet<ConnectionOutcome> ConnectionOutcomes => Set<ConnectionOutcome>();
 
 	public DbSet<AcReviewCrc> AcReviewsCrc => Set<AcReviewCrc>();
 	public DbSet<AcReviewModule> AcReviewsModules => Set<AcReviewModule>();
 	public DbSet<AcReviewNewAccountGame> AcReviewsNewAccountGames => Set<AcReviewNewAccountGame>();
 	public DbSet<AcReviewProbe> AcReviewsProbes => Set<AcReviewProbe>();
 	public DbSet<UserBlock> Blocks => Set<UserBlock>();
+
+	public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+	public DbSet<ChatReadMarker> ChatReadMarkers => Set<ChatReadMarker>();
+	public DbSet<PlayerReport> PlayerReports => Set<PlayerReport>();
+	public DbSet<ChatGroup> ChatGroups => Set<ChatGroup>();
+	public DbSet<ChatGroupMember> ChatGroupMembers => Set<ChatGroupMember>();
+
+	public DbSet<ConnectionReport> ConnectionReports => Set<ConnectionReport>();
+	public DbSet<GameSessionRow> GameSessions => Set<GameSessionRow>();
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
 	public DbSet<PlayerPreference> PlayerPreferences => Set<PlayerPreference>();
@@ -171,6 +178,7 @@ public abstract partial class AppDbContext : DbContext
 	{
 		configure(modelBuilder.Entity<MatchPlayer>().Property(e => e.Details));
 		configure(modelBuilder.Entity<ApplicationSetting>().Property(e => e.Value));
+		configure(modelBuilder.Entity<PlayerReport>().Property(e => e.Evidence));
 		ConfigurePlaylistJson(modelBuilder, configure);
 		ConfigureChannelJson(modelBuilder, configure);
 		ConfigureBroadcastJson(modelBuilder, configure);
@@ -182,13 +190,11 @@ public abstract partial class AppDbContext : DbContext
 		base.OnModelCreating(modelBuilder);
 
 		modelBuilder.ApplyConfiguration(new UserConfiguration());
-		modelBuilder.ApplyConfiguration(new DailyStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchHistoryConfiguration());
 		modelBuilder.ApplyConfiguration(new UserStatsConfiguration());
-		modelBuilder.ApplyConfiguration(new FriendConfiguration());
 		if (this is MySqlAppDbContext)
 		{
 			// the look-alike key compares exactly, as on PostgreSQL, where the default MySQL collations ignore case and accents
@@ -207,12 +213,18 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.IdentifierHashConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendshipConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendRequestConfiguration());
-		modelBuilder.ApplyConfiguration(new ConnectionOutcomeConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewCrcConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewModuleConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewNewAccountGameConfiguration());
 		modelBuilder.ApplyConfiguration(new AcReviewProbeConfiguration());
 		modelBuilder.ApplyConfiguration(new UserBlockConfiguration());
+		modelBuilder.ApplyConfiguration(new ChatMessageConfiguration());
+		modelBuilder.ApplyConfiguration(new ChatReadMarkerConfiguration());
+		modelBuilder.ApplyConfiguration(new PlayerReportConfiguration());
+		modelBuilder.ApplyConfiguration(new ChatGroupConfiguration());
+		modelBuilder.ApplyConfiguration(new ChatGroupMemberConfiguration());
+		modelBuilder.ApplyConfiguration(new ConnectionReportConfiguration());
+		modelBuilder.ApplyConfiguration(new GameSessionRowConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerPreferenceConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerNetworkConfiguration());

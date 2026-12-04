@@ -22,3 +22,16 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+
+namespace GenOnlineService.Rest
+{
+	public sealed class ConfigController : ApiControllerBase
+	{
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+
+		public ConfigController(IDbContextFactory<AppDbContext> dbFactory, IAuthorizationService authorization) : base(authorization)
+		{
+			m_dbFactory = dbFactory;
+		}
+	}
+}

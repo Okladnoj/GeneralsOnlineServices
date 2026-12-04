@@ -16,11 +16,38 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Identity;
+using GenOnlineService.Realtime;
 
 namespace GenOnlineService
 {
 	// The build a player runs: game, executable and INI CRC and anticheat, players only meet players of the same build
 	public readonly record struct GameBuild(string Game, UInt32 ExeCRC, UInt32 IniCRC, EKnownAnticheatID AnticheatID)
 	{
+		// The game comes from the client registry row of the registered session, never from the client id
+		public static GameBuild Of(GameSessionRegistration registration) =>
+			new GameBuild(registration.Game, registration.ExeCrc ?? 0, registration.IniCrc ?? 0, (EKnownAnticheatID)registration.AnticheatID);
+	}
+
+	// A lobby requires Easy Anti-Cheat or the integrated anti-cheat, every client build runs one of them
+	public static class LobbyAnticheat
+	{
+		public static EKnownAnticheatID RequirementOf(bool requireEasyAnticheat) =>
+			requireEasyAnticheat ? EKnownAnticheatID.EASY_ANTICHEAT : EKnownAnticheatID.GO_INTEGRATED_AC;
+
+		public static string? CreateRefusal(EKnownAnticheatID hostAnticheat, bool requireEasyAnticheat)
+		{
+			if (hostAnticheat != EKnownAnticheatID.GO_INTEGRATED_AC && hostAnticheat != EKnownAnticheatID.EASY_ANTICHEAT)
+				return ErrorCodes.LobbyAnticheatRequired;
+			return requireEasyAnticheat && hostAnticheat != EKnownAnticheatID.EASY_ANTICHEAT ? ErrorCodes.LobbyEasyAnticheatUnavailable : null;
+		}
+
+		// Only a bot runner in a bot match skips the anticheat checks, a human never does
+		public static bool ExemptsBot(bool botOpponent, bool holdsBotsRun) => botOpponent && holdsBotsRun;
+
+		public static bool Admits(EKnownAnticheatID lobbyRequirement, EKnownAnticheatID build) =>
+			lobbyRequirement == EKnownAnticheatID.EASY_ANTICHEAT
+				? build == EKnownAnticheatID.EASY_ANTICHEAT
+				: build == EKnownAnticheatID.GO_INTEGRATED_AC || build == EKnownAnticheatID.EASY_ANTICHEAT;
 	}
 }

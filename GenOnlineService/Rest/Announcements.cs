@@ -63,6 +63,11 @@ namespace GenOnlineService.Rest
 		private static int Deliver(string message)
 		{
 			int delivered = WebSocketManager.GetNumberOfUsersOnline();
+			RealtimeOut.Fire(RealtimeOut.All.Notice(new NoticeEvent
+			{
+				Code = ErrorCodes.ServerAnnouncement,
+				Params = new { Message = message }
+			}));
 			return delivered;
 		}
 	}

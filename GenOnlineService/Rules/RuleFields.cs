@@ -25,6 +25,11 @@ namespace GenOnlineService.Rules
 
 		public const string Provider = "event.sign_in_provider";
 		public const string Client = "game.client.id";
+		public const string LobbyId = "game.lobby.id";
+		public const string MatchId = "game.match.id";
+		public const string Won = "game.match.won";
+		public const string Desynced = "game.match.desynced";
+		public const string DurationS = "game.match.duration_s";
 	}
 
 	public sealed record RuleEvent(string Trigger, Int64 UserID, string? Ip, IReadOnlyDictionary<string, object?> Fields)

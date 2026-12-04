@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 
@@ -25,6 +26,7 @@ namespace GenOnlineService.Api
 
 	public static class ApiResults
 	{
+		public static readonly JsonSerializerOptions Json = RealtimeJson.Create();
 
 		public static int StatusOf(string code) => code switch
 		{
@@ -38,5 +40,58 @@ namespace GenOnlineService.Api
 		};
 
 		public static ApiError BodyOf(Failure failure) => new ApiError { Error = failure.Code, Params = failure.Params };
+
+		public static IActionResult Fail(Failure failure) => new JsonResult(BodyOf(failure), Json) { StatusCode = StatusOf(failure.Code) };
+
+		public static IActionResult Ok<T>(T body) where T : class => new JsonResult(body, Json) { StatusCode = StatusCodes.Status200OK };
+
+		public static IActionResult NoContent(Result<Empty> result) => result.Ok ? new NoContentResult() : Fail(new Failure(result.Code!, result.Params!));
+
+		public static IActionResult Answer<T>(Result<T> result) where T : class => result.Ok ? Ok(result.Data!) : Fail(new Failure(result.Code!, result.Params!));
+	}
+
+	[ApiController]
+	[Authorize(Policy = ApiAuthentication.GameSessionOrSignInCookie)]
+	public abstract class ApiControllerBase : ControllerBase
+	{
+		protected ApiControllerBase(IAuthorizationService authorization)
+		{
+			Authorization = authorization;
+		}
+
+		protected IAuthorizationService Authorization { get; }
+
+		protected Int64 Me => RealtimeClaims.UserID(User);
+
+		protected async Task<Failure?> RequirePermissionAsync(string permission)
+		{
+			AuthorizationResult result = await Authorization.AuthorizeAsync(User, PermissionPolicies.For(permission));
+			return result.Succeeded ? null : Result.Forbidden(permission);
+		}
+
+		// An empty body is null; a malformed one names the field it broke on
+		protected async Task<(T? Body, Failure? Failure)> ReadBodyAsync<T>() where T : class
+		{
+			if (Request.ContentLength == 0)
+			{
+				return (null, null);
+			}
+
+			try
+			{
+				using StreamReader reader = new StreamReader(Request.Body);
+				string text = await reader.ReadToEndAsync();
+				if (String.IsNullOrWhiteSpace(text))
+				{
+					return (null, null);
+				}
+				return (JsonSerializer.Deserialize<T>(text, ApiResults.Json), null);
+			}
+			catch (JsonException ex)
+			{
+				string field = ex.Path is string path && path.StartsWith("$.", StringComparison.Ordinal) ? path.Substring(2) : "body";
+				return (null, Result.Invalid(field));
+			}
+		}
 	}
 }

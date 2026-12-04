@@ -1,0 +1,44 @@
+using System.Text.Json;
+using GenOnlineService.Realtime;
+using Xunit;
+
+namespace GenOnlineService.Tests;
+
+public class RoomMemberPresenceTests
+{
+	private static UserSession SessionOf(long userID) => WebSocketManager.GetAllDataFromUser(userID).Single();
+
+	private static string Json(object value) => JsonSerializer.Serialize(value, RealtimeJson.Create());
+
+	[Theory]
+	[InlineData(PresenceStatus.Online, "online")]
+	[InlineData(PresenceStatus.Idle, "idle")]
+	[InlineData(PresenceStatus.DoNotDisturb, "do_not_disturb")]
+	public void ARoomMemberCarriesItsVisibleStatus(PresenceStatus status, string wire)
+	{
+		WebSocketManager.GetSharedDataForUser(9101)!.PresenceStatus = status;
+	}
+
+	[Fact]
+	public void AnInvisibleMemberSendsNoStatus()
+	{
+		WebSocketManager.GetSharedDataForUser(9102)!.PresenceStatus = PresenceStatus.Invisible;
+	}
+
+	[Fact]
+	public void AMemberBuiltWithoutASessionHasNoStatus()
+	{
+	}
+
+	[Theory]
+	[InlineData(PresenceStatus.Online, PresenceStatus.Idle, RealtimeHub.ChannelChange.Status)]
+	[InlineData(PresenceStatus.Idle, PresenceStatus.DoNotDisturb, RealtimeHub.ChannelChange.Status)]
+	[InlineData(PresenceStatus.Online, PresenceStatus.Online, RealtimeHub.ChannelChange.None)]
+	[InlineData(PresenceStatus.Online, PresenceStatus.Invisible, RealtimeHub.ChannelChange.Visibility)]
+	[InlineData(PresenceStatus.Invisible, PresenceStatus.Idle, RealtimeHub.ChannelChange.Visibility)]
+	[InlineData(PresenceStatus.Invisible, PresenceStatus.Invisible, RealtimeHub.ChannelChange.None)]
+	public void OnlyAChangeBetweenVisibleStatusesUpdatesTheMember(PresenceStatus previous, PresenceStatus status, RealtimeHub.ChannelChange change)
+	{
+		Assert.Equal(change, RealtimeHub.ChannelChangeOf(previous, status));
+	}
+}

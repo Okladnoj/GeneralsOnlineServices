@@ -31,6 +31,7 @@ namespace GenOnlineService.Rest
 	[ApiFixture("put-application-settings.request")]
 	public sealed record ApplicationSettingsRequest
 	{
+		public Optional<string?> Motd { get; init; }
 	}
 
 	[ApiFixture("get-application-settings.response")]
@@ -87,6 +88,34 @@ namespace GenOnlineService.Rest
 		public ApplicationSettingsController(IDbContextFactory<AppDbContext> dbFactory)
 		{
 			m_dbFactory = dbFactory;
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Reads the settings staff tune at runtime, such as the message of the day.")]
+		[ProducesResponseType<ApplicationSettingsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/application/settings")]
+		public async Task<IActionResult> Get()
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			return RestResults.Ok(await Answer(db));
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Changes runtime settings; null stores an empty message, which shows no message of the day.")]
+		[ProducesResponseType<ApplicationSettingsResponse>(StatusCodes.Status200OK)]
+		[ApiRequestBody(typeof(ApplicationSettingsRequest))]
+		[HttpPut("~/api/v1/application/settings")]
+		public async Task<IActionResult> Put([FromBody] JsonNode? body)
+		{
+			(IReadOnlyDictionary<string, string?>? changes, Failure? failure) = ApplicationSettingsRules.Parse(body);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+
+			return RestResults.Ok(await Answer(db));
 		}
 
 		private static async Task<ApplicationSettingsResponse> Answer(AppDbContext db)

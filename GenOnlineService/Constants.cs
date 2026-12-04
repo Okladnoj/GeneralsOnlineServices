@@ -49,53 +49,6 @@ namespace GenOnlineService
 
 		public const int OBSERVER_SIDE_VALUE = 1;
 	}
-	public class RoomMember
-	{
-		public RoomMember(Int64 a_UserID, string strName, bool admin)
-		{
-			UserID = a_UserID;
-			Name = strName;
-			IsAdmin = admin;
-		}
-
-		public Int64 UserID { get; set; } = -1;
-		public String Name { get; set; } = String.Empty;
-		public bool IsAdmin { get; set; } = false;
-	}
-
-	public enum EPendingLoginState
-	{
-		None = -1,
-		Waiting = 0,
-		LoginSuccess = 1,
-		LoginFailed = 2
-	};
-
-	public enum EIPVersion
-	{
-		IPV4 = 0,
-		IPV6
-	}
-
-	public enum EConnectionStateClient
-	{
-		NOT_CONNECTED,
-		CONNECTING_DIRECT,
-		FINDING_ROUTE,
-		CONNECTED_DIRECT,
-		CONNECTION_FAILED,
-		CONNECTION_DISCONNECTED
-	};
-
-	public enum EConnectionState
-	{
-		NOT_CONNECTED,
-		CONNECTING_DIRECT,
-		CONNECTING_RELAY,
-		CONNECTED_DIRECT,
-		CONNECTED_RELAY,
-		CONNECTION_FAILED
-	};
 
 	public enum ELobbyState
 	{
@@ -105,20 +58,6 @@ namespace GenOnlineService
 		COMPLETE,
 		// a custom lobby start runs its mesh check and countdown in this state
 		COUNTDOWN
-	}
-
-	[Flags]
-	public enum ERoomFlags : int
-	{
-		ROOM_FLAGS_NONE = 0,
-		ROOM_FLAGS_SHOW_ALL_MATCHES = 1 << 0
-	}
-	public class RoomData
-	{
-		public int id { get; set; } = -1;
-		public string name { get; set; } = "";
-		public int? parent_id { get; set; }
-		public ERoomFlags flags { get; set; } = ERoomFlags.ROOM_FLAGS_NONE;
 	}
 
 	internal sealed class RoomConfigData
@@ -316,26 +255,6 @@ namespace GenOnlineService
 		GameLauncher = 2
 	}
 
-	public static class SocialHelper
-	{
-		public static void NotifyFriendslistDirty(Int64 userID)
-		{
-			// serialize
-			WebSocketMessage_Social_FriendsListDirty friendsListDirtyEvent = new();
-			friendsListDirtyEvent.msg_id = (int)EWebSocketMessageID.SOCIAL_FRIENDS_LIST_DIRTY;
-			byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(friendsListDirtyEvent));
-
-			// send it to all sessions that are subscribed for realtime updates
-			WebSocketManager.GetAllDataFromUser(userID).ForEach(session =>
-			{
-				if (session.IsSubscribedToRealtimeSocialUpdates())
-				{
-					session.QueueWebsocketSend(bytesJSON);
-				}
-			});
-		}
-	}
-
 	public static class WebsocketHelper
 	{
 		public static void SendToAllSessionsOfUser(Int64 userID, byte[] bytesData)
@@ -349,154 +268,39 @@ namespace GenOnlineService
 
 
 
-
-	public static class KnownClients
-	{
-		public enum EKnownClients
-		{
-			unknown = -1,
-			gen_online_30hz = 0,
-			gen_online_60hz = 1,
-			genhub = 2,
-			communityoutpost_chat = 3,
-			superhackers_community_patch_client = 4,
-			custom_third_party_client = 5
-		}
-
-		public static ConcurrentDictionary<EKnownClients, EUserSessionType> KnownClientSessionTypes = new()
-		{
-			[EKnownClients.gen_online_30hz] = EUserSessionType.GameClient,
-			[EKnownClients.gen_online_60hz] = EUserSessionType.GameClient,
-			[EKnownClients.genhub] = EUserSessionType.GameLauncher,
-			[EKnownClients.communityoutpost_chat] = EUserSessionType.ChatClient,
-			[EKnownClients.superhackers_community_patch_client] = EUserSessionType.GameClient,
-			[EKnownClients.custom_third_party_client] = EUserSessionType.GameClient
-		};
-	}
-
-
-
 	static class WebSocketManager
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(WebSocketManager));
+
 		public static int g_PeakConnectionCount = 0;
-		public static async Task<UserWebSocketInstance> CreateSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, KnownClients.EKnownClients client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, bool bIsAdmin)
+
+		private static void RecordConnectionSnapshot()
 		{
-			string strDisplayName = await Database.Users.GetDisplayName(_db, ownerID);
+		}
+
+		internal static async Task<RealtimeConnection?> InstallSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, string client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, HubConnectionContext transport, string? authorizationID)
+		{
+			// strCountry may be the lobby fallback; the record holds only a country GeoIP knows
+			long? sessionEventID = await Database.Users.UpdateLastLoginData(_db, ownerID, ipAddr, client_id, Realtime.GeoLocation.KnownCountry(ipAddr), bIsReconnect, sessionType, authorizationID);
 
 			// if we have cache data, that means its a reconnect, noraml connections go through login flows which reset cache data
 			UserSession? userCacheData = WebSocketManager.GetSessionFromUser(ownerID, sessionType);
-			if (bIsReconnect)
+
+			// the sign-in is recorded before the connection is published, so a revocation can always find it
+			userCacheData.AuthorizationID = authorizationID;
+			// a reconnect keeps the start event of the session, the refresh event only fills a start that was not written
+			if (!bIsReconnect || userCacheData.SessionEventID == null)
 			{
-				// this is a reconnect, re-use cache
-				Console.WriteLine("--> WEBSOCKET RECONNECT");
-
-				// if its a reconnect, and we dont have cache OR shared data, its probably a server restart, so return null
-				if (userCacheData == null)
-				{
-					return null;
-				}
-				else
-				{
-					// depending on what our ref count was, we MAY need to recreate our shared data
-					if (m_dictSharedUserData.TryGetValue(ownerID, out SharedUserData? sharedData))
-					{
-						// nothing to do here for shared user data, since the session was abandoned but not fully destroyed, it should still have user data
-					}
-					else
-					{
-						// get and cache social container
-						UserSocialContainer socialContainer = new();
-						socialContainer.Friends = await Database.Social.GetFriends(_db, ownerID);
-						socialContainer.PendingRequests = await Database.Social.GetPendingFriendsRequests(_db, ownerID);
-						socialContainer.Blocked = await Database.Social.GetBlocked(_db, ownerID);
-
-						// get stats
-						PlayerStats GameStats = await Database.UserStats.GetPlayerStats(_db, ownerID);
-
-						m_dictSharedUserData[ownerID] = new SharedUserData(ownerID, socialContainer, strDisplayName, bIsAdmin, GameStats);
-					}
-
-					// clear abandoned flag
-					userCacheData.MarkNotAbandoned();
-
-					// NOTE: We intentionally do NOT call ClearPlayerIngameAbandon on reconnect.
-					// RecordPlayerIngameAbandon only stores the FIRST disconnect time.  Clearing
-					// it here was the root cause of the wrong-winner ELO bug:
-					//   A kills game → RecordPlayerIngameAbandon(A) set
-					//   A relaunches and reconnects → ClearPlayerIngameAbandon(A) wipes the record
-					//   Fallback uses TimeMemberLeft[A] (set much later) > IngameAbandon[B]
-					//   → A incorrectly wins
-				}
-			}
-			else
-			{
-				Console.WriteLine("--> WEBSOCKET CONNECT");
-
-				// how many other sessions do they have online?
-				bool bIsFirstSessionForUser = WebSocketManager.GetAllDataFromUser(ownerID).Count == 0;
-
-				// kill any existing sessions for this user of same session type
-				if (m_dictWebsockets[sessionType].TryGetValue(ownerID, out UserWebSocketInstance? existingSession))
-				{
-					Console.WriteLine("Killing existing session for {0} ({1})", ownerID, strDisplayName);
-					await DeleteSession(ownerID, sessionType, existingSession, !bIsReconnect);
-				}
-
-				// get and cache social container
-				UserSocialContainer socialContainer = new();
-				socialContainer.Friends = await Database.Social.GetFriends(_db, ownerID);
-				socialContainer.PendingRequests = await Database.Social.GetPendingFriendsRequests(_db, ownerID);
-				socialContainer.Blocked = await Database.Social.GetBlocked(_db, ownerID);
-
-				// get stats
-				PlayerStats GameStats = await Database.UserStats.GetPlayerStats(_db, ownerID);
-
-				userCacheData = new UserSession(ownerID, sessionType, client_id, strContinent, strCountry, dLatitude, dLongitude);
-				m_dictUserSessions[sessionType][ownerID] = userCacheData;
-				
-				// TODO_SOCIAL: Move this to a class
-				// inform any friends who are online that this person just came online (if they had no other sessions prior)
-				if (bIsFirstSessionForUser)
-				{
-					WebSocketMessage_Social_FriendStatusChanged friendStatusChangedEvent = new();
-					friendStatusChangedEvent.msg_id = (int)EWebSocketMessageID.SOCIAL_FRIEND_ONLINE_STATUS_CHANGED;
-					friendStatusChangedEvent.display_name = strDisplayName;
-					friendStatusChangedEvent.online = true;
-					byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(friendStatusChangedEvent));
-
-					// friends are reciprocal so we can just iterate our friends
-					foreach (Int64 friendID in socialContainer.Friends)
-					{
-						WebsocketHelper.SendToAllSessionsOfUser(friendID, bytesJSON);
-					}
-				}
-
-				// TODO_EFCORE: check reconnect again, reconnect shouldnt increment ref count (nothing is done above)
-				// create or increment shared data
-				if (m_dictSharedUserData.TryGetValue(ownerID, out SharedUserData? sharedData))
-				{
-					// increment
-					sharedData.IncrementRefCount();
-				}
-				else
-				{
-					m_dictSharedUserData[ownerID] = new SharedUserData(ownerID, socialContainer, strDisplayName, bIsAdmin, GameStats);
-				}
+				userCacheData.SessionEventID = sessionEventID;
 			}
 
-			// now create a websocket, we always do this whether its reconnect or not, only data is persistent
-			// close the previous socket first: it may still be open, and its send loop must stop reading the session's queue
-			if (m_dictWebsockets[sessionType].TryRemove(ownerID, out UserWebSocketInstance? supersededSess) && supersededSess != null)
-			{
-				Console.WriteLine("Closing superseded websocket for {0} ({1})", ownerID, strDisplayName);
-				await supersededSess.CloseAsync(WebSocketCloseStatus.NormalClosure, "Superseded by a newer connection");
-			}
+			RealtimeConnection newSess = new RealtimeConnection(transport, sessionType, ownerID, userCacheData);
 
-			UserWebSocketInstance newSess = new UserWebSocketInstance(sessionType, ownerID, userCacheData);
-			m_dictWebsockets[sessionType][ownerID] = newSess;
+			// SetPeerTransports is required again after every Ready, so a reused session forgets the previous connection's list;
+			// from here on only the new connection's SetPeerTransports counts, a late one of the superseded connection is dropped
+			userCacheData.ResetPeerTransports(newSess);
+			RecordConnectionSnapshot();
 
-			// update last login and last ip
-			await Database.Users.UpdateLastLoginData(_db, ownerID, ipAddr);
 
 			// TODO_EFCORE: Optimize this, dont iterate all the time
 			int numSessions = WebSocketManager.GetNumberOfUsersOnline();
@@ -508,38 +312,7 @@ namespace GenOnlineService
 
 			Console.Title = String.Format("GenOnline - {0} players", numSessions);
 
-			SharedUserData? sharedUserData = WebSocketManager.GetSharedDataForUser(ownerID);
-
-			// inform the user of any pending friends activities
-			{
-				int numOnline = 0;
-				int numPending = sharedUserData.GetSocialContainer().PendingRequests.Count;
-
-				foreach (Int64 friendID in sharedUserData.GetSocialContainer().Friends)
-				{
-					if (WebSocketManager.GetSessionFromUser(friendID, sessionType) != null)
-					{
-						++numOnline;
-					}
-				}
-
-				if (numOnline > 0 || numPending > 0)
-				{
-					WebSocketMessage_FriendsOverallStatusUpdate outboundMsg = new WebSocketMessage_FriendsOverallStatusUpdate();
-					outboundMsg.msg_id = (int)EWebSocketMessageID.SOCIAL_FRIENDS_OVERALL_STATUS_UPDATE;
-					outboundMsg.num_online = numOnline;
-					outboundMsg.num_pending = numPending;
-					byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outboundMsg));
-					// queued: the socket isn't attached until the handshake completes
-					userCacheData.QueueWebsocketSend(bytesJSON);
-				}
-			}
-
 			return newSess;
-		}
-
-		private static void RecordConnectionSnapshot()
-		{
 		}
 
 		public static void Tick()
@@ -573,14 +346,6 @@ namespace GenOnlineService
 
 		public static async Task CheckForTimeouts()
 		{
-			foreach (var sessionDataByClient in m_dictWebsockets)
-			{
-				foreach (var sessionData in sessionDataByClient.Value)
-				{
-					sessionData.Value.QueueKeepAlive();
-				}
-			}
-
 			// do we need to clear out cache entries?
 			List<(Int64 UserID, EUserSessionType SessionType, UserSession Session)> lstCacheEntriesToDestroy = new();
 			foreach (var sessionDataPerClientType in m_dictUserSessions)
@@ -742,6 +507,32 @@ namespace GenOnlineService
 
 		internal static bool RemoveSessionData(UserSession session)
 		{
+			if (!m_dictUserSessions[session.GetSessionType()].TryRemove(new KeyValuePair<long, UserSession>(session.m_UserID, session)))
+				return false;
+
+			// Every real teardown (abandoned expiry, logout, kick/ban, superseding or fresh login) ends here via
+			// DestroySessionAsync, so the per-user middleware ID is dropped here and nowhere else. Transient
+			// websocket drops never reach this, which is what lets the ID survive a reconnect.
+			if (session.GetSessionType() == EUserSessionType.GameClient)
+			{
+				ClearMiddlewareIDForUser(session.m_UserID);
+			}
+
+			if (m_dictSharedUserData.TryGetValue(session.m_UserID, out var shared))
+			{
+				shared.DecrementRefCount();
+				if (shared.NeedsGC())
+				{
+					m_dictSharedUserData.TryRemove(new KeyValuePair<long, SharedUserData>(session.m_UserID, shared));
+				}
+			}
+
+			// friends see the session type disappear, or the user go offline with the last one, a switch to another copy shows no change,
+			// and a fenced copy leaves presence to the copy that serves now, where the user reconnects
+			if (!session.SwitchingAway && !GenOnlineService.Failover.RealtimeFailover.Fenced)
+			{
+				RealtimeHub.PublishPresence(session.m_UserID);
+			}
 			Console.Title = $"GenOnline - {GetNumberOfUsersOnline()} players";
 			return true;
 		}
@@ -791,6 +582,9 @@ namespace GenOnlineService
 		};
 
 		private static ConcurrentDictionary<Int64, SharedUserData> m_dictSharedUserData = new();
+		private static ConcurrentDictionary<Int64, string> m_dictMiddlewareIDs = new();
+		private static ConcurrentDictionary<string, Int64> m_dictMiddlewareIDOwners = new(StringComparer.Ordinal);
+		private static readonly object m_middlewareIDLock = new();
 
 		public static ConcurrentDictionary<EUserSessionType, ConcurrentDictionary<Int64, UserSession>> GetUserDataCache()
 		{
@@ -799,15 +593,6 @@ namespace GenOnlineService
 
 		public static SharedUserData? GetSharedDataForUser(string strDisplayName)
 		{
-			foreach (var kvPair in m_dictSharedUserData)
-			{
-				if (String.Equals(kvPair.Value.m_strDisplayName, strDisplayName, StringComparison.OrdinalIgnoreCase))
-				{
-					return kvPair.Value;
-				}
-			}
-
-			return null;
 			int hash = strDisplayName.LastIndexOf('#');
 			int tag = -1;
 			if (hash > 0 && Int32.TryParse(strDisplayName.AsSpan(hash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
@@ -861,6 +646,7 @@ namespace GenOnlineService
 
 		public enum EMiddlewareIDApplyResult
 		{
+			Unchanged,
 			HeldByOtherUser,
 			LockedInLobby
 		}
@@ -880,12 +666,23 @@ namespace GenOnlineService
 
 		public static string GetMiddlewareIDForUser(Int64 userID)
 		{
+			if (userID != -1 && m_dictMiddlewareIDs.TryGetValue(userID, out string? strMiddlewareUserID))
+			{
+				return strMiddlewareUserID ?? String.Empty;
+			}
 
 			return String.Empty;
 		}
 
 		public static void ClearMiddlewareIDForUser(Int64 userID)
 		{
+			lock (m_middlewareIDLock)
+			{
+				if (m_dictMiddlewareIDs.TryRemove(userID, out string? strPrevious) && !String.IsNullOrEmpty(strPrevious))
+				{
+					m_dictMiddlewareIDOwners.TryRemove(new KeyValuePair<string, Int64>(strPrevious, userID));
+				}
+			}
 		}
 
 		public static List<UserSession> GetAllDataFromUser(Int64 userID)
@@ -936,6 +733,17 @@ namespace GenOnlineService
 			return closed;
 		}
 
+		// Closes only the connections on this copy opened with that sign-in and destroys their sessions, the user's other sign-ins stay
+		public static async Task<int> DisconnectSignIn(string authorizationID, string closeCode)
+		{
+			// sessions inside their reconnect grace have no connection but still belong to the sign-in
+			List<UserSession> matches = m_dictUserSessions.Values
+				.SelectMany(byUser => byUser.Values)
+				.Where(s => s.AuthorizationID == authorizationID)
+				.ToList();
+			return matches.Count;
+		}
+
 		public static Task<bool> ClearDataFromUser(Int64 userID, EUserSessionType sessionType)
 		{
 			var session = GetSessionFromUser(userID, sessionType);
@@ -946,9 +754,6 @@ namespace GenOnlineService
 		// helpers
 		private static readonly object g_dirtyLobbyRoomsLock = new();
 		private static readonly HashSet<int> g_dirtyLobbyRooms = new();
-		private static readonly HashSet<UserSession> g_dirtyLobbySessions = new();
-		private static readonly object g_dirtyMemberRoomsLock = new();
-		private static readonly HashSet<int> g_dirtyMemberRooms = new();
 
 		public static void QueueLobbyListUpdateForViewers(int networkRoomID)
 		{
@@ -963,153 +768,11 @@ namespace GenOnlineService
 			}
 		}
 
-		public static void QueueLobbyListUpdateForSession(UserSession session)
-		{
-			lock (g_dirtyLobbyRoomsLock)
-			{
-				g_dirtyLobbySessions.Add(session);
-			}
-		}
 
+		// Lobby list changes coalesce in LobbyListPublisher and flush from the lobby tick
 		internal static void FlushLobbyListUpdates()
 		{
-			int[] dirtyRooms;
-			HashSet<UserSession> directlyDirtySessions;
-			lock (g_dirtyLobbyRoomsLock)
-			{
-				dirtyRooms = g_dirtyLobbyRooms.ToArray();
-				directlyDirtySessions = new HashSet<UserSession>(g_dirtyLobbySessions);
-				g_dirtyLobbyRooms.Clear();
-				g_dirtyLobbySessions.Clear();
-			}
-
-			if (dirtyRooms.Length == 0 && directlyDirtySessions.Count == 0)
-			{
-				return;
-			}
-
-			byte[] bytesJSON = CreateLobbyListUpdateBytes();
-			HashSet<UserSession> sessionsToCheck = new(m_dictUserSessions.Values.SelectMany(sessions => sessions.Values));
-			sessionsToCheck.UnionWith(directlyDirtySessions);
-			foreach (UserSession session in sessionsToCheck)
-			{
-				if (directlyDirtySessions.Contains(session)
-					|| dirtyRooms.Any(roomID => RoomCatalog.CanViewLobby(session.selectedNetworkRoomID, roomID)))
-				{
-					session.QueueWebsocketSend(bytesJSON);
-				}
-			}
-		}
-
-		private static byte[] CreateLobbyListUpdateBytes()
-		{
-			WebSocketMessage_CurrentNetworkRoomLobbyListUpdate lobbyListUpdate = new()
-			{
-				msg_id = (int)EWebSocketMessageID.NETWORK_ROOM_LOBBY_LIST_UPDATE
-			};
-			return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(lobbyListUpdate));
-		}
-
-		public static void QueueRoomSelectionAccepted(UserSession session, UInt64? requestID)
-		{
-			QueueRoomSelectionResult(session, requestID, null, null);
-		}
-
-		public static void QueueRoomSelectionRejected(UserSession session, UInt64? requestID, int? rejectedRoomID, string error)
-		{
-			QueueRoomSelectionResult(session, requestID, rejectedRoomID, error);
-		}
-
-		private static void QueueRoomSelectionResult(UserSession session, UInt64? requestID, int? rejectedRoomID, string? error)
-		{
-			WebSocketMessage_NetworkRoomMemberListUpdate memberListUpdate = CreateRoomMemberListUpdate(session.networkRoomID);
-			memberListUpdate.request_id = requestID;
-			memberListUpdate.selected_room_id = session.selectedNetworkRoomID;
-			memberListUpdate.effective_room_id = session.networkRoomID;
-			memberListUpdate.rejected_room_id = rejectedRoomID;
-			memberListUpdate.room_selection_error = error;
-			session.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(memberListUpdate)));
-		}
-
-		private static WebSocketMessage_NetworkRoomMemberListUpdate CreateRoomMemberListUpdate(int roomID)
-		{
-			WebSocketMessage_NetworkRoomMemberListUpdate memberListUpdate = new()
-			{
-				msg_id = (int)EWebSocketMessageID.NETWORK_ROOM_MEMBER_LIST_UPDATE
-			};
-			if (roomID < 0)
-			{
-				return memberListUpdate;
-			}
-
-			foreach (UserSession session in m_dictUserSessions.Values.SelectMany(byType => byType.Values))
-			{
-				EUserSessionType sessionType = session.GetSessionType();
-				if (session.networkRoomID != roomID)
-				{
-					continue;
-				}
-
-				SharedUserData? sharedUserData = GetSharedDataForUser(session.m_UserID);
-				if (sharedUserData == null)
-				{
-					continue;
-				}
-
-				string displayName = sharedUserData.IsAdmin()
-					? $"[★★GO STAFF★★] {sharedUserData.m_strDisplayName}"
-					: sharedUserData.m_strDisplayName;
-
-				if (sessionType == EUserSessionType.GameLauncher)
-				{
-					displayName += session.m_client_id == KnownClients.EKnownClients.genhub ? " [GENHUB]" : " [LAUNCHER]";
-				}
-				else if (sessionType == EUserSessionType.ChatClient)
-				{
-					displayName += " [WEBCHAT]";
-				}
-
-				memberListUpdate.members.Add(new RoomMember(session.m_UserID, displayName, sharedUserData.IsAdmin()));
-			}
-
-			return memberListUpdate;
-		}
-
-		public static void TickRoomMemberList()
-		{
-			int[] dirtyRooms;
-			lock (g_dirtyMemberRoomsLock)
-			{
-				dirtyRooms = g_dirtyMemberRooms.ToArray();
-				g_dirtyMemberRooms.Clear();
-			}
-
-			foreach (int roomID in dirtyRooms)
-			{
-				WebSocketMessage_NetworkRoomMemberListUpdate memberListUpdate = CreateRoomMemberListUpdate(roomID);
-				byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(memberListUpdate));
-
-				foreach (UserSession session in m_dictUserSessions.Values.SelectMany(byType => byType.Values))
-				{
-					if (session.networkRoomID == roomID)
-					{
-						session.QueueWebsocketSend(bytesJSON);
-					}
-				}
-			}
-		}
-
-		public static void MarkRoomMemberListAsDirty(int roomID)
-		{
-			if (roomID < 0)
-			{
-				return;
-			}
-
-			lock (g_dirtyMemberRoomsLock)
-			{
-				g_dirtyMemberRooms.Add(roomID);
-			}
+			LobbyListPublisher.Flush(ServiceLocator.Services.GetRequiredService<LobbyManager>());
 		}
 	}
 
@@ -1137,7 +800,6 @@ namespace GenOnlineService
 
 		public Int64 m_UserID = -1;
 		public string m_strDisplayName = String.Empty;
-		private bool m_bIsAdmin;
 
 		// Shared by the user's sessions and dropped with the last one; the client resends its choice on every connect
 		public GenOnlineService.Realtime.PresenceStatus PresenceStatus { get; set; }
@@ -1150,8 +812,6 @@ namespace GenOnlineService
 		private UserSocialContainer m_socialContainer;
 
 		public UserSocialContainer GetSocialContainer() { return m_socialContainer; }
-
-		public bool IsAdmin() { return m_bIsAdmin; }
 
 		public bool TryConsumeChatMessage()
 		{
@@ -1195,21 +855,6 @@ namespace GenOnlineService
 			}
 		}
 
-		public SharedUserData(Int64 ownerID, UserSocialContainer socialContainer, string strDisplayName, bool bIsAdmin, PlayerStats userStats)
-		{
-			m_strDisplayName = strDisplayName;
-			m_bIsAdmin = bIsAdmin;
-
-			m_UserID = ownerID;
-
-			m_socialContainer = socialContainer;
-
-			GameStats = userStats;
-
-			// upon creation, immediately increment ref count
-			IncrementRefCount();
-		}
-
 		public SharedUserData(Int64 ownerID, UserSocialContainer socialContainer, string strDisplayName, int nameTag, PlayerStats userStats)
 		{
 			m_strDisplayName = strDisplayName;
@@ -1232,6 +877,11 @@ namespace GenOnlineService
 	{
 		internal static Int64 ReconnectGracePeriodMS => Get("reconnect_grace_period_ms", 30000);
 
+		// the game waits 60 seconds for a silent player before it disconnects them, so a match grace below that drops a player the game still waits for
+		internal static Int64 InGameReconnectGracePeriodMS => Math.Max(Get("ingame_reconnect_grace_period_ms", 60000), ReconnectGracePeriodMS);
+
+		internal static Int64 ReconnectGracePeriodFor(ELobbyState? lobbyState) => lobbyState == ELobbyState.INGAME ? InGameReconnectGracePeriodMS : ReconnectGracePeriodMS;
+
 		private static Int64 Get(string key, Int64 defaultValue)
 		{
 			Int64 value = Program.g_Config?.GetSection("Core").GetValue(key, defaultValue) ?? defaultValue;
@@ -1241,6 +891,11 @@ namespace GenOnlineService
 
 	public class UserSession
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(UserSession));
+
+		private int retired;
+		internal bool IsRetired => Volatile.Read(ref retired) != 0;
+
 		public Int64 m_UserID = -1;
 		
 		public string m_strContinent;
@@ -1250,11 +905,13 @@ namespace GenOnlineService
 		
 		private EUserSessionType m_sessionType = EUserSessionType.None;
 
-		private string ACExeCRC = String.Empty;
-
 		public UInt16 MatchmakingPlaylistID = 0;
+		public long MatchmakingStartedTimestamp = 0;
 		public ConcurrentList<int> MatchmakingMapIndicies = new();
 		internal bool IsRegisteredForMatchmaking { get; set; } = false;
+
+		// Set when a planned handover sends this session with an open connection to another copy that keeps its seat or ticket, friends see no change
+		internal volatile bool SwitchingAway;
 		internal SemaphoreSlim MatchmakingStateLock { get; } = new(1, 1);
 
 		// NOTE: These are not set on login, only when in quickmatch!
@@ -1264,9 +921,47 @@ namespace GenOnlineService
 
 		public GameBuild MatchmakingBuild = new GameBuild(String.Empty, 0, 0, EKnownAnticheatID.NONE);
 
+		// The plugin transports of SetPeerTransports in the current connection, null until the client sends them;
+		// the list is kept with the connection it belongs to, so one connection's list never stands in for another's
+		private sealed record PeerTransportsOf(object? Connection, string[]? Transports);
+		private volatile PeerTransportsOf m_peerTransports = new(null, null);
+		internal IReadOnlyList<string>? PeerTransports => m_peerTransports.Transports;
+
+		internal object? PeerTransportsConnection => m_peerTransports.Connection;
+
+		// The last accepted ping beacon report, never stored or handed over, so another copy estimates from GeoIP until the next report
+		internal volatile IReadOnlyDictionary<string, int>? RegionRtts;
+		private long m_regionReportAtMs = long.MinValue;
+
+		internal bool TryTakeRegionReport(long nowMs, long intervalMs, out long retryAfterMs)
+		{
+			while (true)
+			{
+				long last = Interlocked.Read(ref m_regionReportAtMs);
+				if (last != long.MinValue && nowMs - last < intervalMs)
+				{
+					retryAfterMs = last + intervalMs - nowMs;
+					return false;
+				}
+				if (Interlocked.CompareExchange(ref m_regionReportAtMs, nowMs, last) == last)
+				{
+					retryAfterMs = 0;
+					return true;
+				}
+			}
+		}
+
+		private int m_signallingResendPending;
+
 		internal void ResetPeerTransports(object connection)
 		{
+			Interlocked.Exchange(ref m_signallingResendPending, 0);
+			m_peerTransports = new PeerTransportsOf(connection, null);
 		}
+
+		internal void MarkSignallingResendPending() => Interlocked.Exchange(ref m_signallingResendPending, 1);
+
+		internal bool TakeSignallingResend() => m_peerTransports.Transports != null && Interlocked.Exchange(ref m_signallingResendPending, 0) == 1;
 
 		private ConcurrentList<UInt64> m_lstHistoricMatchIDs = new();
 		private ConcurrentDictionary<UInt64, int> m_lstHistoricMatchIDToSlotIndexMap = new();
@@ -1275,23 +970,17 @@ namespace GenOnlineService
 
 		private Int64 m_timeAbandoned = -1;
 
-		private string m_strMiddlewareUserID = String.Empty;
-
-		public KnownClients.EKnownClients m_client_id = KnownClients.EKnownClients.unknown;
+		public string m_client_id = String.Empty;
 		DateTime m_CreateTime = DateTime.Now;
 		public DateTime GetCreationTime()
 		{
 			return m_CreateTime;
 		}
 
-		public void SetMiddlewareID(string strMiddlewareUserID)
-		{
-			m_strMiddlewareUserID = strMiddlewareUserID;
-		}
 
 		public string GetMiddlewareID()
 		{
-			return m_strMiddlewareUserID;
+			return WebSocketManager.GetMiddlewareIDForUser(m_UserID);
 		}
 
 		public EUserSessionType GetSessionType()
@@ -1310,9 +999,43 @@ namespace GenOnlineService
 			return mostRecentMatchID;
 		}
 
+		// Modules already reported for the current match. Type2 probes repeat and the DB has a unique key
+		// on (user_id, match_id, module_name), so only the current match is relevant and older entries are dropped.
+		private const int MaxFlaggedModulesPerMatch = 4096;
+		private readonly object m_flaggedModulesLock = new();
+		private UInt64 m_flaggedModulesMatchID = 0;
+		private readonly HashSet<string> m_flaggedModules = new(StringComparer.Ordinal);
+
+		public bool IsModuleFlagged(UInt64 matchID, string moduleName)
+		{
+			lock (m_flaggedModulesLock)
+			{
+				return m_flaggedModulesMatchID == matchID && m_flaggedModules.Contains(moduleName);
+			}
+		}
+
 		// Call only after the DB write succeeded, so a transient failure is retried on the next probe
 		public void MarkModulesFlagged(UInt64 matchID, IEnumerable<string> moduleNames)
 		{
+			lock (m_flaggedModulesLock)
+			{
+				if (m_flaggedModulesMatchID != matchID)
+				{
+					m_flaggedModules.Clear();
+					m_flaggedModulesMatchID = matchID;
+				}
+
+				foreach (string moduleName in moduleNames)
+				{
+					// Bound memory against clients spamming unique names, the DB upsert stays idempotent anyway
+					if (m_flaggedModules.Count >= MaxFlaggedModulesPerMatch)
+					{
+						break;
+					}
+
+					m_flaggedModules.Add(moduleName);
+				}
+			}
 		}
 
 		public TimeSpan GetDuration()
@@ -1320,7 +1043,7 @@ namespace GenOnlineService
 			return DateTime.Now - m_CreateTime;
 		}
 
-		public UserSession(Int64 ownerID, EUserSessionType sessionType, KnownClients.EKnownClients client_id, string strContinent, string strCountry, double dLatitude, double dLongitude)
+		public UserSession(Int64 ownerID, EUserSessionType sessionType, string client_id, string strContinent, string strCountry, double dLatitude, double dLongitude)
 		{
 			m_sessionType = sessionType;
 			m_client_id = client_id;
@@ -1330,22 +1053,6 @@ namespace GenOnlineService
 			m_dLongitude = dLongitude;
 
 			m_UserID = ownerID;
-
-			// store the exe CRC (this is actually the .CODE section, for AC)
-			if (Helpers.g_dictInitialExeCRCs.ContainsKey(ownerID))
-			{
-				ACExeCRC = Helpers.g_dictInitialExeCRCs[ownerID].ToUpper();
-				Helpers.g_dictInitialExeCRCs.Remove(ownerID, out string removedCRC);
-			}
-		}
-
-		public UserSession(Int64 ownerID, EUserSessionType sessionType, string client_id, string strContinent, string strCountry, double dLatitude, double dLongitude)
-		{
-			m_sessionType = sessionType;
-			m_strContinent = strContinent;
-			m_strCountry = strCountry;
-			m_dLatitude = dLatitude;
-			m_dLongitude = dLongitude;
 		}
 
 		public void MarkAbandoned()
@@ -1390,17 +1097,6 @@ namespace GenOnlineService
 			}
 		}
 
-		public async Task<UserWebSocketInstance> CloseWebsocket(WebSocketCloseStatus reason, string strReason)
-		{
-			UserWebSocketInstance websocketForUser = WebSocketManager.GetWebSocketForSession(this);
-			if (websocketForUser != null)
-			{
-				await websocketForUser.CloseAsync(reason, strReason);
-			}
-
-			return websocketForUser;
-		}
-
 		// outlives the socket so queued messages reach the client after a reconnect; the attached socket's send loop is the only reader
 		private const int c_MaxQueuedSends = 1024;
 		private readonly Channel<byte[]> m_outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(c_MaxQueuedSends)
@@ -1410,6 +1106,8 @@ namespace GenOnlineService
 		});
 
 		public ChannelReader<byte[]> OutboundWebsocketSends => m_outbound.Reader;
+
+		public string? AuthorizationID { get; set; }
 
 		// The session event that started this session, null when it was not written or the session was restored after a failover
 		public long? SessionEventID { get; set; }
@@ -1421,36 +1119,8 @@ namespace GenOnlineService
 			// Core:reconnect_grace_period_ms; defaults to 30 seconds, unchanged from before this
 			// was configurable (the old comment here said "5 minutes", which was wrong - 30000 is
 			// milliseconds, i.e. 30 seconds).
-			return Environment.TickCount64 - m_timeAbandoned >= UserSessionSettings.ReconnectGracePeriodMS;
-		}
-
-		private bool m_bSubscribedToRealtimeSocialupdates = false;
-		public void SetSubscribedToRealtimeSocialUpdates(bool bSubscribe)
-		{
-			m_bSubscribedToRealtimeSocialupdates = bSubscribe;
-		}
-
-		public bool IsSubscribedToRealtimeSocialUpdates()
-		{
-			return m_bSubscribedToRealtimeSocialupdates;
-		}
-
-		public async Task RegisterExeCRC(string strExeCRC)
-		{
-			if (ACExeCRC.ToUpper() != strExeCRC.ToUpper())
-			{
-				// Flag the account for review
-				UInt64 mostRecentMatchID = 0;
-				if (m_lstHistoricMatchIDs.Count > 0)
-				{
-					mostRecentMatchID = m_lstHistoricMatchIDs[m_lstHistoricMatchIDs.Count - 1];
-				}
-
-				using var scope = ServiceLocator.Services.CreateScope();
-				var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-				await using var db = await factory.CreateDbContextAsync();
-				await Database.AntiCheat.FlagAccountForReview(db, m_UserID, ACExeCRC, strExeCRC, mostRecentMatchID);
-			}
+			ELobbyState? lobbyState = currentLobbyID == -1 ? null : ServiceLocator.Services?.GetService<LobbyManager>()?.GetLobby(currentLobbyID)?.State;
+			return Environment.TickCount64 - m_timeAbandoned >= UserSessionSettings.ReconnectGracePeriodFor(lobbyState);
 		}
 
 		public string GetFullCountryName()
@@ -1534,15 +1204,9 @@ namespace GenOnlineService
 			}
 
 			Int16 oldRoom = networkRoomID;
+
 			selectedNetworkRoomID = newRoomID;
 			networkRoomID = targetRoomID;
-
-			if (oldRoom != networkRoomID)
-			{
-				WebSocketManager.MarkRoomMemberListAsDirty(oldRoom);
-				WebSocketManager.MarkRoomMemberListAsDirty(networkRoomID);
-			}
-
 			return true;
 		}
 
@@ -1567,7 +1231,6 @@ namespace GenOnlineService
 		public Int16 networkRoomID = -1;
 
 
-		// lobby id
 		public Int64 currentLobbyID = -1;
 	}
 
@@ -1724,6 +1387,7 @@ namespace GenOnlineService
 	};
 	public static class SessionHelpers
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(SessionHelpers));
 
 		public static bool SessionTypeHasAccessTo(EUserSessionType sessType, ESessionAccessType accessType)
 		{
@@ -1742,80 +1406,14 @@ namespace GenOnlineService
 			return false;
 		}
 
-		public static async Task FullyDestroyPlayerSession(Int64 user_id, UserSession? userData, bool bMigrateLobbyIfPresent)
-		{
-			// NOTE: Dont assume userData is valid, use user_id for user id
-			Console.ForegroundColor = ConsoleColor.Cyan;
-			Console.WriteLine("FullyDestroyPlayerSession for user {0}", user_id);
-			Console.ForegroundColor = ConsoleColor.Gray;
-
-			// invalidate any TURN credentials
-			TURNCredentialManager.DeleteCredentialsForUser(user_id);
-
-			// TODO: Implement single point of presence? gets dicey if multiple logins
-			// TODO: Dont destroy this, just mark inactive/offline, we use this as a saved credential system
-
-			// session tied to this token (keep other ones attached to user_id, could be other machines)
-			// TODO_JWT: Remove table fully + set logged out
-			//await m_Inst.Query("DELETE FROM sessions WHERE user_id={0} AND session_type={1};", user_id, (int)ESessionType.Game);
-
-			// leave any lobby
-			Console.WriteLine("[Source 2] User {0} Leave Any Lobby", user_id);
-
-			var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-			await lobbyManager.LeaveAnyLobby(user_id);
-
-			await lobbyManager.CleanupUserLobbiesNotStarted(user_id);
-
-			// remove from any matchmaking
-			if (userData != null)
-			{
-				await MatchmakingManager.DeregisterPlayer(userData);
-			}
-
-			// TODO: Client needs to handle this... itll start returning 404
-		}
-
-		public async static Task SetUsedLoggedIn(Int64 userID, KnownClients.EKnownClients clientID, EUserSessionType sessionType)
-		{
-			// TODO_EFCORE: website uses this index as 1 (60hz) to 0 (30hz), update it to use new enum + support new clients, also need to update DB to match
-			// TODO_EFCORE: Move away from db for this and just have website login call endpoint on service
-			//UInt16 clientID = clientIDStr == "gen_online_60hz" ? (UInt16)1 : (UInt16)0;
-
-			Console.ForegroundColor = ConsoleColor.Cyan;
-			Console.WriteLine("StartSession deleing other sessions for user {0}", userID);
-			Console.ForegroundColor = ConsoleColor.Gray;
-
-			// kill any WS they had too, StartSession comes before WS connects
-			// disconnect any other sessions with this ID
-			UserSession? sess = GenOnlineService.WebSocketManager.GetSessionFromUser(userID, sessionType);
-			if (sess != null)
-			{
-				Console.ForegroundColor = ConsoleColor.Cyan;
-				Console.WriteLine("Found duplicate session for user {0}", userID);
-				Console.ForegroundColor = ConsoleColor.Gray;
-
-				UserWebSocketInstance? oldWS = GenOnlineService.WebSocketManager.GetWebSocketForSession(sess);
-				await GenOnlineService.WebSocketManager.DeleteSession(userID, sessionType, oldWS, false);
-			}
-		}
-
 		public async static Task SetUsedLoggedIn(Int64 userID, EUserSessionType sessionType)
 		{
+			s_log.LogInformation("StartSession deleting other sessions for user {UserId}", userID);
 
 			// kill any WS they had too, StartSession comes before WS connects
 			// disconnect any other sessions with this ID
 			UserSession? sess = GenOnlineService.WebSocketManager.GetSessionFromUser(userID, sessionType);
 		}
-	}
-
-	public enum EAccountType
-	{
-		Unknown = -1,
-		Steam = 0,
-		Discord = 1,
-		Ghost = 2,
-		DevAccount = 3
 	}
 
 	public class PlayerStats
@@ -2500,7 +2098,9 @@ namespace GenOnlineService
 
 	public static class S3CredentialManager
 	{
-		private static AmazonS3Client m_s3client = null;
+		private static readonly ILogger s_log = AppLog.For(typeof(S3CredentialManager));
+
+		private static AmazonS3Client? m_s3client = null;
 		private static bool s_uploadsEnabled = false;
 
 		public static void Initialize()
@@ -2515,7 +2115,7 @@ namespace GenOnlineService
 			// When uploads are disabled, the S3 settings are intentionally optional.
 			if (!s_uploadsEnabled)
 			{
-				Console.WriteLine("MatchData: upload_match_data is false, replay and screenshot uploads are disabled.");
+				s_log.LogInformation("MatchData: upload_match_data is false, replay and screenshot uploads are disabled");
 				return;
 			}
 
@@ -2528,7 +2128,11 @@ namespace GenOnlineService
 			};
 
 			m_s3client = new AmazonS3Client(access_key, secret_key, config);
+			s_store = new GenOnlineService.Service.S3MatchDataStore(m_s3client, bucket_name);
 		}
+
+		public static GenOnlineService.Service.IMatchDataStore? Store => s_store;
+		private static GenOnlineService.Service.IMatchDataStore? s_store;
 
 		private static void GetS3Config(out int TTL, out string access_key, out string secret_key, out string bucket_name, out string endpoint)
 		{
@@ -2591,10 +2195,17 @@ namespace GenOnlineService
 		// The name carries the ids so files saved from different matches never collide, the stats name is the replay name with another extension
 		public static DateTime? UrlExpiry()
 		{
+			if (!s_uploadsEnabled || m_s3client == null)
+			{
+				return null;
+			}
 
 			GetS3Config(out int TTL, out _, out _, out _, out _);
 			return DateTime.UtcNow.AddMinutes(TTL);
 		}
+
+		internal static string ReplayFileName(UInt64 matchID, Int64 userID) => String.Format("match_{0}_player_{1}.rep", matchID, userID);
+		internal static string StatsFileName(UInt64 matchID, Int64 userID) => String.Format("match_{0}_player_{1}.stats.json.gz", matchID, userID);
 
 		// One prefix per file type so each type can have its own retention, with the same folders under each
 		internal static string ObjectKey(EMetadataFileType fileType, string fileName, UInt64 matchID, Int64 userID, DateTime matchStartTime)
@@ -2624,6 +2235,40 @@ namespace GenOnlineService
 
 		internal static (string FileName, string ContentType)? Describe(EMetadataFileType fileType, EScreenshotType screenshotTypeIfScreenshot, UInt64 matchID, Int64 userID)
 		{
+			if (fileType == EMetadataFileType.FILE_TYPE_SCREENSHOT)
+			{
+				DateTime utcNow = DateTime.UtcNow;
+
+				string screenshotTypePrefix = "screenshot";
+				if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_LOADSCREEN)
+				{
+					screenshotTypePrefix = "loadscreen";
+				}
+				else if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_GAMEPLAY)
+				{
+					screenshotTypePrefix = "gameplay";
+
+					string? strGameplayKey = Program.g_Config?.GetSection("AC").GetValue<string>("sskey");
+					if (strGameplayKey != null)
+					{
+						screenshotTypePrefix = strGameplayKey;
+					}
+				}
+				else if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_SCORESCREEN)
+				{
+					screenshotTypePrefix = "scorescreen";
+				}
+
+				return (String.Format("match_{0}_player_{1}_{2}_{3}_{4}.jpg", matchID, userID, screenshotTypePrefix, utcNow.Hour, utcNow.Minute), "image/jpeg");
+			}
+			else if (fileType == EMetadataFileType.FILE_TYPE_REPLAY)
+			{
+				return (ReplayFileName(matchID, userID), "application/octet-stream");
+			}
+			else if (fileType == EMetadataFileType.FILE_TYPE_STATS)
+			{
+				return (StatsFileName(matchID, userID), "application/gzip");
+			}
 
 			return null;
 		}
@@ -2643,55 +2288,15 @@ namespace GenOnlineService
 
 			GetS3Config(out int TTL, out string access_key, out string secret_key, out string bucket_name, out string client_endpoint);
 			TimeSpan expiresIn = TimeSpan.FromMinutes(TTL);
-
-			DateTime utcNow = DateTime.UtcNow;
-			int hour = utcNow.Hour;
-			int minute = utcNow.Minute;
-
-			string strPerMatchUserIDKey = Helpers.ComputeMD5Hash(String.Format("{0}_{1}", matchID, userID));
 			string strFileName = null;
 
-			string strContentType = String.Empty;
-			string strFolderPrefix = String.Empty; ;
-
-
-			if (fileType == EMetadataFileType.FILE_TYPE_SCREENSHOT)
-			{
-				strContentType = "image/jpeg";
-				fileType = EMetadataFileType.FILE_TYPE_SCREENSHOT;
-
-				string screenshotTypePrefix = "screenshot";
-				if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_LOADSCREEN)
-				{
-					screenshotTypePrefix = "loadscreen";
-				}
-				else if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_GAMEPLAY)
-				{
-					screenshotTypePrefix = "gameplay";
-				}
-				else if (screenshotTypeIfScreenshot == EScreenshotType.SCREENSHOT_TYPE_SCORESCREEN)
-				{
-					screenshotTypePrefix = "scorescreen";
-				}
-
-				strFileName = String.Format("screenshot_{0}_{1}_{2}.jpg", screenshotTypePrefix, hour, minute);
-				strFolderPrefix = "screenshots";
-			}
-			else if (fileType == EMetadataFileType.FILE_TYPE_REPLAY)
-			{
-				strContentType = "application/octet-stream";
-				fileType = EMetadataFileType.FILE_TYPE_REPLAY;
-
-				strFileName = String.Format("match_{0}_user_{1}_replay.rep", matchID, strPerMatchUserIDKey);
-				strFolderPrefix = "replays";
-			}
-
-			if (strFileName == null)
+			(string FileName, string ContentType)? file = Describe(fileType, screenshotTypeIfScreenshot, matchID, userID);
+			if (file == null)
 			{
 				return null;
 			}
 
-			string objectKey = String.Format("{3}/{4}/{5}/{6}/match_{0}/user_{1}/{2}", matchID, strPerMatchUserIDKey, strFileName, strFolderPrefix, matchStartTime.Year, matchStartTime.Month, matchStartTime.Day);
+			string objectKey = ObjectKey(fileType, file.Value.FileName, matchID, userID, matchStartTime);
 
 			var request = new GetPreSignedUrlRequest
 			{
@@ -2699,7 +2304,7 @@ namespace GenOnlineService
 				Key = objectKey,
 				Verb = HttpVerb.PUT,
 				Expires = DateTime.UtcNow.Add(expiresIn),
-				ContentType = strContentType
+				ContentType = file.Value.ContentType
 			};
 
 			// anytime we get an S3 uri, register the metadata
@@ -2716,6 +2321,8 @@ namespace GenOnlineService
 
 	public static class TURNCredentialManager
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(TURNCredentialManager));
+
 		private static ConcurrentDictionary<Int64, string> g_DictTURNUsernames = new();
 
 		private static void GetTURNConfig(out int TTL, out string token, out string key, out bool bShouldInvalidateTokensAutomatically)
@@ -2773,7 +2380,7 @@ namespace GenOnlineService
 			TURNCredentialContainer fakeCreds = new("fake", "fake");
 			await Task.Delay(1);
 			return fakeCreds;
-#endif
+#else
 			GetTURNConfig(out int TurnTTL, out string TurnToken, out string TurnKey, out bool bShouldInvalidateTokensAutomatically);
 
 			// we should only have 1 turn credential at a time... clean it up
@@ -2832,13 +2439,13 @@ namespace GenOnlineService
 				//client.DefaultRequestHeaders.Add("Content-Type", "application/json");
 				try
 				{
-					Console.WriteLine("Start req turn credentials at {0}", Environment.TickCount);
+					var sw = Stopwatch.StartNew();
 					string strURI = String.Format("https://rtc.live.cloudflare.com/v1/turn/keys/{0}/credentials/generate-ice-servers", TurnKey);
 					HttpResponseMessage response = await client.PostAsync(strURI, requestContent);
 
 					if (response.IsSuccessStatusCode)
 					{
-						Console.WriteLine("Finish req turn credentials at {0}", Environment.TickCount);
+						s_log.LogDebug("TURN credential request for user {UserId} took {ElapsedMs}ms", userID, sw.ElapsedMilliseconds);
 						string responseBody = await response.Content.ReadAsStringAsync();
 						TURNResponse? resp = JsonSerializer.Deserialize<TURNResponse>(responseBody);
 
@@ -2874,6 +2481,7 @@ namespace GenOnlineService
 			}
 
 			return null;
+#endif
 		}
 
 		public static async Task DeleteCredentialsForUser(Int64 userID)
@@ -2881,7 +2489,7 @@ namespace GenOnlineService
 #if DEBUG
             await Task.Delay(1);
             return;
-#endif
+#else
 
             GetTURNConfig(out int TurnTTL, out string TurnToken, out string TurnKey, out bool bShouldInvalidateTokensAutomatically);
 
@@ -2944,7 +2552,8 @@ namespace GenOnlineService
 					try
 					{
 						string strURI = String.Format("https://rtc.live.cloudflare.com/v1/turn/keys/{0}/credentials/{1}/revoke", TurnKey, strTURNUsername);
-						HttpResponseMessage response = await client.PostAsync(strURI, requestContent);
+						using HttpResponseMessage response = await client.PostAsync(strURI, requestContent);
+						response.EnsureSuccessStatusCode();
 					}
 					catch
 					{
@@ -2952,6 +2561,7 @@ namespace GenOnlineService
 					}
 				}
 			}
+#endif
 		}
 	}
 
@@ -3042,8 +2652,7 @@ namespace GenOnlineService
 
 				if (userData == null)
 				{
-					thisPriority = EPresencePriority.Lowest;
-					strThisPresence = "Offline";
+					continue;
 				}
 
 				IsOnline = true;
@@ -3069,6 +2678,10 @@ namespace GenOnlineService
 						if (plrLobby.State == ELobbyState.GAME_SETUP)
 						{
 							strThisPresence = String.Format("In lobby '{0}' - Waiting on game setup", plrLobby.Name);
+						}
+						else if (plrLobby.State == ELobbyState.COUNTDOWN)
+						{
+							strThisPresence = String.Format("In lobby '{0}' - Match Starting", plrLobby.Name);
 						}
 						else if (plrLobby.State == ELobbyState.INGAME)
 						{
@@ -3108,11 +2721,6 @@ namespace GenOnlineService
 		public string url { get; set; } = String.Empty;
 	}
 
-	public class WebSocketMessage_StartMatch : WebSocketMessage
-	{
-		public string screenshot_url { get; set; } = String.Empty;
-	}
-
 	public class WebSocketMessage_ModerationNotice : WebSocketMessage
 	{
 		public string action_type { get; set; } = String.Empty;
@@ -3122,39 +2730,9 @@ namespace GenOnlineService
 		public string? scope_type { get; set; }
 	}
 
-	public sealed class WebSocketMessage_ModerationCommand : WebSocketMessage
-	{
-		public UInt64 request_id { get; set; }
-		public string action_type { get; set; } = String.Empty;
-		public Int64? target_user_id { get; set; }
-		public string reason { get; set; } = String.Empty;
-	}
-
-	public sealed class WebSocketMessage_ModerationCommandResult : WebSocketMessage
-	{
-		public UInt64 request_id { get; set; }
-		public bool success { get; set; }
-
-		[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-		public string? error_code { get; set; }
-
-		public string message { get; set; } = String.Empty;
-	}
-
 	public abstract class WebSocketMessage
 	{
 		public int msg_id { get; set; }
-	}
-
-	public class WebSocketMessage_NameChange : WebSocketMessage
-	{
-		public string name { get; set; } = String.Empty;
-	}
-
-	public class WebSocketMessage_FullMeshConnectivityCheckRequest : WebSocketMessage
-	{
-		public Int64 mesh_check_id { get; set; }
-		public int attempt { get; set; }
 	}
 
 	public class WebSocketMessage_FullMeshConnectivityCheckResponseFromUser : WebSocketMessage
@@ -3167,64 +2745,11 @@ namespace GenOnlineService
 		public List<Int64> connecting_map { get; set; } = new();
 	}
 
-	public class WebSocketMessage_Social_NewFriendRequest : WebSocketMessage
-	{
-		public string display_name { get; set; } = String.Empty;
-	}
-
-	public class WebSocketMessage_FullMeshConnectivityCheckOutcome: WebSocketMessage
-	{
-		public bool mesh_complete { get; set; }
-		public List<MissingConnectionEntry> missing_connections { get; set; } = new();
-	}
-
-	public class WebSocketMessage_FullMeshConnectivityCheckOutcomeForHost : WebSocketMessage
-	{
-		public Dictionary<Int64, bool> connectivity_map { get; set; } = new();
-	}
-
-	public class WebSocketMessage_LobbyPasswordChange : WebSocketMessage
-	{
-		public string new_password { get; set; } = String.Empty;
-	}
-	
-	public class WebSocketMessage_NetworkRoomChatMessageInbound : WebSocketMessage
-	{
-		public string? message { get; set; }
-		public bool action { get; set; }
-	}
-
-	public class WebSocketMessage_Social_FriendChatMessage_Inbound : WebSocketMessage
-	{
-		public Int64 target_user_id { get; set; }
-		public string? message { get; set; }
-	}
-
-	public class WebSocketMessage_Social_FriendChatMessage_Outbound : WebSocketMessage
-	{
-		public Int64 source_user_id { get; set; }
-		public Int64 target_user_id { get; set; }
-		public string? message { get; set; }
-	}
-
 	public class WebSocketMessage_Social_FriendStatusChanged : WebSocketMessage
 	{
 		public string display_name { get; set; } = String.Empty;
 		public bool online { get; set; }
 	}
-
-    public class WebSocketMessage_Social_FriendsListDirty: WebSocketMessage
-    {
-    }
-
-    public class WebSocketMessage_Social_FriendsListFull : WebSocketMessage
-    {
-    }
-
-    public class WebSocketMessage_Social_FriendRequestAccepted : WebSocketMessage
-	{
-		public string display_name { get; set; } = String.Empty;
-    }
 
 	public class WebSocketMessage_MatchmakingMessage : WebSocketMessage
 	{
@@ -3250,12 +2775,6 @@ namespace GenOnlineService
 		public string middleware_id { get; set; }
 	}
 
-	public class WebSocketMessage_FriendsOverallStatusUpdate : WebSocketMessage
-	{
-		public int num_online { get; set; } = 0;
-		public int num_pending { get; set; } = 0;
-	}
-
 	public class WebSocketMessage_ACRegisterPlayer : WebSocketMessage
 	{
 		public Int64 user_id { get; set; }
@@ -3274,30 +2793,6 @@ namespace GenOnlineService
 		public Int64 user_id { get; set; }
 	}
 
-	public class WebSocketMessage_LobbyChatMessageInbound : WebSocketMessage
-	{
-		public string? message { get; set; }
-		public bool action { get; set; }
-		public bool announcement { get; set; }
-		public bool show_announcement_to_host { get; set; }
-	}
-
-	public class WebSocketMessage_RequestSignaling : WebSocketMessage
-	{
-		public Int64 target_user_id { get; set; }
-	}
-	public class WebSocketMessage_SignalBidirectional : WebSocketMessage
-	{
-		public Int64 target_user_id { get; set; }
-		public List<byte>? payload { get; set; }
-	}
-
-	public class WebSocketMessage_AnticheatMessage : WebSocketMessage
-	{
-		public Int64 target_user_id { get; set; }
-		public List<byte>? payload { get; set; }
-	}
-
 	public class WebSocketMessage_LobbyChatMessageOutbound : WebSocketMessage
 	{
 		public Int64 user_id { get; set; }
@@ -3306,36 +2801,8 @@ namespace GenOnlineService
 		public bool announcement { get; set; }
 		public bool show_announcement_to_host { get; set; } // TODO: Remove, client doesnt care
 	}
-	public class WebSocketMessage_RelayUpgradeInbound : WebSocketMessage
-	{
-		public Int64 target_user_id { get; set; }
-	}
-
-	public class WebSocketMessage_NetworkRoomMemberListUpdate : WebSocketMessage
-	{
-		public List<RoomMember> members { get; set; } = new();
-
-		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-		public UInt64? request_id { get; set; }
-
-		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-		public Int16? selected_room_id { get; set; }
-
-		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-		public Int16? effective_room_id { get; set; }
-
-		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-		public int? rejected_room_id { get; set; }
-
-		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-		public string? room_selection_error { get; set; }
-	}
 
 	public class WebSocketMessage_CurrentLobbyUpdate : WebSocketMessage
-	{
-	}
-
-	public class WebSocketMessage_CurrentNetworkRoomLobbyListUpdate : WebSocketMessage
 	{
 	}
 
@@ -3346,18 +2813,5 @@ namespace GenOnlineService
 		{
 			get; set;
 		}
-	}
-
-	public class WebSocketMessage_MatchmakerStartGame : WebSocketMessage
-	{
-
-	}
-
-	public class WebSocketMessage_MatchmakerSetupProgress : WebSocketMessage
-	{
-		public int timeout_ms { get; set; }
-
-		// start countdown length, 0 while the match is still being set up
-		public int countdown_ms { get; set; }
 	}
 }

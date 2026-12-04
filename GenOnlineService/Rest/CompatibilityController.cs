@@ -27,5 +27,13 @@ namespace GenOnlineService.Rest
 	[AllowAnonymous]
 	public sealed class CompatibilityController : ControllerBase
 	{
+		[EndpointSummary("Tells a client build whether it may play.")]
+		[ProducesResponseType<CompatibilityResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/compatibility")]
+		public async Task<IActionResult> Get()
+		{
+			Result<CompatibilityResponse> result = await Compatibility.CheckAsync(Request.Query["client"].FirstOrDefault(), Request.Query["version"].FirstOrDefault());
+			return result.Ok ? RestResults.Ok(result.Data!) : RestResults.Fail(new Failure(result.Code!, result.Params!));
+		}
 	}
 }

@@ -19,6 +19,19 @@
 
 namespace GenOnlineService.Service
 {
+	[GenOnlineService.Api.ApiFixture("post-matches-files-me-report.request")]
+	public sealed record MatchFileReportRequest
+	{
+	}
+
+	[GenOnlineService.Api.ApiFixture("post-matches-files-me-report.response")]
+	public sealed record MatchFileReportResponse
+	{
+	}
 
 	public sealed record StoredObjectInfo(long Size, string ContentType, string ETag);
+
+	public static class MatchFileUploads
+	{
+	}
 }

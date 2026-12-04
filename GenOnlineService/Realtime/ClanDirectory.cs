@@ -16,15 +16,27 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Collections.Concurrent;
 
 namespace GenOnlineService.Realtime
 {
 	// The clan of every clan member, so a Member is built without a query. Reloaded on the reconcile tick, a change made on this copy is applied at once.
 	public static class ClanDirectory
 	{
+		private static readonly ConcurrentDictionary<long, ClanRef> s_byUser = new();
+
+		public static ClanRef? Of(long userID) => s_byUser.TryGetValue(userID, out ClanRef? clan) ? clan : null;
 
 		public static void Set(long userID, ClanRef? clan)
 		{
+			if (clan == null)
+			{
+				s_byUser.TryRemove(userID, out _);
+			}
+			else
+			{
+				s_byUser[userID] = clan;
+			}
 		}
 	}
 }

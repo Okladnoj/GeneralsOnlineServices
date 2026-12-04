@@ -18,7 +18,7 @@
 
 using Amazon.S3.Model;
 using Discord;
-using GenOnlineService.Controllers;
+using GenOnlineService.Realtime;
 using Microsoft.EntityFrameworkCore;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -60,9 +60,13 @@ namespace GenOnlineService
 			// TODO: Remove legacy retry suppression together with the legacy response path.
 			return !meshComplete && !hasLegacyResponse && currentAttempt < maxAttempts;
 		}
+
+		internal static bool ShouldRetry(bool meshComplete, int currentAttempt, int maxAttempts)
+		{
+			return !meshComplete && currentAttempt < maxAttempts;
+		}
 	}
 
-	// Core:full_mesh_check_* in appsettings.json, read on use
 	internal static class FullMeshCheckSettings
 	{
 		// how long an attempt waits for every connection before judging it
@@ -73,11 +77,18 @@ namespace GenOnlineService
 
 		// time given to re-signalled connections before the next attempt
 		internal static int RetryDelayMS => Get("full_mesh_check_retry_delay_ms", 3000);
+		internal static int AttemptWindowMs => Get("full_mesh_check_attempt_window_ms", 8000);
+
+		internal static int SnapshotIntervalMs => Get("full_mesh_check_snapshot_interval_ms", 1000);
+
+		internal static int RetryDelayMs => Get("full_mesh_check_retry_delay_ms", 3000);
 
 		internal static int MaxAttempts => Get("full_mesh_check_max_attempts", 2);
 
 		// upper bound for a whole check, used as the clients' setup timeout
 		internal static int MaxDurationMS => (AttemptWindowMS * MaxAttempts) + (RetryDelayMS * (MaxAttempts - 1));
+
+		internal static int MaxDurationMs => (AttemptWindowMs * MaxAttempts) + (RetryDelayMs * (MaxAttempts - 1));
 
 		private static int Get(string key, int defaultValue)
 		{
@@ -88,6 +99,10 @@ namespace GenOnlineService
 
 	public partial class Lobby
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(Lobby));
+
+		// The clock of the handover signalling grace and the game connection StartSignalling goes to, replaced by tests
+		internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
 		public Int64 LobbyID { get; private set; } = -1;
 		public Int64 Owner { get; private set; } = -1;
@@ -95,13 +110,24 @@ namespace GenOnlineService
 		public ELobbyState State { get; private set; } = ELobbyState.UNKNOWN;
 		public string MapName { get; private set; } = "";
 		public string MapPath { get; private set; } = "";
+
+		// the map path exactly as the host sent it, the service never rewrites what clients see
+		public string MapPathWire { get; private set; } = "";
 		public bool IsMapOfficial { get; private set; } = false;
 		public UInt64 MatchID { get; private set; } = 0;
 
 		public DateTime TimeCreated { get; private set; } = DateTime.UtcNow;
 
+		// Only written while holding m_LobbyGate; read lock-free by the per-tick early-out in
+		// ProcessPendingFullMeshConnectivityChecks, hence the backing field + Volatile access.
+		private bool m_PendingFullMeshConnectivityChecks = false;
+
 		[JsonIgnore]
-		public bool PendingFullMeshConnectivityChecks { get; private set; } = false;
+		public bool PendingFullMeshConnectivityChecks
+		{
+			get => Volatile.Read(ref m_PendingFullMeshConnectivityChecks);
+			private set => Volatile.Write(ref m_PendingFullMeshConnectivityChecks, value);
+		}
 
 		[JsonIgnore]
 		public Int64 TimeStartFullMeshChecks { get; private set; } = -1;
@@ -197,7 +223,6 @@ namespace GenOnlineService
 		[JsonIgnore]
 		private Int64 m_TimeNextFullMeshSnapshotRequest = -1;
 
-		// per member, the peers they reported as still connecting in the current attempt
 		[JsonIgnore]
 		private Dictionary<Int64, HashSet<Int64>> m_FullMeshConnecting = new();
 
@@ -253,6 +278,18 @@ namespace GenOnlineService
 			m_dictProbe2_Received.AddOrUpdate(userID, 1, (_, count) => count + 1);
 		}
 
+		public bool CompleteProbe(Int64 userID, string probeID)
+		{
+			RegisterProbeResponse_Type1(userID);
+			return true;
+		}
+
+		public bool CompleteModuleScan(Int64 userID, string scanID)
+		{
+			RegisterProbeResponse_Type2(userID);
+			return true;
+		}
+
 		public async Task RegisterProbeResponse_Malformed_Type2(Int64 userID)
 		{
 			// register immediately
@@ -276,14 +313,103 @@ namespace GenOnlineService
 			});
 		}
 
+		// End AC Probes
+		private sealed record MeshParticipant(LobbyMember Member, UserSession Session, RealtimeConnection? Socket);
+		private Dictionary<long, MeshParticipant> m_MeshParticipants = new();
+
+		private void BeginMeshCheckLocked()
+		{
+			FullMeshCheckAttempt = 1;
+			m_MeshParticipants = new();
+			m_TimeToRetryFullMeshChecks = -1;
+			LastFullMeshConnectivityCheckOutcome = null;
+			BeginFullMeshConnectivityCheckAttempt();
+		}
+
+		private enum EStartPhase { None, MeshCheck, }
+
+		private volatile EStartPhase m_StartPhase = EStartPhase.None;
+
+		internal enum EStartResult { Begun, AlreadyStarted, NotReady, NotHost, NotMember }
+
+		internal Task<(EStartResult Result, IReadOnlyList<Int64> Missing)> BeginStartAsync(Int64 requesterID) => RunExclusiveAsync(() =>
+		{
+			IReadOnlyList<Int64> none = Array.Empty<Int64>();
+			if (GetMemberFromUserID(requesterID) == null) return Task.FromResult((EStartResult.NotMember, none));
+			if (Owner != requesterID) return Task.FromResult((EStartResult.NotHost, none));
+			if (State != ELobbyState.GAME_SETUP) return Task.FromResult((EStartResult.AlreadyStarted, none));
+			IReadOnlyList<Int64> notReady = Members.Where(member => member.IsHuman() && member.UserID != Owner && !member.IsReady).Select(member => member.UserID).ToArray();
+			if (notReady.Count > 0) return Task.FromResult((EStartResult.NotReady, notReady));
+
+			State = ELobbyState.COUNTDOWN;
+			m_StartPhase = EStartPhase.MeshCheck;
+			DirtyRetransmitLobbyList();
+			s_log.LogInformation("Lobby {LobbyId}: start requested, running the mesh check", LobbyID);
+			BeginMeshCheckLocked();
+			if (EnsureMeshCheckIsCurrentLocked()) SendFullMeshConnectivityCheckRequestToMembers();
+			return Task.FromResult((EStartResult.Begun, none));
+		});
+
+		internal void CancelStartForSettingsChangeLocked()
+		{
+		}
+
+		public async Task BroadcastStartGameAsync()
+		{
+			Dictionary<Int64, string?> screenshotURLs = new();
+			foreach (LobbyMember lobbyMember in Members)
+			{
+				if (lobbyMember.IsHuman())
+				{
+					string? screenshotURL = await S3CredentialManager.GetPresignedURL(EMetadataFileType.FILE_TYPE_SCREENSHOT, EScreenshotType.SCREENSHOT_TYPE_LOADSCREEN, MatchID, lobbyMember.UserID, lobbyMember.SlotIndex, TimeCreated);
+					screenshotURLs[lobbyMember.UserID] = String.IsNullOrEmpty(screenshotURL) ? null : screenshotURL;
+				}
+			}
+			foreach (LobbyMember lobbyMember in Members)
+			{
+				if (lobbyMember.GetSession().TryGetTarget(out UserSession? sess) && sess != null)
+				{
+					RealtimeOut.Fire(RealtimeOut.Session(sess).GameStart(new GameStartEvent
+					{
+						LobbyId = LobbyID,
+						MatchId = (long)MatchID,
+						RngSeed = RNGSeed,
+						ScreenshotUrl = screenshotURLs.GetValueOrDefault(lobbyMember.UserID)
+					}));
+				}
+			}
+			DirtyRetransmit();
+		}
+
+		private bool EnsureMeshCheckIsCurrentLocked()
+		{
+			if (FullMeshCheckID == 0) return false;
+			return false;
+		}
+
+		public Task<bool?> GetValidatedMeshCheckResultAsync(long checkID) => RunExclusiveAsync(() =>
+		{
+			EnsureMeshCheckIsCurrentLocked();
+			return Task.FromResult(checkID == FullMeshCheckID && checkID != 0
+				? LastFullMeshConnectivityCheckOutcome : (bool?)false);
+		});
+
+		private void CompleteMeshCheck(bool success, string? reason, List<MeshPair> missing)
+		{
+			if (!PendingFullMeshConnectivityChecks) return;
+			PendingFullMeshConnectivityChecks = false;
+			TimeStartFullMeshChecks = -1;
+			m_TimeToRetryFullMeshChecks = -1;
+			LastFullMeshConnectivityCheckOutcome = success;
+		}
+
 		private void BeginFullMeshConnectivityCheckAttempt()
 		{
 			PendingFullMeshConnectivityChecks = true;
 			FullMeshConnectivityChecks = new();
 			m_FullMeshConnecting = new();
-			m_bCurrentAttemptHasLegacyResponse = false;
 			TimeStartFullMeshChecks = Environment.TickCount64;
-			m_TimeNextFullMeshSnapshotRequest = TimeStartFullMeshChecks + FullMeshCheckSettings.SnapshotIntervalMS;
+			m_TimeNextFullMeshSnapshotRequest = TimeStartFullMeshChecks + FullMeshCheckSettings.SnapshotIntervalMs;
 		}
 
 		private bool IsFullMeshPairStillConnecting(Int64 userA, Int64 userB)
@@ -312,21 +438,28 @@ namespace GenOnlineService
 				bMeshComplete ? "" : $", missing {strMissing}{(strConnecting.Length > 0 ? $" (still connecting {strConnecting})" : "")}");
 		}
 
-		public void SendFullMeshConnectivityCheckRequestToMembers()
+		private void LogFullMeshCheckAttempt(bool bMeshComplete, List<MeshPair> lstMissingConnections)
 		{
-			WebSocketMessage_FullMeshConnectivityCheckRequest startCommand = new WebSocketMessage_FullMeshConnectivityCheckRequest();
-			startCommand.msg_id = (int)EWebSocketMessageID.FULL_MESH_CONNECTIVITY_CHECK_RESPONSE;
-			startCommand.mesh_check_id = FullMeshCheckID;
-			startCommand.attempt = FullMeshCheckAttempt;
-			byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(startCommand));
+			Int64 elapsedMS = Environment.TickCount64 - TimeStartFullMeshChecks;
+			string strMissing = string.Join(", ", lstMissingConnections
+				.Select(c => (Math.Min(c.SourceUserId, c.TargetUserId), Math.Max(c.SourceUserId, c.TargetUserId)))
+				.Distinct()
+				.Select(p => $"{p.Item1}<->{p.Item2}"));
+			string strConnecting = string.Join(", ", lstMissingConnections
+				.Where(c => IsFullMeshPairStillConnecting(c.SourceUserId, c.TargetUserId))
+				.Select(c => (Math.Min(c.SourceUserId, c.TargetUserId), Math.Max(c.SourceUserId, c.TargetUserId)))
+				.Distinct()
+				.Select(p => $"{p.Item1}<->{p.Item2}"));
 
-			foreach (LobbyMember member in Members)
-			{
-				if (member.GetSession().TryGetTarget(out UserSession? session) && session != null)
-				{
-					session.QueueWebsocketSend(bytesJSON);
-				}
-			}
+			s_log.LogInformation("Lobby {LobbyId}: mesh check {MeshCheckId} attempt {Attempt}/{MaxAttempts} {MeshResult} after {ElapsedMs} ms with {HumanCount} humans{MeshDetail}",
+				LobbyID, FullMeshCheckID, FullMeshCheckAttempt, FullMeshCheckSettings.MaxAttempts,
+				bMeshComplete ? "complete" : "incomplete", elapsedMS, GetNumberOfHumans(),
+				bMeshComplete ? "" : $", missing {strMissing}{(strConnecting.Length > 0 ? $" (still connecting {strConnecting})" : "")}");
+		}
+
+		private void SendFullMeshConnectivityCheckRequestToMembers()
+		{
+			RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).MeshCheckRequest(new MeshCheckRequestEvent { MeshCheckId = FullMeshCheckID, Attempt = FullMeshCheckAttempt }));
 		}
 
 		// Re-issues signalling between the pairs that failed to connect. This is the same handshake a player
@@ -400,8 +533,181 @@ namespace GenOnlineService
 			});
 		}
 
+		// Re-issues signalling between the pairs that failed to connect. This is the same handshake a player
+		// gets when they join, which is why manually rejoining the lobby often repairs a broken mesh.
+		private void RestartSignallingForMissingConnections(List<MeshPair> lstMissingConnections)
+		{
+			HashSet<(Int64, Int64)> alreadyResignalled = new();
+
+			foreach (MeshPair missingConnection in lstMissingConnections)
+			{
+				Int64 lowUserID = Math.Min(missingConnection.SourceUserId, missingConnection.TargetUserId);
+				Int64 highUserID = Math.Max(missingConnection.SourceUserId, missingConnection.TargetUserId);
+
+				if (!alreadyResignalled.Add((lowUserID, highUserID)))
+				{
+					continue;
+				}
+
+				LobbyMember? sourceMember = GetMemberFromUserID(missingConnection.SourceUserId);
+				LobbyMember? targetMember = GetMemberFromUserID(missingConnection.TargetUserId);
+
+				if (sourceMember == null || targetMember == null)
+				{
+					continue;
+				}
+
+				s_log.LogDebug("Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} before mesh check retry", LobbyID, sourceMember.UserID, targetMember.UserID);
+
+				RestartPairLocked(sourceMember, targetMember, true);
+			}
+		}
+
+		private readonly PeerPairs m_PeerPairs = new();
+
+		private static IReadOnlyList<string>? TransportsOf(LobbyMember member) =>
+			member.GetSession().TryGetTarget(out UserSession? session) ? session?.PeerTransports : null;
+
+		// Step 2 needs both account ids at the provider, so only the registered linked-account providers count as plugin transports;
+		// read lazily, so a pair where a member listed no transports never resolves them
+		private static IEnumerable<string> LinkedAccountProviderNames()
+		{
+			foreach (GenOnlineService.Rest.ILinkedAccountProvider provider in ServiceLocator.Services.GetServices<GenOnlineService.Rest.ILinkedAccountProvider>())
+			{
+				yield return provider.Name;
+			}
+		}
+
+		private void RestartPairLocked(LobbyMember a, LobbyMember b, bool advance)
+		{
+			IReadOnlyList<string>? transportsA = TransportsOf(a);
+			IReadOnlyList<string>? transportsB = TransportsOf(b);
+			MarkLiveDirty();
+		}
+
+		private long NowMs => Clock.GetUtcNow().ToUnixTimeMilliseconds();
+
+		internal Task ReportPeerTransportAsync(Int64 sourceUserID, Int64 targetUserID, string transport) => RunExclusiveAsync(() =>
+		{
+			if (sourceUserID != targetUserID && GetMemberFromUserID(sourceUserID) != null && GetMemberFromUserID(targetUserID) != null)
+			{
+				m_PeerPairs.SetWinner(sourceUserID, targetUserID, transport);
+				// a winner report follows a RequestSignalling that forgot the pair, so it records the caller's link again
+				m_ReportedConnections[(sourceUserID, targetUserID)] = 0;
+				MarkLiveDirty();
+			}
+			return Task.CompletedTask;
+		});
+
+		private bool IsPairConnected(Int64 userA, Int64 userB) =>
+			m_ReportedConnections.ContainsKey((userA, userB)) && m_ReportedConnections.ContainsKey((userB, userA));
+
+		internal void ForgetConnection(Int64 userA, Int64 userB)
+		{
+			m_ReportedConnections.TryRemove((userA, userB), out _);
+			m_ReportedConnections.TryRemove((userB, userA), out _);
+			MarkLiveDirty();
+		}
+
+		// a match keeps its peer links across a hub reconnect, so its unconnected pairs restart like those of a lobby
+		internal static bool ResignalsAfterReconnect(ELobbyState state) =>
+			state == ELobbyState.GAME_SETUP || state == ELobbyState.COUNTDOWN || state == ELobbyState.INGAME;
+
+		internal Task ResendSignallingAfterReconnectAsync(Int64 userID) => RunExclusiveAsync(() =>
+		{
+			LobbyMember? member = GetMemberFromUserID(userID);
+			bool returning = member != null && IsReturningFromHandoverLocked(member);
+			m_HandoverReturning.Remove(userID);
+			if (member == null || !ResignalsAfterReconnect(State))
+			{
+				EndHandoverSignallingIfDoneLocked();
+				return Task.CompletedTask;
+			}
+
+			foreach (LobbyMember peer in Members)
+			{
+				if (peer == member || !peer.IsHuman() || !peer.GetSession().TryGetTarget(out UserSession? peerSession) || peerSession == null
+					|| IsPairConnected(userID, peer.UserID))
+				{
+					continue;
+				}
+
+				(Int64, Int64) pair = PairKey(userID, peer.UserID);
+				bool peerReturning = IsReturningFromHandoverLocked(peer);
+				// only a member still on the connection it came back on skips a pair the handover already restarted,
+				// any newer connection restarts its pairs as an ordinary reconnect does
+				if (returning && m_HandoverRestartedPairs.Contains(pair))
+				{
+					continue;
+				}
+
+				if (returning && peerReturning)
+				{
+					DeferHandoverPairLocked(pair);
+					continue;
+				}
+
+				CancelDeferredHandoverPairLocked(pair);
+				s_log.LogDebug("Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} after a reconnect", LobbyID, userID, peer.UserID);
+				RestartPairLocked(member, peer, false);
+
+				// an ordinary reconnect's restart is not the handover's one, so the other member's return restarts the pair again
+				if (returning)
+				{
+					m_HandoverRestartedPairs.Add(pair);
+				}
+				else
+				{
+					m_HandoverRestartedPairs.Remove(pair);
+				}
+			}
+
+			EndHandoverSignallingIfDoneLocked();
+			return Task.CompletedTask;
+		});
+
+		private readonly Dictionary<Int64, object?> m_HandoverReturning = new();
+
+		private readonly HashSet<(Int64, Int64)> m_HandoverRestartedPairs = new();
+
+		private static (Int64, Int64) PairKey(Int64 userA, Int64 userB) => (Math.Min(userA, userB), Math.Max(userA, userB));
+
+		private bool IsReturningFromHandoverLocked(LobbyMember member) =>
+			m_HandoverReturning.TryGetValue(member.UserID, out object? connection)
+			&& member.GetSession().TryGetTarget(out UserSession? session) && session != null && !session.IsRetired
+			&& ReferenceEquals(session.PeerTransportsConnection, connection);
+
+		private void DeferHandoverPairLocked((Int64, Int64) pair)
+		{
+
+			s_log.LogDebug("Lobby {LobbyId}: re-signalling {SourceUserId} <-> {TargetUserId} waits for the other member back from the handover", LobbyID, pair.Item1, pair.Item2);
+		}
+
+		private bool CancelDeferredHandoverPairLocked((Int64, Int64) pair)
+		{
+			return true;
+		}
+
+		private void EndHandoverSignallingIfDoneLocked()
+		{
+			foreach (Int64 userID in m_HandoverReturning.Keys.ToArray())
+			{
+				LobbyMember? member = GetMemberFromUserID(userID);
+				if (member == null || !IsReturningFromHandoverLocked(member))
+				{
+					m_HandoverReturning.Remove(userID);
+				}
+			}
+		}
+
 		public async Task ProcessPendingFullMeshConnectivityChecks()
 		{
+			// Lock-free early-out: a check that starts right after is picked up on the next tick, the gate re-checks authoritatively
+			if (!PendingFullMeshConnectivityChecks)
+			{
+				return;
+			}
+
 			await RunExclusiveAsync(() =>
 			{
 				ProcessPendingFullMeshConnectivityChecksInternal();
@@ -412,173 +718,47 @@ namespace GenOnlineService
 		// Must only be called while holding m_LobbyGate (via RunExclusiveAsync).
 		private void ProcessPendingFullMeshConnectivityChecksInternal()
 		{
-			if (!PendingFullMeshConnectivityChecks)
-			{
-				return;
-			}
-
-			// Give re-signalled connections time to establish before starting the retry.
+			if (!EnsureMeshCheckIsCurrentLocked() || !PendingFullMeshConnectivityChecks) return;
 			if (m_TimeToRetryFullMeshChecks != -1)
 			{
-				if (Environment.TickCount64 < m_TimeToRetryFullMeshChecks)
-				{
-					return;
-				}
-
+				if (Environment.TickCount64 < m_TimeToRetryFullMeshChecks) return;
 				m_TimeToRetryFullMeshChecks = -1;
 				BeginFullMeshConnectivityCheckAttempt();
 				SendFullMeshConnectivityCheckRequestToMembers();
 				return;
 			}
 
+			var missing = new List<MeshPair>();
+			foreach (var source in m_MeshParticipants.Keys)
+				foreach (var target in m_MeshParticipants.Keys)
+					if (source != target && (!FullMeshConnectivityChecks.TryGetValue(source, out var connected) || !connected.Contains(target)))
+						missing.Add(new() { SourceUserId = source, TargetUserId = target });
+			bool disabled = IsFullMeshCheckDisabled();
+			bool allReported = m_MeshParticipants.Keys.All(FullMeshConnectivityChecks.ContainsKey);
+			bool complete = disabled || (allReported && missing.Count == 0);
+			bool attemptTimedOut = Environment.TickCount64 - TimeStartFullMeshChecks >= FullMeshCheckSettings.AttemptWindowMs;
+			if (!complete && !attemptTimedOut)
 			{
-				bool bDoneChecks = false;
-
-				// judged as soon as anyone replies: members who haven't replied yet count as missing, and gaps before
-				// the window closes are re-polled below, which also recovers replies lost to a reconnect
-				bool bWindowElapsed = (Environment.TickCount64 - TimeStartFullMeshChecks) >= FullMeshCheckSettings.AttemptWindowMS;
-				bDoneChecks = bWindowElapsed || !FullMeshConnectivityChecks.IsEmpty;
-
-				List<MissingConnectionEntry> lstMissingConnections = new();
-
-				if (bDoneChecks)
+				if (Environment.TickCount64 >= m_TimeNextFullMeshSnapshotRequest)
 				{
-					// now verify each user has provided data for all other users
-					foreach (var userMap in FullMeshConnectivityChecks)
-					{
-						// a member who left mid-check no longer counts
-						if (GetMemberFromUserID(userMap.Key)?.IsHuman() != true)
-						{
-							continue;
-						}
-
-						// foreach member in the lobby, check they are in userMap.Value
-						foreach (LobbyMember member in Members)
-						{
-							if (member.IsHuman())
-							{
-								// useful for test
-// 								if (member.UserID != userMap.Key && member.UserID == 1)
-// 								{
-// 									// register it
-// 									MissingConnectionEntry missingConnectionEntry = new();
-// 									missingConnectionEntry.source_user_id = userMap.Key;
-// 									missingConnectionEntry.target_user_id = member.UserID;
-// 									lstMissingConnections.Add(missingConnectionEntry);
-// 								}
-
-								// wont have a connection to ourself
-								if (member.UserID != userMap.Key && !userMap.Value.Contains(member.UserID))
-								{
-									// register it
-									MissingConnectionEntry missingConnectionEntry = new();
-									missingConnectionEntry.source_user_id = userMap.Key;
-									missingConnectionEntry.target_user_id = member.UserID;
-									lstMissingConnections.Add(missingConnectionEntry);
-								}
-							}
-						}
-					}
-
-					// A member that never reported cannot be assumed connected, so treat them as missing to everyone.
-					foreach (LobbyMember member in Members)
-					{
-						if (member.IsHuman() && !FullMeshConnectivityChecks.ContainsKey(member.UserID))
-						{
-							foreach (LobbyMember otherMember in Members)
-							{
-								if (otherMember.IsHuman() && otherMember.UserID != member.UserID)
-								{
-									MissingConnectionEntry missingConnectionEntry = new();
-									missingConnectionEntry.source_user_id = member.UserID;
-									missingConnectionEntry.target_user_id = otherMember.UserID;
-									lstMissingConnections.Add(missingConnectionEntry);
-								}
-							}
-						}
-					}
-
-					bool bDisableMeshCheck = false;
-					if (Program.g_Config != null)
-					{
-						IConfiguration? coreSettings = Program.g_Config.GetSection("Core");
-
-						if (coreSettings != null)
-						{
-							bDisableMeshCheck = coreSettings.GetValue<bool>("disable_full_mesh_check");
-						}
-					}
-
-
-
-					bool bMeshComplete = bDisableMeshCheck || lstMissingConnections.Count == 0;
-
-					// members report a snapshot, so a gap before the window closes may be a connection still forming:
-					// keep asking for fresh snapshots rather than re-signalling it early
-					if (!bMeshComplete && !bWindowElapsed)
-					{
-						if (Environment.TickCount64 >= m_TimeNextFullMeshSnapshotRequest)
-						{
-							m_TimeNextFullMeshSnapshotRequest = Environment.TickCount64 + FullMeshCheckSettings.SnapshotIntervalMS;
-							SendFullMeshConnectivityCheckRequestToMembers();
-						}
-
-						return;
-					}
-
-					LogFullMeshCheckAttempt(bMeshComplete, lstMissingConnections);
-
-					if (FullMeshCheckProtocol.ShouldRetry(
-						bMeshComplete,
-						m_bCurrentAttemptHasLegacyResponse,
-						FullMeshCheckAttempt,
-						FullMeshCheckSettings.MaxAttempts))
-					{
-						++FullMeshCheckAttempt;
-
-						// a pair still negotiating would be torn down by a re-signal; the next attempt re-checks it
-						RestartSignallingForMissingConnections(lstMissingConnections
-							.Where(c => !IsFullMeshPairStillConnecting(c.source_user_id, c.target_user_id))
-							.ToList());
-						m_TimeToRetryFullMeshChecks = Environment.TickCount64 + FullMeshCheckSettings.RetryDelayMS;
-						return;
-					}
-
-					// inform host that we are done
-					// start full mesh connectivity checks
-					WebSocketMessage_FullMeshConnectivityCheckOutcome outcome = new WebSocketMessage_FullMeshConnectivityCheckOutcome();
-					outcome.msg_id = (int)EWebSocketMessageID.FULL_MESH_CONNECTIVITY_CHECK_RESPONSE_COMPLETE_TO_HOST;
-
-					if (bDisableMeshCheck)
-					{
-						outcome.mesh_complete = true;
-						outcome.missing_connections = new List<MissingConnectionEntry>();
-					}
-					else
-					{
-						outcome.mesh_complete = lstMissingConnections.Count == 0;
-						outcome.missing_connections = lstMissingConnections;
-					}
-
-					LastFullMeshConnectivityCheckOutcome = outcome.mesh_complete;
-
-					// TODO_EFCORE: Later, these should really use lobby list instead of getting session from ID
-
-					// send to host
-					UserSession? hostSession = WebSocketManager.GetSessionFromUser(Owner, EUserSessionType.GameClient); // host should be a game client
-					if (hostSession != null)
-					{
-						byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outcome));
-						hostSession.QueueWebsocketSend(bytesJSON);
-					}
-
-					// reset state
-					PendingFullMeshConnectivityChecks = false;
-					TimeStartFullMeshChecks = -1;
-					m_TimeToRetryFullMeshChecks = -1;
+					m_TimeNextFullMeshSnapshotRequest = Environment.TickCount64 + FullMeshCheckSettings.SnapshotIntervalMs;
+					SendFullMeshConnectivityCheckRequestToMembers();
 				}
+				return;
 			}
+			LogFullMeshCheckAttempt(complete, missing);
+			if (FullMeshCheckProtocol.ShouldRetry(complete, FullMeshCheckAttempt, FullMeshCheckSettings.MaxAttempts))
+			{
+				++FullMeshCheckAttempt;
+				RestartSignallingForMissingConnections(missing.Where(connection => !IsFullMeshPairStillConnecting(connection.SourceUserId, connection.TargetUserId)).ToList());
+				m_TimeToRetryFullMeshChecks = Environment.TickCount64 + FullMeshCheckSettings.RetryDelayMs;
+				return;
+			}
+			CompleteMeshCheck(complete, complete ? null : allReported ? "missing_connections" : "timeout", disabled ? new() : missing);
 		}
+
+		private static bool IsFullMeshCheckDisabled() =>
+			Program.g_Config?.GetSection("Core").GetValue<bool>("disable_full_mesh_check") == true;
 
 		public void AddPassword(string password)
 		{
@@ -676,8 +856,25 @@ namespace GenOnlineService
 
 		public bool AllowObservers { get; private set; } = false;
 
+		// false for a quick match lobby whose playlist has allow_army_selection off: every side stays random
+		public bool AllowArmySelection { get; private set; } = true;
+
 		// A quick match of one human against a bot runner, which never rates and where the bot always plays the GLA Stealth General
 		public bool IsBotOpponent { get; private set; } = false;
+
+		internal const int BotSide = 13;
+
+		internal void SetQuickMatchPlaylist(int playlistID, bool allowArmySelection, bool botOpponent)
+		{
+			AllowArmySelection = allowArmySelection;
+			IsBotOpponent = botOpponent;
+			MarkLiveDirty();
+		}
+
+		// player and request pairs already kept for staff review in this lobby, so a repeat costs no database write
+		private readonly ConcurrentDictionary<(Int64 UserID, string Request), byte> m_IllegalRequestReports = new();
+
+		internal bool TryMarkIllegalRequestReported(Int64 userID, string request) => m_IllegalRequestReports.TryAdd((userID, request), 0);
 
 		public UInt32 ExeCRC { get; private set; } = 0;
 		public UInt32 IniCRC { get; private set; } = 0;
@@ -689,10 +886,30 @@ namespace GenOnlineService
 
 		public int RNGSeed { get; private set; } = -1;
 
+		private readonly ConcurrentDictionary<(Int64 Reporter, Int64 Peer), byte> m_ReportedConnections = new();
+
 		public ELobbyType LobbyType { get; private set; } = ELobbyType.CustomGame;
 
 		// quick match lobbies only admit the players the matchmaker paired
 		public HashSet<Int64> MatchedUserIDs { get; } = new();
+
+		internal Dictionary<Int64, LobbyInviteEntry> Invites { get; } = new();
+		internal const int InviteLifetimeMinutes = 10;
+		internal const int InviteResendSeconds = 15;
+
+		internal Task<string?> InviteAsync(Int64 actor, Int64 target) => RunExclusiveAsync(() =>
+		{
+			if (GetMemberFromUserID(actor) == null) return Task.FromResult<string?>(ErrorCodes.LobbyNotMember);
+			if (State != ELobbyState.GAME_SETUP || LobbyType != ELobbyType.CustomGame) return Task.FromResult<string?>(ErrorCodes.LobbyNotInSetup);
+			if (GetMemberFromUserID(target) != null) return Task.FromResult<string?>(ErrorCodes.LobbyAlreadyMember);
+
+			DateTime now = DateTime.UtcNow;
+			foreach (var expired in Invites.Where(pair => pair.Value.Expires <= now).Select(pair => pair.Key).ToArray()) Invites.Remove(expired);
+			if (Invites.TryGetValue(target, out var pending) && pending.Expires > now.AddMinutes(InviteLifetimeMinutes).AddSeconds(-InviteResendSeconds))
+				return Task.FromResult<string?>(ErrorCodes.LobbyInvitePending);
+			Invites[target] = new LobbyInviteEntry(Guid.NewGuid().ToString("N"), now.AddMinutes(InviteLifetimeMinutes));
+			return Task.FromResult<string?>(null);
+		});
 
 		public string Region { get; private set; } = "";
 		public int EstimatedLatency { get; private set; } = 999999;
@@ -707,13 +924,35 @@ namespace GenOnlineService
 
 
         public const int DefaultSlotCount = 8;
+		public const int ExtendedSlotCount = 12;
+		public const string TwelveSlotsFlag = "client.lobby.twelve_slots";
+
+		// The slot ranges the game itself accepts (GameInfo.cpp ParseAsciiStringToGameInfo), the client indexes arrays with these
+		public const int MultiplayerColorCount = 8; // Zero Hour multiplayer.ini
+		public static bool IsValidColor(int color) => color >= -1 && color < MultiplayerColorCount;
+		// random never conflicts, a real colour belongs to one occupied slot at a time
+		public static bool IsColorTaken(int color, IEnumerable<int> otherColors) => color >= 0 && otherColors.Contains(color);
+		public static bool IsValidStartPosition(int startPosition, int slotCount = DefaultSlotCount) => startPosition >= -1 && startPosition < slotCount;
+		public static bool IsValidTeam(int team, int slotCount = DefaultSlotCount) => team >= -1 && team < slotCount / 2;
+		// random, the observer seat or one of the twelve playable factions (the Boss General is not offered)
+		public static bool IsValidSide(int side) => side == -1 || side == ClientFeatures.ObserverSide
+			|| (side >= Database.FactionStats.FirstSide && side < Database.FactionStats.FirstSide + FactionStatsStructure.numSides);
 
 		public LobbyMember[] Members { get; private set; } = new LobbyMember[DefaultSlotCount];
 
-		public EKnownAnticheatID AnticheatID { get; private set; }  = EKnownAnticheatID.NONE;
+		// a lobby has 8 slots unless it was created with the twelve slot flag, the wire list is as long as the slot count
+		[JsonIgnore]
+		public int SlotCount => Members.Length;
+
+		public EKnownAnticheatID AnticheatID { get; private set; } = EKnownAnticheatID.GO_INTEGRATED_AC;
 
 		[JsonIgnore]
 		public ConcurrentDictionary<Int64, DateTime> TimeMemberLeft { get; private set; } = new();
+
+		// every player who joined this lobby, kept for the lobby's lifetime so connection reports may name a former member
+		private readonly ConcurrentDictionary<Int64, byte> m_EverMemberUserIDs = new();
+
+		public bool WasEverMember(Int64 userID) => m_EverMemberUserIDs.ContainsKey(userID);
 
 		// Records the first time each player's in-game WebSocket connection dropped (i.e., when they first "quit"
 		// while the match was in progress). Only the first disconnect is stored � reconnects do not reset it.
@@ -985,6 +1224,10 @@ public async Task FinalizeACChecks()
 				m_NextProbe = Environment.TickCount64 + nextProbeInterval * 60000;
 			}
 #endif
+		}
+
+		internal void MarkLoaded(Int64 userID)
+		{
 		}
 
 		public async Task Tick()
@@ -1271,6 +1514,16 @@ public async Task FinalizeACChecks()
 			});
 		}
 
+		internal Task<bool> TryMarkCompleteIfEmptyAsync(long? expectedOwner = null, bool setupOnly = false) =>
+			RunExclusiveAsync(() =>
+			{
+				if ((expectedOwner.HasValue && Owner != expectedOwner.Value) || (setupOnly && State != ELobbyState.GAME_SETUP)
+					|| GetNumberOfHumans() != 0) return Task.FromResult(false);
+				State = ELobbyState.COMPLETE;
+				DirtyRetransmitLobbyList();
+				return Task.FromResult(true);
+			});
+
 		public void SendPeerTeardownToDepartingMember(LobbyMember departingMember)
 		{
 			if (!departingMember.GetSession().TryGetTarget(out UserSession? departingSession) || departingSession == null)
@@ -1446,6 +1699,14 @@ public async Task FinalizeACChecks()
 				session.QueueWebsocketSend(bytesJSON);
 			}
 		}
+
+		// players and observers of a running match never message each other privately
+		public bool InStartedMatchWith(Int64 a, Int64 b) =>
+			State == ELobbyState.INGAME && GetMemberFromUserID(a) != null && GetMemberFromUserID(b) != null;
+
+		// a group line from a running match is refused when it would reach someone else in that match
+		public bool InStartedMatchWithAny(Int64 author, IEnumerable<Int64> others) =>
+			others.Any(other => other != author && InStartedMatchWith(author, other));
 
 		public LobbyMember? GetMemberFromUserID(Int64 user_id)
 		{
@@ -1629,13 +1890,36 @@ public async Task FinalizeACChecks()
 			}
 		}
 
+		public void UpdateName(string name)
+		{
+			if (Name != name)
+			{
+				Name = name;
+				DirtyRetransmitLobbyList();
+			}
+		}
+
+		// the lobby list shows the camera height too
 		public void UpdateMaxCameraHeight(UInt16 maxCamHeight)
 		{
-			if (maxCamHeight >= 210 && maxCamHeight <= 1000)
+			if (maxCamHeight >= RealtimeHub.MinCameraHeight && maxCamHeight <= RealtimeHub.MaxCameraHeight)
 			{
 				MaximumCameraHeight = maxCamHeight;
-				DirtyRetransmit();
+				DirtyRetransmitLobbyList();
 			}
+		}
+
+		// favourites holds the lobby preferences of the human members, a member without them falls back to random
+		public void UpdateVanillaTeams(bool bVanillaTeams, IReadOnlyDictionary<Int64, UserLobbyPreferences>? favourites = null)
+		{
+			IsVanillaTeamsOnly = bVanillaTeams;
+			DirtyRetransmitLobbyList();
+		}
+
+		public void UpdateAllowObservers(bool bAllowObservers, IReadOnlyDictionary<Int64, UserLobbyPreferences>? favourites = null)
+		{
+			AllowObservers = bAllowObservers;
+			DirtyRetransmitLobbyList();
 		}
 
 		public void ResetReadyStates()
@@ -1649,10 +1933,13 @@ public async Task FinalizeACChecks()
 		}
 
 	}
-	public class LobbyMember
+	public partial class LobbyMember
 	{
 		public Int64 UserID { get; private set; } = -999999;
 		public string DisplayName { get; private set; } = "";
+
+		[JsonIgnore]
+		public int NameTag { get; private set; }
 
 		[JsonIgnore]
 		public string DisplayNameNotDeduped { get; set; } = ""; // internal only, used for determining dedupe counts
@@ -1690,6 +1977,8 @@ public async Task FinalizeACChecks()
 		public int Color { get; private set; } = 0;
 		public int StartingPosition { get; private set; } = 0;
 		public bool HasMap { get; private set; } = false;
+
+		public MapSuggestionLimit MapSuggestions { get; } = new();
 
 		public EPlayerType SlotState { get; private set; } = 0;
 		public UInt16 SlotIndex { get; private set; } = 0;
@@ -1781,11 +2070,30 @@ public async Task FinalizeACChecks()
 			DirtyRetransmit();
 		}
 
+		public async Task UpdateSide(AppDbContext _db, int newSide)
+		{
+			Side = newSide;
+
+			DirtyRetransmit();
+		}
+
 		public async Task UpdateColor(AppDbContext _db, int newColor)
 		{
 			Color = newColor;
 			await Database.Users.SetFavorite_Color(_db, UserID, newColor);
 
+			DirtyRetransmit();
+		}
+
+		public void SetSide(int newSide)
+		{
+			Side = newSide;
+			DirtyRetransmit();
+		}
+
+		public void SetColor(int newColor)
+		{
+			Color = newColor;
 			DirtyRetransmit();
 		}
 
@@ -1808,6 +2116,18 @@ public async Task FinalizeACChecks()
 			HasMap = bHasMap;
 
 			DirtyRetransmit();
+		}
+
+		// Only the member's own SetReady goes through here, host driven resets use SetReadyState and start no cooldown
+		public bool TryChangeReady(bool ready, DateTimeOffset now, out long retryAfterMs)
+		{
+			retryAfterMs = 0;
+			if (ready == IsReady)
+			{
+				return true;
+			}
+			SetReadyState(ready);
+			return true;
 		}
 	}
 
