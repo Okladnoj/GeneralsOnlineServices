@@ -22,6 +22,7 @@ namespace GenOnlineService.Catalog
 {
 	public static class CatalogResources
 	{
+		public const string Playlists = "playlists";
 		public const string Motd = "motd";
 		public const string Channels = "channels";
 	}

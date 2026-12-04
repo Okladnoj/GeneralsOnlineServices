@@ -76,6 +76,10 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public void PlaylistsStayAtEightPlayers()
 		{
+			PlaylistDraft playlist = new(5, "Duel", true, 2, 2, 1, false, -1, false, 0, [new MapDraft("Map", "Map", false, 2)]);
+			Assert.Equal("desired_players", PlaylistRules.Check(playlist with { DesiredPlayers = 12 }));
+			Assert.Equal("maps[0].max_players", PlaylistRules.Check(playlist with { Maps = [new MapDraft("Map", "Map", false, 12)] }));
+			Assert.Null(PlaylistRules.Check(playlist with { Maps = [new MapDraft("Map", "Map", false, 2), new MapDraft("Big", "Big", false, 12) { Enabled = false }] }));
 		}
 
 		[Theory]
