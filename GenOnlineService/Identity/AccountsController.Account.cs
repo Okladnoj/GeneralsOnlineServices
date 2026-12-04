@@ -133,6 +133,10 @@ namespace GenOnlineService.Identity
 				security.Append(PortalLook.Text(WebUtility.HtmlEncode(T("Account.Security.LinkedOnly"))));
 			}
 			body.Append(PortalLook.Card(T("Account.Security.Title"), T("Account.Security.Description"), security.ToString()));
+			if (m_settings.On())
+			{
+				body.Append(await PasskeysCard(user));
+			}
 
 			// ids of linked providers stay private
 			var linked = new StringBuilder();

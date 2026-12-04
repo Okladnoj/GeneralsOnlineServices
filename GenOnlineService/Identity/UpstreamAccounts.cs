@@ -150,6 +150,8 @@ namespace GenOnlineService.Identity
 			identity!.LastUsedAt = now;
 			user.LastSignInAt = now;
 			await db.SaveChangesAsync();
+
+			await EvasionCheck.CheckAsync(user.ID);
 			return new UpstreamSignInResult(user, null, user.NameRequiredAt != null ? Suggestion(externName) : null);
 		}
 

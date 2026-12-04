@@ -63,6 +63,8 @@ namespace GenOnlineService.Identity
 		public bool AutoLinkVerifiedEmail { get; init; }
 		// Return URL registered at the provider when it is not this service's callback; it must redirect the browser, query intact, to CallbackPath here
 		public string? RedirectUri { get; init; }
+		// Steam only: headers sent with every request to Steam, such as Client: GeneralsOnline for the higher rate limit
+		public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
 
 		public string Source => AuthoritySources.UpstreamPrefix + Name;
 		public string CallbackPath => $"users/auth/{Name}/callback";
@@ -112,6 +114,15 @@ namespace GenOnlineService.Identity
 						throw new InvalidOperationException($"{prefix}:base_url must be the absolute http or https URL of the folder holding authorize.php, token.php and resource.php.");
 					}
 					break;
+			}
+
+			using HttpRequestMessage probe = new();
+			foreach ((string header, string value) in Headers)
+			{
+				if (Kind != ProviderKind.Steam || value.Any(Char.IsControl) || !probe.Headers.TryAddWithoutValidation(header, value))
+				{
+					throw new InvalidOperationException($"{prefix}:headers:{header} must be a valid request header, and only a steam provider sends headers.");
+				}
 			}
 
 			if (RedirectUri != null)
@@ -268,6 +279,7 @@ namespace GenOnlineService.Identity
 				AllowSignUp = p.GetValue<bool?>("allow_sign_up") ?? true,
 				OnlyProvider = p.GetValue<bool>("only_provider"),
 				AutoLinkVerifiedEmail = p.GetValue<bool>("auto_link_verified_email"),
+				Headers = p.GetSection("headers").GetChildren().ToDictionary(h => h.Key, h => h.Value ?? String.Empty),
 				RedirectUri = String.IsNullOrEmpty(p.GetValue<string>("redirect_uri")) ? null : p.GetValue<string>("redirect_uri")
 			}).ToList();
 

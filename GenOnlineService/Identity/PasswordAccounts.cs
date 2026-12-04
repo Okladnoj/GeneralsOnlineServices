@@ -75,6 +75,41 @@ namespace GenOnlineService.Identity
 			return !user.TwoFactorEnabled && user.PasswordHash != null && await IsStaff(user.ID);
 		}
 
+		public async Task<PasswordAccountResult> SignUp(string? displayName, string? email, string? password, string? honeypot)
+		{
+			if (CheckName(displayName, honeypot, out string name) is string refused)
+			{
+				return PasswordAccountResult.Refused(refused);
+			}
+
+			string? address = ParseEmail(email);
+			if (address == null)
+			{
+				return PasswordAccountResult.Refused(ErrorInvalidEmail);
+			}
+			if (IsDenied(address))
+			{
+				return PasswordAccountResult.Refused(ErrorEmailDenied);
+			}
+
+			var user = new User { Username = name, State = UserStates.Active, Email = address, EmailNormalized = NameNormalizer.Normalize(address) };
+			IdentityResult created = await m_users.CreateAsync(user, password ?? String.Empty);
+			if (!created.Succeeded)
+			{
+				string code = created.Errors.First().Code;
+				return PasswordAccountResult.Refused(code switch
+				{
+					nameof(IdentityErrorDescriber.PasswordTooShort) => ErrorPasswordTooShort,
+					MaximumLengthPasswordValidator.ErrorCode => ErrorPasswordTooLong,
+					GoUserValidator.DuplicateEmail => ErrorEmailTaken,
+					_ => ErrorSignUpFailed
+				});
+			}
+
+			s_log.LogInformation("Created user {UserId} from a password sign-up", user.ID);
+			return new PasswordAccountResult(user, null);
+		}
+
 		public async Task<PasswordAccountResult> SignIn(string? email, string? password)
 		{
 			string? address = ParseEmail(email);

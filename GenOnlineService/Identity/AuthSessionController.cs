@@ -108,6 +108,14 @@ namespace GenOnlineService.Identity
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
 
 			long? machineID = null;
+			if (sessionType == EUserSessionType.GameClient)
+			{
+				machineID = await Database.UserDevices.RegisterUserDevice(db, userID, body.MachineGuid ?? "NONE", body.MacAddress ?? "NONE", body.VolumeSerial ?? "NONE", ipAddress);
+				if (await EvasionCheck.CheckAsync(userID, ipAddress) is PlayBan evasionBan)
+				{
+					return EvasionCheck.Refusal(evasionBan);
+				}
+			}
 
 			(string Name, int Tag) name = await Database.DisplayNames.Get(db, userID) ?? (String.Empty, 0);
 

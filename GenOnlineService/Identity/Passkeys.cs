@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace GenOnlineService.Identity
@@ -35,6 +36,7 @@ namespace GenOnlineService.Identity
 	public static class Passkeys
 	{
 		public const string Method = "passkey";
+		public const int MaxPerAccount = 10;
 
 		// an only_provider environment sends everyone to that provider, so a passkey account there could never sign in
 		public static bool On(this AccountsSettings settings)
@@ -62,6 +64,23 @@ namespace GenOnlineService.Identity
 				shared++;
 			}
 			return shared < 2 ? null : String.Join('.', login[^shared..]).ToLowerInvariant();
+		}
+
+		public static bool OtherMethodRemains(bool passwordUsable, int enabledIdentities, int otherPasskeys)
+			=> passwordUsable || enabledIdentities > 0 || otherPasskeys > 0;
+
+		// A passkey sign-up exists before its first passkey, and such an account gets no tokens until it has a way back in.
+		public static Task<bool> HasSignInMethod(AccountsSettings settings, IDbContextFactory<AppDbContext> dbFactory, User user)
+			=> CanRemove(settings, dbFactory, user, Array.Empty<byte>());
+
+		// Whether the account could still sign in with what it has left after losing one passkey.
+		public static async Task<bool> CanRemove(AccountsSettings settings, IDbContextFactory<AppDbContext> dbFactory, User user, byte[] credentialId)
+		{
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			List<string> providers = settings.EnabledProviders.Select(p => p.Name).ToList();
+			int identities = await db.Identities.AsNoTracking().CountAsync(i => i.UserID == user.ID && providers.Contains(i.Provider));
+			int others = settings.On() ? await db.UserPasskeys.AsNoTracking().CountAsync(p => p.UserID == user.ID && p.CredentialId != credentialId) : 0;
+			return OtherMethodRemains(user.PasswordHash != null && settings.Password.Enabled, identities, others);
 		}
 	}
 }

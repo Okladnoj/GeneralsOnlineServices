@@ -150,6 +150,32 @@ namespace GenOnlineService.Identity
 		{
 			OAuthKeys? keys = LoadKeys(settings, development);
 
+			services.AddIdentityCore<User>(options =>
+				{
+					options.User.RequireUniqueEmail = false;
+					options.User.AllowedUserNameCharacters = String.Empty;
+
+					options.Lockout.AllowedForNewUsers = true;
+					options.Lockout.MaxFailedAccessAttempts = 5;
+					options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+
+					options.Password.RequiredLength = settings.Password.MinLength;
+					options.Password.RequireDigit = false;
+					options.Password.RequireLowercase = false;
+					options.Password.RequireUppercase = false;
+					options.Password.RequireNonAlphanumeric = false;
+					options.Password.RequiredUniqueChars = 1;
+
+					options.Tokens.EmailConfirmationTokenProvider = EmailConfirmationTokenProviderOptions.ProviderName;
+					options.Tokens.PasswordResetTokenProvider = PasswordResetTokenProviderOptions.ProviderName;
+				})
+				.AddUserStore<GoUserStore>()
+				.AddPasswordValidator<MaximumLengthPasswordValidator>()
+				.AddTokenProvider<AuthenticatorTokenProvider<User>>(TokenOptions.DefaultAuthenticatorProvider)
+				.AddTokenProvider<EmailConfirmationTokenProvider>(EmailConfirmationTokenProviderOptions.ProviderName)
+				.AddTokenProvider<PasswordResetTokenProvider>(PasswordResetTokenProviderOptions.ProviderName)
+				.AddSignInManager();
+
 			// a passkey signs in without a name, and with the device check it counts as a second factor
 			services.Configure<IdentityPasskeyOptions>(options =>
 			{
@@ -224,6 +250,7 @@ namespace GenOnlineService.Identity
 			services.TryAddSingleton<AccountSocialLimiter>();
 			services.AddHttpClient(SignUpCaptcha.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5));
 			services.TryAddSingleton<SignUpCaptcha>();
+			services.TryAddSingleton<SignUpLimiter>();
 			services.TryAddSingleton<Names.PlayerNames>();
 
 			services.AddAntiforgery(options =>
@@ -421,7 +448,22 @@ namespace GenOnlineService.Identity
 					options.ApplicationKey = provider.ApplicationKey;
 					// no attribute exchange: the SteamID64 is all we keep, and email or real names must not arrive
 					options.Attributes.Clear();
+					options.BackchannelHttpHandler = new SteamClientHeaderHandler(new HttpClientHandler(), provider.Headers);
 				});
+			}
+		}
+
+		// The OpenID check and the Web API persona call both go through the backchannel, so every Steam request carries the headers
+		internal sealed class SteamClientHeaderHandler(HttpMessageHandler inner, IReadOnlyDictionary<string, string> headers) : DelegatingHandler(inner)
+		{
+			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+			{
+				foreach ((string name, string value) in headers)
+				{
+					request.Headers.Remove(name);
+					request.Headers.TryAddWithoutValidation(name, value);
+				}
+				return base.SendAsync(request, cancellationToken);
 			}
 		}
 

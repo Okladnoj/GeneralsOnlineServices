@@ -51,6 +51,26 @@ namespace GenOnlineService.Identity
 		private readonly AccountMailLimiter m_mailLimiter;
 		private readonly AccountSocialLimiter m_socialLimiter;
 		private readonly SignUpCaptcha m_captcha;
+		private readonly SignUpLimiter m_signUpLimiter;
+
+		public AccountsController(AccountsSettings settings, SignInManager<User> signIn, UserManager<User> users, UpstreamAccounts upstream,
+			PasswordAccounts passwords, Names.PlayerNames names, IOpenIddictApplicationManager applications, IOpenIddictAuthorizationManager authorizations,
+			AccountMail mail, AccountMailLimiter mailLimiter, AccountSocialLimiter socialLimiter, SignUpCaptcha captcha, SignUpLimiter signUpLimiter)
+		{
+			m_settings = settings;
+			m_signIn = signIn;
+			m_users = users;
+			m_upstream = upstream;
+			m_passwords = passwords;
+			m_names = names;
+			m_applications = applications;
+			m_authorizations = authorizations;
+			m_mail = mail;
+			m_mailLimiter = mailLimiter;
+			m_socialLimiter = socialLimiter;
+			m_captcha = captcha;
+			m_signUpLimiter = signUpLimiter;
+		}
 
 		// no return address, or a foreign one: nothing serves /
 		private string SafeReturnUrl(string? returnUrl) => !String.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl) ? returnUrl : AccountPath;
@@ -189,6 +209,15 @@ namespace GenOnlineService.Identity
 			}
 
 			var body = new System.Text.StringBuilder(Message(message));
+			if (passkeys)
+			{
+				bool others = passwords || providers.Count > 0;
+				body.Append(PasskeySignInForm(target, others));
+				if (others)
+				{
+					body.Append(PortalLook.Separator(T("SignIn.Or")));
+				}
+			}
 			body.Append(PortalLook.Providers(providers.Select(p =>
 				($"/users/auth/{Uri.EscapeDataString(p.Name)}?returnUrl={Uri.EscapeDataString(target)}", p.Name, p.DisplayName)), Culture));
 			if (passwords)
@@ -235,6 +264,27 @@ namespace GenOnlineService.Identity
 			string target = SafeReturnUrl(returnUrl);
 			PasswordAccountResult result = await m_passwords.SignIn(email, password);
 			AppMetrics.RecordAuthentication("password", "password", result.Error ?? "success");
+
+			if (result.Error == null)
+			{
+				await m_passwords.RecordSignIn(result.User!);
+				await m_passwords.RecordBrowserFingerprint(result.User!, visitorId);
+				await EvasionCheck.CheckAsync(result.User!.ID);
+				RaiseSignIn(result.User!.ID, PasswordAccounts.PasswordMethod);
+				await m_signIn.SignInAsync(result.User!, isPersistent: false, authenticationMethod: PasswordAccounts.PasswordMethod);
+				return LocalRedirect(target);
+			}
+
+			if (result.Error == PasswordAccounts.ErrorTwoFactorRequired)
+			{
+				await m_passwords.RecordBrowserFingerprint(result.User!, visitorId);
+				await EvasionCheck.CheckAsync(result.User!.ID);
+				// the right password only earns the code page: the same short-lived cookie as Identity's own two-factor sign-in (Name claim is the user id)
+				var pending = new ClaimsIdentity(IdentityConstants.TwoFactorUserIdScheme);
+				pending.AddClaim(new Claim(ClaimTypes.Name, result.User!.ID.ToString(CultureInfo.InvariantCulture)));
+				await HttpContext.SignInAsync(IdentityConstants.TwoFactorUserIdScheme, new ClaimsPrincipal(pending));
+				return LocalRedirect($"/users/two_factor?{ReturnUrlField}={Uri.EscapeDataString(target)}");
+			}
 
 			return result.Error switch
 			{
@@ -570,13 +620,57 @@ namespace GenOnlineService.Identity
 				return Expired();
 			}
 			string? clientAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+			if (!m_signUpLimiter.TryAcquire(clientAddress))
+			{
+				Response.Headers.RetryAfter = "3600";
+				return DeadEnd(429, "SignUp.RateLimited.Title", "SignUp.RateLimited.Body", "clock");
+			}
 
 			string target = SafeReturnUrl(returnUrl);
 			bool agreed = !String.IsNullOrEmpty(agreeTerms);
+			if (!await m_captcha.Verify(captchaToken, clientAddress))
+			{
+				return SignUpForm(400, target, displayName, email, T("SignUp.CaptchaFailed"), agreed);
+			}
+			if (PasskeySignUpRequested())
+			{
+				return await SignUpWithPasskey(displayName, honeypot, target, agreeTerms, visitorId);
+			}
 			if (AgreementSettings.Any && !agreed)
 			{
 				return SignUpForm(400, target, displayName, email, T("SignUp.Agree.Required"), false);
 			}
+			PasswordAccountResult result = await m_passwords.SignUp(displayName, email, password, honeypot);
+			AppMetrics.RecordAuthentication("password_sign_up", "password", result.Error ?? "success");
+
+			if (result.Error != null)
+			{
+				string message = result.Error switch
+				{
+					PasswordAccounts.ErrorInvalidEmail => T("SignUp.InvalidEmail"),
+					PasswordAccounts.ErrorEmailDenied => T("SignUp.EmailDenied"),
+					PasswordAccounts.ErrorEmailTaken => T("SignUp.EmailTaken"),
+					PasswordAccounts.ErrorNameInvalid => T("Name.Invalid"),
+					PasswordAccounts.ErrorNameLength => T("Name.Length", Realtime.RealtimeHub.NameMinLength, Realtime.RealtimeHub.NameMaxLength),
+					PasswordAccounts.ErrorNameReserved => T("Name.Reserved"),
+					PasswordAccounts.ErrorPasswordTooShort => T("SignUp.PasswordTooShort", m_settings.Password.MinLength),
+					PasswordAccounts.ErrorPasswordTooLong => T("SignUp.PasswordTooLong", PasswordSignInSettings.MaximumLength),
+					_ => T("SignUp.Failed")
+				};
+				return SignUpForm(400, target, displayName, email, message, agreed);
+			}
+
+			if (m_mail.Enabled)
+			{
+				await m_mail.SendConfirmation(result.User!, Culture);
+			}
+
+			await AcceptRequiredAgreements(result.User!.ID);
+			await m_passwords.RecordSignIn(result.User!);
+			await m_passwords.RecordBrowserFingerprint(result.User!, visitorId);
+			await EvasionCheck.CheckAsync(result.User!.ID);
+			RaiseSignIn(result.User!.ID, PasswordAccounts.PasswordMethod);
+			await m_signIn.SignInAsync(result.User!, isPersistent: false, authenticationMethod: "password");
 			return LocalRedirect(target);
 		}
 
@@ -805,6 +899,16 @@ namespace GenOnlineService.Identity
 				}
 
 				return LocalRedirect(ConfirmationPendingUrl(AuthorizeAgain()));
+			}
+
+			if (!await Passkeys.HasSignInMethod(m_settings, DbFactory, user))
+			{
+				if (request.HasPromptValue(PromptValues.None))
+				{
+					return Forbid(Error(Errors.InteractionRequired, "The account needs a passkey first."), OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
+				}
+
+				return LocalRedirect($"{PasskeyNewPath}?{ReturnUrlField}={Uri.EscapeDataString(AuthorizeAgain())}");
 			}
 
 			if (await m_passwords.MustSetUpTwoFactor(user))
