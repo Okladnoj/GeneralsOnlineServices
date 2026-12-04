@@ -1161,8 +1161,34 @@ namespace Database
 			private async Task ConvertAnticheat()
 			{
 				var modules = Line("ac_reviews_modules", "anticheat_module_reports");
+				await foreach (var r in Rows(_source, "SELECT report_id, user_id, match_id, module_name, module_path, module_size FROM ac_reviews_modules ORDER BY report_id"))
+				{
+					modules.Source++;
+					if (!ValidReport(modules, r, "ac_reviews_modules", out long id, out long userId, out long matchId))
+						continue;
+
+					Write(modules, new AnticheatModuleReport
+					{
+						ReportId = id,
+						UserId = userId,
+						MatchId = matchId,
+						ModuleName = Clamp(r.String("module_name"), AntiCheat.ModuleNameMaxLength, "anticheat_module_reports", "module_name"),
+						ModulePath = Clamp(r.String("module_path"), AntiCheat.ModulePathMaxLength, "anticheat_module_reports", "module_path"),
+						ModuleSize = r.Long("module_size")
+					});
+					_writer?.MaybeFlush();
+				}
 
 				var probes = Line("ac_reviews_probes", "anticheat_probe_reports");
+				await foreach (var r in Rows(_source, "SELECT report_id, user_id, match_id, reason FROM ac_reviews_probes ORDER BY report_id"))
+				{
+					probes.Source++;
+					if (!ValidReport(probes, r, "ac_reviews_probes", out long id, out long userId, out long matchId))
+						continue;
+
+					Write(probes, new AnticheatProbeReport { ReportId = id, UserId = userId, MatchId = matchId, Reason = Clamp(r.String("reason"), 256, "anticheat_probe_reports", "reason") });
+					_writer?.MaybeFlush();
+				}
 			}
 
 			private bool ValidReport(MappingLine line, SourceRow r, string table, out long id, out long userId, out long matchId)

@@ -25,6 +25,7 @@ namespace GenOnlineService.Rules
 		public const string GameSession = "game_session";
 		public const string LobbyJoin = "lobby_join";
 		public const string MatchResult = "match_result";
+		public const string AnticheatReport = "anticheat_report";
 	}
 
 	public static class RuleReviewStates

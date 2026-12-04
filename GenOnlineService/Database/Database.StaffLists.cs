@@ -354,7 +354,14 @@ namespace Database
 		// The matches with an unreviewed anti-cheat row (a sign-in row has match id 0), of these ids or of all
 		private static async Task<HashSet<long>> UnreviewedMatches(AppDbContext db, long[]? ids, CancellationToken cancellationToken)
 		{
+			IQueryable<long> modules = db.AnticheatModuleReports.AsNoTracking().Where(r => r.ReviewedAt == null).Select(r => r.MatchId);
+			IQueryable<long> probes = db.AnticheatProbeReports.AsNoTracking().Where(r => r.ReviewedAt == null).Select(r => r.MatchId);
 			var found = new HashSet<long>();
+			foreach (IQueryable<long> source in new[] { modules, probes })
+			{
+				IQueryable<long> matchIDs = ids == null ? source.Where(id => id != 0) : source.Where(id => ids.Contains(id));
+				found.UnionWith(await matchIDs.Distinct().ToListAsync(cancellationToken));
+			}
 			return found;
 		}
 

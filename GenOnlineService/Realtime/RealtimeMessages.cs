@@ -590,6 +590,12 @@ namespace GenOnlineService.Realtime
 		public string ProbeId { get; init; } = "";
 	}
 
+	public sealed record ContentProbeResponseRequest
+	{
+		public string ProbeId { get; init; } = "";
+		public string Hash { get; init; } = "";
+	}
+
 	public sealed record ModuleInfo
 	{
 		public string Path { get; init; } = "";
@@ -995,6 +1001,13 @@ namespace GenOnlineService.Realtime
 
 		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 		public IReadOnlyDictionary<string, string>? Fields { get; init; }
+	}
+
+	public sealed record ContentProbeRequestEvent
+	{
+		public string ProbeId { get; init; } = "";
+		public string Nonce { get; init; } = "";
+		public ContentProbeSelector Selector { get; init; } = new();
 	}
 
 	public sealed record ModuleScanRequestEvent

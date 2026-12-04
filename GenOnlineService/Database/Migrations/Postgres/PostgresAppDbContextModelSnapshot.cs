@@ -21,116 +21,330 @@ namespace GenOnlineService.Migrations.Postgres
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("AcReviewCrc", b =>
-                {
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint(20)")
-                        .HasColumnName("user_id");
-
-                    b.Property<string>("OriginalCrc")
-                        .HasColumnType("varchar(64)")
-                        .HasColumnName("original_crc");
-
-                    b.Property<string>("DiffCrc")
-                        .HasColumnType("varchar(64)")
-                        .HasColumnName("diff_crc");
-
-                    b.Property<long>("MostRecentMatch")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("most_recent_match");
-
-                    b.HasKey("UserId", "OriginalCrc", "DiffCrc", "MostRecentMatch");
-
-                    b.ToTable("ac_reviews_crc", (string)null);
-                });
-
-            modelBuilder.Entity("AcReviewModule", b =>
+            modelBuilder.Entity("AnticheatEacFinding", b =>
                 {
                     b.Property<long>("ReportId")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("report_id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ReportId"));
 
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<long>("LobbyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
                     b.Property<long>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<DateTime?>("PlacedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("placed_at");
+
+                    b.Property<string>("ReferenceId")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("")
+                        .HasColumnName("reference_id");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("SanctionAction")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sanction_action");
+
+                    b.Property<bool>("SelfReported")
+                        .HasColumnType("boolean")
+                        .HasColumnName("self_reported");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("client")
+                        .HasColumnName("source");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_eac_findings_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_eac_findings_reviewed_at");
+
+                    b.HasIndex("UserId", "MatchId", "LobbyId", "Kind", "SelfReported", "ReferenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_eac_findings_target");
+
+                    b.ToTable("anticheat_eac_findings", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatEacWitness", b =>
+                {
+                    b.Property<long>("WitnessId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("witness_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("WitnessId"));
+
+                    b.Property<int>("Action")
+                        .HasColumnType("integer")
+                        .HasColumnName("action");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("details");
+
+                    b.Property<long>("FindingId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("finding_id");
+
+                    b.Property<int>("ReasonCode")
+                        .HasColumnType("integer")
+                        .HasColumnName("reason_code");
+
+                    b.Property<long>("ReporterId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<int>("ViolationType")
+                        .HasColumnType("integer")
+                        .HasColumnName("violation_type");
+
+                    b.HasKey("WitnessId");
+
+                    b.HasIndex("FindingId", "ReporterId", "Action", "ReasonCode", "ViolationType")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_eac_witnesses_reporter_codes");
+
+                    b.ToTable("anticheat_eac_witnesses", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatIllegalRequest", b =>
+                {
+                    b.Property<long>("ReportId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("report_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ReportId"));
+
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("detail");
+
+                    b.Property<long>("LobbyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<string>("Request")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("request");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("state");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_reviewed_at");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_user_created");
+
+                    b.HasIndex("UserId", "LobbyId", "Request")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_illegal_requests_user_lobby_request");
+
+                    b.ToTable("anticheat_illegal_requests", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatModuleReport", b =>
+                {
+                    b.Property<long>("ReportId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("report_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ReportId"));
+
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
                         .HasColumnName("match_id");
 
                     b.Property<string>("ModuleName")
                         .IsRequired()
-                        .HasColumnType("varchar(128)")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
                         .HasColumnName("module_name");
 
                     b.Property<string>("ModulePath")
                         .IsRequired()
-                        .HasColumnType("varchar(512)")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
                         .HasColumnName("module_path");
 
                     b.Property<long>("ModuleSize")
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("module_size");
 
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
                     b.Property<long>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_module_reports_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_module_reports_reviewed_at");
 
                     b.HasIndex("UserId", "MatchId", "ModuleName")
                         .IsUnique()
-                        .HasDatabaseName("user_id_match_id_module_name");
+                        .HasDatabaseName("ux_anticheat_module_reports_user_match_module");
 
-                    b.ToTable("ac_reviews_modules", (string)null);
+                    b.ToTable("anticheat_module_reports", (string)null);
                 });
 
-            modelBuilder.Entity("AcReviewNewAccountGame", b =>
+            modelBuilder.Entity("AnticheatProbeReport", b =>
                 {
                     b.Property<long>("ReportId")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("report_id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ReportId"));
 
-                    b.Property<long>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("match_id");
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
 
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("user_id");
-
-                    b.HasKey("ReportId");
-
-                    b.ToTable("ac_reviews_new_account_games", (string)null);
-                });
-
-            modelBuilder.Entity("AcReviewProbe", b =>
-                {
-                    b.Property<long>("ReportId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("report_id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ReportId"));
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
 
                     b.Property<long>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("match_id");
 
                     b.Property<string>("Reason")
                         .IsRequired()
-                        .HasColumnType("varchar(256)")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
                         .HasColumnName("reason");
 
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
                     b.Property<long>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("ReportId");
 
-                    b.ToTable("ac_reviews_probes", (string)null);
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_probe_reports_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_probe_reports_reviewed_at");
+
+                    b.ToTable("anticheat_probe_reports", (string)null);
                 });
 
             modelBuilder.Entity("ApiToken", b =>
@@ -2548,18 +2762,6 @@ namespace GenOnlineService.Migrations.Postgres
                         .HasColumnType("character varying(512)")
                         .HasColumnName("authenticator_key");
 
-                    b.Property<string>("BanAliases")
-                        .HasColumnType("text");
-
-                    b.Property<string>("BanReason")
-                        .HasColumnType("text");
-
-                    b.Property<string>("BanVerifiedBy")
-                        .HasColumnType("text");
-
-                    b.Property<string>("BannedBy")
-                        .HasColumnType("text");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -2587,9 +2789,6 @@ namespace GenOnlineService.Migrations.Postgres
 
                     b.Property<int>("FavoriteSide")
                         .HasColumnType("integer");
-
-                    b.Property<bool>("IsBanned")
-                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("LastSignInAt")
                         .HasColumnType("timestamp with time zone")

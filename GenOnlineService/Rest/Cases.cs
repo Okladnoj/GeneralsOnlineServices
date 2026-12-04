@@ -343,6 +343,53 @@ namespace GenOnlineService.Rest
 			SanctionId = c.SanctionID
 		};
 
+		private static CaseSignal SignalOf(Database.CaseSignalRow row, Dictionary<long, Database.Chat.ReportEvidence> evidence, IReadOnlyDictionary<long, (string Name, int Tag)> names, IReadOnlyDictionary<long, string> ruleNames,
+			IReadOnlyDictionary<long, List<AnticheatEacWitness>> witnesses, IReadOnlyDictionary<long, Database.ReporterScore> scores)
+		{
+			CaseSignal signal = new CaseSignal { Kind = row.Kind, Id = row.ID, At = row.At, MatchId = row.MatchID, LobbyId = row.LobbyID };
+			if (row.Report is PlayerReport report)
+			{
+				Database.Chat.ReportEvidence found = evidence[row.ID];
+				CaseMessage Line(Database.Chat.ReportEvidenceMessage m, string part) => new CaseMessage
+				{
+					Id = m.ID, Author = RealtimeMembers.Of(m.SenderID, names), Content = m.Content, At = m.CreatedAt, Deleted = m.DeletedAt != null, Part = part, Scope = m.Scope
+				};
+				List<CaseMessage> conversation = found.Message == null
+					? [.. found.Messages.Select(m => Line(m, "recent")), .. found.MatchMessages.Select(m => Line(m, "match"))]
+					: [.. found.Before.Select(m => Line(m, "before")), Line(found.Message, "message"), .. found.After.Select(m => Line(m, "after"))];
+				return signal with
+				{
+					Reporter = RealtimeMembers.Of(report.ReporterID, names),
+					ReporterScore = ReporterScoreView.Of(scores.GetValueOrDefault(report.ReporterID)),
+					Category = report.Category,
+					Reason = report.Reason,
+					MessageId = report.MessageID?.ToString(CultureInfo.InvariantCulture),
+					Conversation = conversation,
+					AfterPending = found.Message != null ? found.AfterPending : null
+				};
+			}
+			return signal with
+			{
+				Reason = row.Reason,
+				ModuleName = row.ModuleName,
+				ModulePath = row.ModulePath,
+				ModuleSize = row.ModuleSize,
+				Request = row.Request,
+				Detail = row.Detail,
+				State = row.State,
+				EacKind = row.EacKind,
+				SelfReported = row.SelfReported,
+				Witnesses = row.Kind == AntiCheatReviewKinds.Eac ? witnesses.GetValueOrDefault(row.ID, []).Select(w => new CaseEacWitness
+				{
+					Reporter = RealtimeMembers.Of(w.ReporterId, names), ReporterScore = ReporterScoreView.Of(scores.GetValueOrDefault(w.ReporterId)), At = w.CreatedAt, Action = w.Action, ReasonCode = w.ReasonCode, ViolationType = w.ViolationType, Details = w.Details
+				}).ToArray() : null,
+				EpicReferenceId = row.EpicReferenceId,
+				EpicAction = row.EpicAction,
+				EpicPlacedAt = row.EpicPlacedAt,
+				EpicExpiresAt = row.EpicExpiresAt
+			};
+		}
+
 		internal static Failure? Validate(CloseCaseRequest? request, IReadOnlyCollection<string> allowed)
 		{
 			if (request?.Signals == null || request.Signals.Count == 0 || request.Signals.Count > 500)

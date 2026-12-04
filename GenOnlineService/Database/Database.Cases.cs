@@ -170,6 +170,15 @@ namespace Database
 					Add(CaseSignalKinds.Report, g.Key, g.Count, g.First, g.Last);
 				}
 			}
+			foreach (string kind in CaseSignalKinds.AntiCheat.Where(kinds.Contains))
+			{
+				foreach (var g in await AntiCheatReviews.Rows(db, kind).Where(r => r.ReviewedAt == null)
+					.GroupBy(r => r.UserID).Select(g => new { g.Key, Count = g.Count(), First = g.Min(r => r.ReportedAt), Last = g.Max(r => r.ReportedAt) })
+					.ToListAsync(cancellationToken))
+				{
+					Add(kind, g.Key, g.Count, g.First, g.Last);
+				}
+			}
 			return entries;
 		}
 
@@ -183,6 +192,17 @@ namespace Database
 				signals.AddRange((await reports.ToListAsync(cancellationToken)).Select(r => new CaseSignalRow
 				{
 					Kind = CaseSignalKinds.Report, ID = r.ID, UserID = r.ReportedUserID, MatchID = r.MatchID, LobbyID = r.LobbyID, At = r.CreatedAt, Report = r
+				}));
+			}
+			foreach (string kind in CaseSignalKinds.AntiCheat.Where(kinds.Contains))
+			{
+				IQueryable<AntiCheatReviewRow> rows = AntiCheatReviews.Rows(db, kind).Where(r => r.UserID == userID);
+				rows = caseID is long id ? rows.Where(r => r.CaseID == id) : rows.Where(r => r.ReviewedAt == null);
+				signals.AddRange((await rows.ToListAsync(cancellationToken)).Select(r => new CaseSignalRow
+				{
+					Kind = kind, ID = r.ReportID, UserID = r.UserID, MatchID = r.MatchID > 0 ? r.MatchID : null, LobbyID = r.LobbyID, At = r.ReportedAt,
+					ModuleName = r.ModuleName, ModulePath = r.ModulePath, ModuleSize = r.ModuleSize, Reason = r.Reason, Request = r.Request, Detail = r.Detail, State = r.State,
+					EacKind = r.EacKind, SelfReported = r.SelfReported, EpicReferenceId = r.EpicReferenceId, EpicAction = r.EpicAction, EpicPlacedAt = r.EpicPlacedAt, EpicExpiresAt = r.EpicExpiresAt
 				}));
 			}
 			// an anti-cheat row without its own time sorts by id within its kind

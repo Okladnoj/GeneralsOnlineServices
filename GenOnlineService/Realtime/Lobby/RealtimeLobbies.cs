@@ -68,6 +68,21 @@ namespace GenOnlineService.Realtime
 
 		public static string RequestStateOf(Lobby lobby) => lobby.State + (lobby.LobbyType == ELobbyType.QuickMatch ? ", quick match" : ", custom game");
 
+		public static AnticheatIllegalRequest IllegalRequestOf(Lobby lobby, Int64 userID, string request, string detail, DateTime now)
+		{
+			static string Clamp(string text, int max) => text.Length > max ? text[..max] : text;
+			return new AnticheatIllegalRequest
+			{
+				UserId = userID,
+				MatchId = (Int64)lobby.MatchID,
+				LobbyId = lobby.LobbyID,
+				Request = Clamp(request, AnticheatIllegalRequestConfiguration.RequestMaxLength),
+				Detail = Clamp(detail, AnticheatIllegalRequestConfiguration.DetailMaxLength),
+				State = Clamp(RequestStateOf(lobby), AnticheatIllegalRequestConfiguration.StateMaxLength),
+				CreatedAt = now
+			};
+		}
+
 		public static string DescribeEdit(UpdateLobbyRequest request)
 		{
 			List<string> parts = [];

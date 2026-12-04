@@ -78,6 +78,7 @@ namespace GenOnlineService.Realtime
 		Task AnticheatRegister(AnticheatPeerEvent e);
 		Task AnticheatDeregister(AnticheatPeerEvent e);
 		Task ProbeRequest(ProbeRequestEvent e);
+		Task ContentProbeRequest(ContentProbeRequestEvent e);
 		Task ModuleScanRequest(ModuleScanRequestEvent e);
 	}
 }

@@ -57,13 +57,6 @@ public class User
 	// Gameplay Favorites
 	public int FavoriteColor { get; set; } = -1;
 	public int FavoriteSide { get; set; } = -1;
-	public bool IsBanned { get; set; } = false;
-
-	// Bans
-	public string? BanReason { get; set; } = String.Empty;
-	public string? BannedBy { get; set; } = String.Empty;
-	public string? BanVerifiedBy { get; set; } = String.Empty;
-	public string? BanAliases { get; set; } = String.Empty;
 	public string Username { get; set; } = String.Empty;
 	public string UsernameNormalized { get; set; } = String.Empty;
 

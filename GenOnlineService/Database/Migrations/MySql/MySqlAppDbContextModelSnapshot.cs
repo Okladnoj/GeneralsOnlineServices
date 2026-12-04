@@ -22,116 +22,330 @@ namespace GenOnlineService.Migrations.MySql
             MySqlModelBuilderExtensions.HasCharSet(modelBuilder, "utf8mb4");
             MySqlModelBuilderExtensions.AutoIncrementColumns(modelBuilder);
 
-            modelBuilder.Entity("AcReviewCrc", b =>
+            modelBuilder.Entity("AnticheatEacFinding", b =>
                 {
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint(20)")
-                        .HasColumnName("user_id");
-
-                    b.Property<string>("OriginalCrc")
-                        .HasColumnType("varchar(64)")
-                        .HasColumnName("original_crc");
-
-                    b.Property<string>("DiffCrc")
-                        .HasColumnType("varchar(64)")
-                        .HasColumnName("diff_crc");
-
-                    b.Property<ulong>("MostRecentMatch")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("most_recent_match");
-
-                    b.HasKey("UserId", "OriginalCrc", "DiffCrc", "MostRecentMatch");
-
-                    b.ToTable("ac_reviews_crc", (string)null);
-                });
-
-            modelBuilder.Entity("AcReviewModule", b =>
-                {
-                    b.Property<ulong>("ReportId")
+                    b.Property<long>("ReportId")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("report_id");
 
-                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<ulong>("ReportId"));
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("ReportId"));
 
-                    b.Property<ulong>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<long>("LobbyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<DateTime?>("PlacedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("placed_at");
+
+                    b.Property<string>("ReferenceId")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)")
+                        .HasDefaultValue("")
+                        .HasColumnName("reference_id");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("SanctionAction")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)")
+                        .HasColumnName("sanction_action");
+
+                    b.Property<bool>("SelfReported")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("self_reported");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasDefaultValue("client")
+                        .HasColumnName("source");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_eac_findings_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_eac_findings_reviewed_at");
+
+                    b.HasIndex("UserId", "MatchId", "LobbyId", "Kind", "SelfReported", "ReferenceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_eac_findings_target");
+
+                    b.ToTable("anticheat_eac_findings", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatEacWitness", b =>
+                {
+                    b.Property<long>("WitnessId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("witness_id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("WitnessId"));
+
+                    b.Property<int>("Action")
+                        .HasColumnType("int")
+                        .HasColumnName("action");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("varchar(512)")
+                        .HasColumnName("details");
+
+                    b.Property<long>("FindingId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("finding_id");
+
+                    b.Property<int>("ReasonCode")
+                        .HasColumnType("int")
+                        .HasColumnName("reason_code");
+
+                    b.Property<long>("ReporterId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<int>("ViolationType")
+                        .HasColumnType("int")
+                        .HasColumnName("violation_type");
+
+                    b.HasKey("WitnessId");
+
+                    b.HasIndex("FindingId", "ReporterId", "Action", "ReasonCode", "ViolationType")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_eac_witnesses_reporter_codes");
+
+                    b.ToTable("anticheat_eac_witnesses", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatIllegalRequest", b =>
+                {
+                    b.Property<long>("ReportId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("report_id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("ReportId"));
+
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("detail");
+
+                    b.Property<long>("LobbyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lobby_id");
+
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("match_id");
+
+                    b.Property<string>("Request")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)")
+                        .HasColumnName("request");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)")
+                        .HasColumnName("state");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_reviewed_at");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_anticheat_illegal_requests_user_created");
+
+                    b.HasIndex("UserId", "LobbyId", "Request")
+                        .IsUnique()
+                        .HasDatabaseName("ux_anticheat_illegal_requests_user_lobby_request");
+
+                    b.ToTable("anticheat_illegal_requests", (string)null);
+                });
+
+            modelBuilder.Entity("AnticheatModuleReport", b =>
+                {
+                    b.Property<long>("ReportId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("report_id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("ReportId"));
+
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
                         .HasColumnName("match_id");
 
                     b.Property<string>("ModuleName")
                         .IsRequired()
+                        .HasMaxLength(128)
                         .HasColumnType("varchar(128)")
                         .HasColumnName("module_name");
 
                     b.Property<string>("ModulePath")
                         .IsRequired()
+                        .HasMaxLength(512)
                         .HasColumnType("varchar(512)")
                         .HasColumnName("module_path");
 
-                    b.Property<ulong>("ModuleSize")
-                        .HasColumnType("bigint(20) unsigned")
+                    b.Property<long>("ModuleSize")
+                        .HasColumnType("bigint")
                         .HasColumnName("module_size");
 
-                    b.Property<ulong>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("ReportId");
+
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_module_reports_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_module_reports_reviewed_at");
 
                     b.HasIndex("UserId", "MatchId", "ModuleName")
                         .IsUnique()
-                        .HasDatabaseName("user_id_match_id_module_name");
+                        .HasDatabaseName("ux_anticheat_module_reports_user_match_module");
 
-                    b.ToTable("ac_reviews_modules", (string)null);
+                    b.ToTable("anticheat_module_reports", (string)null);
                 });
 
-            modelBuilder.Entity("AcReviewNewAccountGame", b =>
+            modelBuilder.Entity("AnticheatProbeReport", b =>
                 {
-                    b.Property<ulong>("ReportId")
+                    b.Property<long>("ReportId")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
+                        .HasColumnType("bigint")
                         .HasColumnName("report_id");
 
-                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<ulong>("ReportId"));
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("ReportId"));
 
-                    b.Property<ulong>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("match_id");
+                    b.Property<long?>("CaseID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("case_id");
 
-                    b.Property<ulong>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("user_id");
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
 
-                    b.HasKey("ReportId");
-
-                    b.ToTable("ac_reviews_new_account_games", (string)null);
-                });
-
-            modelBuilder.Entity("AcReviewProbe", b =>
-                {
-                    b.Property<ulong>("ReportId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint(20) unsigned")
-                        .HasColumnName("report_id");
-
-                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<ulong>("ReportId"));
-
-                    b.Property<ulong>("MatchId")
-                        .HasColumnType("bigint(20) unsigned")
+                    b.Property<long>("MatchId")
+                        .HasColumnType("bigint")
                         .HasColumnName("match_id");
 
                     b.Property<string>("Reason")
                         .IsRequired()
+                        .HasMaxLength(256)
                         .HasColumnType("varchar(256)")
                         .HasColumnName("reason");
 
-                    b.Property<ulong>("UserId")
-                        .HasColumnType("bigint(20) unsigned")
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<long?>("ReviewedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reviewed_by");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("ReportId");
 
-                    b.ToTable("ac_reviews_probes", (string)null);
+                    b.HasIndex("CaseID")
+                        .HasDatabaseName("ix_anticheat_probe_reports_case");
+
+                    b.HasIndex("ReviewedAt")
+                        .HasDatabaseName("ix_anticheat_probe_reports_reviewed_at");
+
+                    b.ToTable("anticheat_probe_reports", (string)null);
                 });
 
             modelBuilder.Entity("ApiToken", b =>
@@ -2556,18 +2770,6 @@ namespace GenOnlineService.Migrations.MySql
                         .HasColumnType("varchar(512)")
                         .HasColumnName("authenticator_key");
 
-                    b.Property<string>("BanAliases")
-                        .HasColumnType("longtext");
-
-                    b.Property<string>("BanReason")
-                        .HasColumnType("longtext");
-
-                    b.Property<string>("BanVerifiedBy")
-                        .HasColumnType("longtext");
-
-                    b.Property<string>("BannedBy")
-                        .HasColumnType("longtext");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)")
                         .HasColumnName("created_at");
@@ -2596,9 +2798,6 @@ namespace GenOnlineService.Migrations.MySql
 
                     b.Property<int>("FavoriteSide")
                         .HasColumnType("int");
-
-                    b.Property<bool>("IsBanned")
-                        .HasColumnType("tinyint(1)");
 
                     b.Property<DateTime?>("LastSignInAt")
                         .HasColumnType("datetime(6)")

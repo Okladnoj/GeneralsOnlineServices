@@ -30,6 +30,7 @@ namespace GenOnlineService.Rules
 		public const string Won = "game.match.won";
 		public const string Desynced = "game.match.desynced";
 		public const string DurationS = "game.match.duration_s";
+		public const string AnticheatKind = "game.anticheat.kind";
 	}
 
 	public sealed record RuleEvent(string Trigger, Int64 UserID, string? Ip, IReadOnlyDictionary<string, object?> Fields)

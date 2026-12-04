@@ -1285,6 +1285,10 @@ namespace GenOnlineService
 			ServiceLocator.Services = app.Services;
 			GenOnlineService.Realtime.RealtimeOut.Initialize(app.Services.GetRequiredService<Microsoft.AspNetCore.SignalR.IHubContext<GenOnlineService.Realtime.RealtimeHub, GenOnlineService.Realtime.IRealtimeClient>>());
 			await GenOnlineService.Realtime.RealtimeControl.StartAsync(realtimeBackplane);
+			if (app.Services.GetRequiredService<EpicSanctionsClient>().Config == null)
+			{
+				app.Logger.LogInformation("The Epic sanctions check is off because Epic:client_id, Epic:client_secret or Middleware:deployment_id is missing");
+			}
 			GenOnlineService.Failover.FailoverCoordinator? failover = null;
 
 			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build

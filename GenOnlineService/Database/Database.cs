@@ -113,11 +113,6 @@ public abstract partial class AppDbContext : DbContext
 
 	public DbSet<Friendship> Friendships => Set<Friendship>();
 	public DbSet<FriendRequest> FriendRequests => Set<FriendRequest>();
-
-	public DbSet<AcReviewCrc> AcReviewsCrc => Set<AcReviewCrc>();
-	public DbSet<AcReviewModule> AcReviewsModules => Set<AcReviewModule>();
-	public DbSet<AcReviewNewAccountGame> AcReviewsNewAccountGames => Set<AcReviewNewAccountGame>();
-	public DbSet<AcReviewProbe> AcReviewsProbes => Set<AcReviewProbe>();
 	public DbSet<UserBlock> Blocks => Set<UserBlock>();
 
 	public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
@@ -142,6 +137,12 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<MatchPlayer> MatchPlayers => Set<MatchPlayer>();
 	public DbSet<MatchPublication> MatchPublications => Set<MatchPublication>();
 	public DbSet<LeaderboardEntry> LeaderboardEntries => Set<LeaderboardEntry>();
+
+	public DbSet<AnticheatModuleReport> AnticheatModuleReports => Set<AnticheatModuleReport>();
+	public DbSet<AnticheatProbeReport> AnticheatProbeReports => Set<AnticheatProbeReport>();
+	public DbSet<AnticheatIllegalRequest> AnticheatIllegalRequests => Set<AnticheatIllegalRequest>();
+	public DbSet<AnticheatEacFinding> AnticheatEacFindings => Set<AnticheatEacFinding>();
+	public DbSet<AnticheatEacWitness> AnticheatEacWitnesses => Set<AnticheatEacWitness>();
 
 	public DbSet<ServiceAccount> ServiceAccounts => Set<ServiceAccount>();
 	public DbSet<ServiceAccountPermission> ServiceAccountPermissions => Set<ServiceAccountPermission>();
@@ -239,10 +240,6 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.IdentifierHashConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendshipConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendRequestConfiguration());
-		modelBuilder.ApplyConfiguration(new AcReviewCrcConfiguration());
-		modelBuilder.ApplyConfiguration(new AcReviewModuleConfiguration());
-		modelBuilder.ApplyConfiguration(new AcReviewNewAccountGameConfiguration());
-		modelBuilder.ApplyConfiguration(new AcReviewProbeConfiguration());
 		modelBuilder.ApplyConfiguration(new UserBlockConfiguration());
 		modelBuilder.ApplyConfiguration(new ChatMessageConfiguration());
 		modelBuilder.ApplyConfiguration(new ChatReadMarkerConfiguration());
@@ -263,6 +260,11 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new MatchPlayerConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchPublicationConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardEntryConfiguration());
+		modelBuilder.ApplyConfiguration(new AnticheatModuleReportConfiguration());
+		modelBuilder.ApplyConfiguration(new AnticheatProbeReportConfiguration());
+		modelBuilder.ApplyConfiguration(new AnticheatIllegalRequestConfiguration());
+		modelBuilder.ApplyConfiguration(new AnticheatEacFindingConfiguration());
+		modelBuilder.ApplyConfiguration(new AnticheatEacWitnessConfiguration());
 		modelBuilder.ApplyConfiguration(new ServiceAccountConfiguration());
 		modelBuilder.ApplyConfiguration(new ServiceAccountPermissionConfiguration());
 		modelBuilder.ApplyConfiguration(new ApiTokenConfiguration());

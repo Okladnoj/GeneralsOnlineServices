@@ -56,6 +56,19 @@ namespace Database
 			var reports = await db.PlayerReports.AsNoTracking().Where(r => ids.Contains(r.ReporterID) && r.Status != PlayerReportStatuses.Open)
 				.Select(r => new { Reporter = r.ReporterID, Reported = r.ReportedUserID, Match = r.MatchID ?? 0, r.CaseID, Actioned = r.Status == PlayerReportStatuses.Actioned })
 				.ToListAsync(cancellationToken);
+			var witnesses = await (from w in db.AnticheatEacWitnesses.AsNoTracking()
+								   join f in db.AnticheatEacFindings.AsNoTracking() on w.FindingId equals f.ReportId
+								   where ids.Contains(w.ReporterId) && f.CaseID != null && f.UserId != w.ReporterId
+								   select new { Reporter = w.ReporterId, Reported = f.UserId, Match = f.MatchId, f.CaseID }).ToListAsync(cancellationToken);
+
+			long[] caseIDs = reports.Select(r => r.CaseID).Concat(witnesses.Select(w => w.CaseID)).OfType<long>().Distinct().ToArray();
+			Dictionary<long, ModerationCase> cases = (await db.ModerationCases.AsNoTracking().Where(c => caseIDs.Contains(c.ID)).ToListAsync(cancellationToken)).ToDictionary(c => c.ID);
+			long[] sanctionIDs = cases.Values.Select(c => c.SanctionID).OfType<long>().ToArray();
+			HashSet<long> won = (await db.Appeals.AsNoTracking().Where(a => sanctionIDs.Contains(a.SanctionID) && a.Status == AppealStatuses.Lifted)
+				.Select(a => a.SanctionID).ToListAsync(cancellationToken)).ToHashSet();
+
+			bool Upheld(long caseID) => cases.TryGetValue(caseID, out ModerationCase? c)
+				&& c.Outcome == ModerationCaseOutcomes.Sanctioned && c.SanctionID is long sanction && !won.Contains(sanction);
 
 			// one decision per reporter, player, match and case, and a report without a match never merges
 			Dictionary<(long, long, long, long), (long Reporter, bool Upheld)> decisions = [];
@@ -64,6 +77,14 @@ namespace Database
 			{
 				var key = (reporter, reported, match > 0 ? match : --unmatched, caseID ?? 0);
 				decisions[key] = (reporter, upheld || (decisions.TryGetValue(key, out var seen) && seen.Upheld));
+			}
+			foreach (var r in reports)
+			{
+				Add(r.Reporter, r.Reported, r.Match, r.CaseID, r.CaseID is long caseID && cases.ContainsKey(caseID) ? Upheld(caseID) : r.Actioned);
+			}
+			foreach (var w in witnesses)
+			{
+				Add(w.Reporter, w.Reported, w.Match, w.CaseID, Upheld(w.CaseID!.Value));
 			}
 
 			return decisions.Values.GroupBy(d => d.Reporter).ToDictionary(g => g.Key, g => new ReporterScore(g.Count(d => d.Upheld), g.Count()));
