@@ -1,0 +1,250 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Api;
+using GenOnlineService.Identity;
+using GenOnlineService.Realtime;
+using System.Collections.Concurrent;
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace GenOnlineService.Rest
+{
+	[ApiFixture("get-release_build.response")]
+	public sealed record ReleaseBuildResponse
+	{
+		public string Client { get; init; } = "";
+		public string FileName { get; init; } = "";
+		public long Size { get; init; }
+		// The checksum of the file bytes alone, the game adds its version and SkirmishScripts.scb to it
+		public uint Crc { get; init; }
+		public string Sha256 { get; init; } = "";
+	}
+
+	// The executable of the Windows release of a game client, so a build for another platform presents the same checksum
+	public sealed class ReleaseBuilds
+	{
+		public const string SettingsSection = "ReleaseBuilds";
+		public const long MaxFileSize = 512L * 1024 * 1024;
+
+		public static readonly TimeSpan FailurePause = TimeSpan.FromMinutes(1);
+
+		private static readonly ILogger s_log = AppLog.For(typeof(ReleaseBuilds));
+
+		private static readonly Lazy<HttpClient> s_httpClient = new Lazy<HttpClient>(() => new HttpClient
+		{
+			Timeout = TimeSpan.FromMinutes(5)
+		}, true);
+
+		private readonly IConfiguration m_config;
+		private readonly HttpClient m_http;
+		private readonly TimeProvider m_time;
+		private readonly Func<string, RegisteredClient?> m_findEnabled;
+
+		private readonly SemaphoreSlim m_readLock = new SemaphoreSlim(1, 1);
+		private readonly ConcurrentDictionary<string, ReleaseBuildResponse> m_builds = new(StringComparer.Ordinal);
+		private DateTime m_pausedUntil = DateTime.MinValue;
+
+		public ReleaseBuilds(IConfiguration config) : this(config, s_httpClient.Value, TimeProvider.System, id => ClientRegistry.FindEnabled(id))
+		{
+		}
+
+		internal ReleaseBuilds(IConfiguration config, HttpClient http, TimeProvider time, Func<string, RegisteredClient?> findEnabled)
+		{
+			m_config = config;
+			m_http = http;
+			m_time = time;
+			m_findEnabled = findEnabled;
+		}
+
+		public static string? UrlOf(IConfiguration config, string clientID)
+		{
+			string? url = config.GetValue<string>(SettingsSection + ":" + clientID)?.Trim();
+			return Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) && parsed.Scheme == Uri.UriSchemeHttps ? url : null;
+		}
+
+		public async Task<Result<ReleaseBuildResponse>> GetAsync(string? clientID, CancellationToken cancellationToken = default)
+		{
+			if (String.IsNullOrEmpty(clientID))
+			{
+				return Result.Invalid("client");
+			}
+
+			RegisteredClient? client = m_findEnabled(clientID);
+			if (client == null || client.Kind != ClientKinds.Game)
+			{
+				return Result.NotFound("client");
+			}
+
+			string? url = UrlOf(m_config, clientID);
+			if (url == null)
+			{
+				return Result.NotFound("release_build");
+			}
+
+			string key = clientID + " " + url;
+			if (m_builds.TryGetValue(key, out ReleaseBuildResponse? known))
+			{
+				return Result.Success(known);
+			}
+
+			await m_readLock.WaitAsync(cancellationToken);
+			try
+			{
+				return await ReadOnceAsync(key, clientID, url);
+			}
+			finally
+			{
+				m_readLock.Release();
+			}
+		}
+
+		// The download serves every waiting request, so the cancellation of one request never stops it
+		private async Task<Result<ReleaseBuildResponse>> ReadOnceAsync(string key, string clientID, string url)
+		{
+			if (m_builds.TryGetValue(key, out ReleaseBuildResponse? known))
+			{
+				return Result.Success(known);
+			}
+
+			DateTime now = m_time.GetUtcNow().UtcDateTime;
+			if (now < m_pausedUntil)
+			{
+				return Result.Fail(RestCodes.ServiceUnavailable);
+			}
+
+			try
+			{
+				ReleaseBuildResponse build = await ReadAsync(clientID, url);
+				m_builds[key] = build;
+				s_log.LogInformation("Release build of {ClientID}: {FileName}, {Size} bytes, CRC {Crc}, SHA-256 {Sha256}", clientID, build.FileName, build.Size, build.Crc, build.Sha256);
+				return Result.Success(build);
+			}
+			catch (Exception ex)
+			{
+				m_pausedUntil = now + FailurePause;
+				s_log.LogWarning(ex, "Could not read the release build of {ClientID} from {Url}", clientID, url);
+				return Result.Fail(RestCodes.ServiceUnavailable);
+			}
+		}
+
+		private async Task<ReleaseBuildResponse> ReadAsync(string clientID, string url)
+		{
+			using HttpResponseMessage response = await m_http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+			response.EnsureSuccessStatusCode();
+			if (response.Content.Headers.ContentLength > MaxFileSize)
+			{
+				throw new InvalidDataException($"The release file is larger than {MaxFileSize} bytes");
+			}
+
+			await using FileStream file = new FileStream(Path.GetTempFileName(), FileMode.Create, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose);
+			await using (Stream body = await response.Content.ReadAsStreamAsync())
+			{
+				await CopyAsync(body, file);
+			}
+			file.Position = 0;
+
+			return IsZip(file) ? FromZip(clientID, file) : Fingerprint(clientID, Path.GetFileName(new Uri(url).AbsolutePath), file);
+		}
+
+		private static async Task CopyAsync(Stream source, Stream destination)
+		{
+			byte[] buffer = new byte[81920];
+			int read;
+			while ((read = await source.ReadAsync(buffer)) > 0)
+			{
+				if (destination.Length + read > MaxFileSize)
+				{
+					throw new InvalidDataException($"The release file is larger than {MaxFileSize} bytes");
+				}
+				await destination.WriteAsync(buffer.AsMemory(0, read));
+			}
+		}
+
+		private static bool IsZip(Stream file)
+		{
+			Span<byte> magic = stackalloc byte[4];
+			int read = file.Read(magic);
+			file.Position = 0;
+			return read == 4 && magic[0] == (byte)'P' && magic[1] == (byte)'K' && magic[2] == 3 && magic[3] == 4;
+		}
+
+		// A release archive carries the executable under the name of its client, in any folder
+		internal static ReleaseBuildResponse FromZip(string clientID, Stream archive)
+		{
+			string name = clientID + ".exe";
+			using ZipArchive zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
+			List<ZipArchiveEntry> entries = zip.Entries.Where(entry => String.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase)).ToList();
+			if (entries.Count != 1)
+			{
+				throw new InvalidDataException($"The release archive holds {entries.Count} files named {name}");
+			}
+			if (entries[0].Length > MaxFileSize)
+			{
+				throw new InvalidDataException($"{name} in the release archive is larger than {MaxFileSize} bytes");
+			}
+
+			using Stream executable = entries[0].Open();
+			return Fingerprint(clientID, entries[0].Name, executable);
+		}
+
+		internal static ReleaseBuildResponse Fingerprint(string clientID, string fileName, Stream executable)
+		{
+			using IncrementalHash sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+			byte[] buffer = new byte[81920];
+			byte[] header = new byte[2];
+			long size = 0;
+			uint crc = 0;
+			int read;
+			while ((read = executable.Read(buffer, 0, buffer.Length)) > 0)
+			{
+				for (int i = 0; i < read && size + i < header.Length; i++)
+				{
+					header[size + i] = buffer[i];
+				}
+				crc = AddToCrc(crc, buffer.AsSpan(0, read));
+				sha256.AppendData(buffer, 0, read);
+				size += read;
+			}
+
+			if (size < header.Length || header[0] != (byte)'M' || header[1] != (byte)'Z')
+			{
+				throw new InvalidDataException($"{fileName} is not a Windows executable");
+			}
+
+			return new ReleaseBuildResponse
+			{
+				Client = clientID,
+				FileName = fileName,
+				Size = size,
+				Crc = crc,
+				Sha256 = Convert.ToHexStringLower(sha256.GetHashAndReset())
+			};
+		}
+
+		// CRC::computeCRC of the game
+		internal static uint AddToCrc(uint crc, ReadOnlySpan<byte> bytes)
+		{
+			foreach (byte value in bytes)
+			{
+				crc = (crc << 1) + value + (crc >> 31);
+			}
+			return crc;
+		}
+	}
+}
