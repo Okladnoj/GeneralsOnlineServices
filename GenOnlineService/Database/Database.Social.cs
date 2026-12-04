@@ -86,9 +86,6 @@ public class BlockedUserConfiguration : IEntityTypeConfiguration<BlockedUserEntr
 	}
 }
 
-
-
-
 namespace Database
 {
 	public static class Social

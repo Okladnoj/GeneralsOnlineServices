@@ -17,10 +17,31 @@
 */
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using MySqlConnector;
 
-public class AppDbContext : DbContext
+public static class DbHelpers
+{
+	public static bool IsUniqueViolation(Exception? ex)
+	{
+
+		return false;
+	}
+
+	// The database ended this transaction to break a deadlock; running it again from the start is safe
+	public static bool IsDeadlock(Exception? ex)
+	{
+
+		return false;
+	}
+}
+
+// One model for both providers; provider differences live in Database.Providers.cs.
+// Every model change needs a migration for BOTH contexts.
+public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
 	public DbSet<UserDevice> UserDevices => Set<UserDevice>();
@@ -48,6 +69,37 @@ public class AppDbContext : DbContext
 
 	public AppDbContext(DbContextOptions<AppDbContext> options)
 		: base(options)
+	{
+	}
+
+	public override int SaveChanges(bool acceptAllChangesOnSuccess)
+	{
+		WriteNameKeys();
+		return base.SaveChanges(acceptAllChangesOnSuccess);
+	}
+
+	public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+	{
+		WriteNameKeys();
+		return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+	}
+
+	// A new user or a changed name gets its key here, so sign-up, rename, upstream copy and import never write a stale one
+	private void WriteNameKeys()
+	{
+	}
+
+	protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+	{
+		base.ConfigureConventions(configurationBuilder);
+
+		// Unsigned types are never stored; each widens to the next signed type on both providers.
+		configurationBuilder.Properties<ulong>().HaveConversion<long>();
+		configurationBuilder.Properties<uint>().HaveConversion<long>();
+		configurationBuilder.Properties<ushort>().HaveConversion<int>();
+	}
+
+	protected static void ConfigureJsonColumns(ModelBuilder modelBuilder, Action<PropertyBuilder> configure)
 	{
 	}
 

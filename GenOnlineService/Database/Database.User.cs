@@ -35,8 +35,16 @@ public class UserDevice
 	public string IPAddress { get; set; } = String.Empty;
 }
 
+// Account states: blocked refuses every sign-in, deactivated is closed by its owner or an operator
+public static class UserStates
+{
+	public const string Active = "active";
+}
+
+// identity columns follow ASP.NET Core Identity so identity work can map onto them
 public class User
 {
+
 	public Int64 ID { get; set; }
 	public EAccountType AccountType { get; set; } = EAccountType.Unknown;
 
@@ -78,6 +86,7 @@ public class User
 	public string? BannedBy { get; set; } = String.Empty;
 	public string? BanVerifiedBy { get; set; } = String.Empty;
 	public string? BanAliases { get; set; } = String.Empty;
+	public string State { get; set; } = UserStates.Active;
 }
 
 public class UserLobbyPreferences
@@ -231,7 +240,6 @@ namespace Database
 			}
 		}
 	}
-
 
 	public static class Users
 	{
@@ -500,41 +508,6 @@ namespace Database
 			}
 		}
 
-		public static async Task<EloData> GetELOData(AppDbContext db, long userId)
-		{
-			try
-			{
-				// Try fetching from the external API
-				var apiElo = await ExternalLeaderboardsClient.GetEloFromApi(userId);
-				if (apiElo != null)
-				{
-					// Persist retrieved rating to DB asynchronously for fallback
-					await SaveELOData(db, userId, apiElo);
-					return apiElo;
-				}
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetELOData API call failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			try
-			{
-				// Fall back to database ELO
-				var result = await GetEloData(db, userId);
-				if (result != null)
-					return result;
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetELOData fallback failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			return new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
-		}
-
 
 		public static async Task SetFavorite_Map(
 			AppDbContext db,
@@ -672,25 +645,53 @@ namespace Database
 			}
 		}
 
-		public static async Task<bool> SaveExternalELOData(
-			AppDbContext db,
-			long userId,
-			EloData newEloData,
-			CancellationToken cancellationToken = default)
+		public static async Task<EloData> GetELOData(AppDbContext db, long userId)
+		{
+			try
+			{
+				// Try fetching from the external API
+				var apiElo = await ExternalLeaderboardsClient.GetEloFromApi(userId);
+				if (apiElo != null)
+				{
+					// Persist retrieved rating to DB asynchronously for fallback
+					await SaveELOData(db, userId, apiElo);
+					return apiElo;
+				}
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"[ERROR] GetELOData API call failed: {ex.Message}");
+				SentrySdk.CaptureException(ex);
+			}
+
+			try
+			{
+				// Fall back to database ELO
+				var result = await GetEloData(db, userId);
+				if (result != null)
+					return result;
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"[ERROR] GetELOData fallback failed: {ex.Message}");
+				SentrySdk.CaptureException(ex);
+			}
+
+			return new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
+		}
+
+		public static async Task<bool> SaveExternalELOData(AppDbContext db, long userId, EloData newEloData, CancellationToken cancellationToken = default)
 		{
 			ArgumentNullException.ThrowIfNull(db);
 			ArgumentNullException.ThrowIfNull(newEloData);
 
-			int updated = await db.Users
-				.Where(u => u.ID == userId)
-				.ExecuteUpdateAsync(setters => setters
-					.SetProperty(u => u.EloRating, newEloData.Rating)
-					.SetProperty(u => u.MonthlyEloRating, newEloData.MonthlyRating)
-					.SetProperty(u => u.EloNumberOfMatches, newEloData.NumMatches),
-					cancellationToken);
+			if (!await db.Users.AnyAsync(u => u.ID == userId, cancellationToken))
+			{
+				return false;
+			}
 
-			return updated == 1;
+			await PlayerRatings.Save(db, userId, ClientGames.ZeroHour, newEloData, cancellationToken);
+			return true;
 		}
-
 	}
 }

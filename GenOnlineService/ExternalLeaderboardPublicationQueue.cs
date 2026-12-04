@@ -8,6 +8,8 @@ namespace GenOnlineService
 	public sealed class ExternalLeaderboardPublicationWorker : BackgroundService
 	{
 		private static readonly TimeSpan c_PollInterval = TimeSpan.FromSeconds(1);
+		// Longer than one publication with its HTTP timeouts, so a running attempt keeps its claim.
+		private static readonly TimeSpan c_ClaimLease = TimeSpan.FromMinutes(5);
 		private static readonly TimeSpan[] c_RetryDelays = new[]
 		{
 			TimeSpan.FromSeconds(2),
@@ -21,21 +23,36 @@ namespace GenOnlineService
 		private const int c_MaxBatchSize = 8;
 
 		private readonly IDbContextFactory<AppDbContext> _dbFactory;
+		private readonly ILogger<ExternalLeaderboardPublicationWorker> _logger;
 
-		public ExternalLeaderboardPublicationWorker(IDbContextFactory<AppDbContext> dbFactory)
+		public ExternalLeaderboardPublicationWorker(IDbContextFactory<AppDbContext> dbFactory, ILogger<ExternalLeaderboardPublicationWorker> logger)
 		{
 			_dbFactory = dbFactory;
+			_logger = logger;
 		}
 
 		protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 		{
+			bool reportedOff = false;
 			while (!stoppingToken.IsCancellationRequested)
 			{
 				try
 				{
-					int processed = await PublishPendingMatches(stoppingToken);
-					if (processed > 0)
-						continue;
+					if (!ExternalLeaderboardsClient.IsConfigured())
+					{
+						if (!reportedOff)
+						{
+							_logger.LogWarning("External leaderboard publication is off: the ExternalLeaderboards section is not configured");
+							reportedOff = true;
+						}
+					}
+					else
+					{
+						reportedOff = false;
+						int processed = await PublishPendingMatches(stoppingToken);
+						if (processed > 0)
+							continue;
+					}
 				}
 				catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
 				{
@@ -43,8 +60,7 @@ namespace GenOnlineService
 				}
 				catch (Exception ex)
 				{
-					Console.WriteLine($"[ERROR] External leaderboard publication poll failed: {ex}");
-					SentrySdk.CaptureException(ex);
+					_logger.LogError(ex, "External leaderboard publication poll failed");
 				}
 
 				try
@@ -60,8 +76,7 @@ namespace GenOnlineService
 
 		private async Task<int> PublishPendingMatches(CancellationToken stoppingToken)
 		{
-			// This worker is intentionally a single consumer. Use a distributed queue before
-			// running more than one service instance.
+			// Every service instance runs this worker. Each match is claimed before it is sent, so only one instance sends it.
 			List<Database.ExternalPublicationWorkItem> pending;
 			await using (AppDbContext db = await _dbFactory.CreateDbContextAsync(stoppingToken))
 			{
@@ -91,8 +106,12 @@ namespace GenOnlineService
 					throw;
 				}
 			}
-
 			return pending.Count;
+		}
+
+		// separate from publishing so a telemetry query failure never blocks it
+		private async Task RecordBacklogAge(CancellationToken stoppingToken)
+		{
 		}
 
 		private async Task PublishItem(
@@ -166,14 +185,13 @@ namespace GenOnlineService
 			}
 			catch (JsonException ex)
 			{
-				Console.WriteLine($"[WARNING] External Match Ingest response for match {matchId} could not be deserialized: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				_logger.LogError(ex, "External Match Ingest response for match {MatchId} could not be deserialized", matchId);
 				return;
 			}
 
 			if (refreshResponse?.data == null)
 			{
-				Console.WriteLine($"[WARNING] External Match Ingest response for match {matchId} contained no ratings data.");
+				_logger.LogWarning("External Match Ingest response for match {MatchId} contained no ratings data", matchId);
 				return;
 			}
 
@@ -187,13 +205,13 @@ namespace GenOnlineService
 			{
 				if (!expectedPlayerIds.Contains(userId))
 				{
-					Console.WriteLine($"[WARNING] External Match Ingest response for match {matchId} contained unexpected player_id {userId}; skipping (ELO left unchanged).");
+					_logger.LogWarning("External Match Ingest response for match {MatchId} contained unexpected player ID {UserId}; skipping", matchId, userId);
 					continue;
 				}
 
 				if (updatedPlayer?.overall == null || updatedPlayer.season == null)
 				{
-					Console.WriteLine($"[WARNING] External Match Ingest response for match {matchId} contained incomplete ratings for player_id {userId}; skipping.");
+					_logger.LogWarning("External Match Ingest response for match {MatchId} contained incomplete ratings for player ID {UserId}; skipping", matchId, userId);
 					continue;
 				}
 
@@ -223,7 +241,7 @@ namespace GenOnlineService
 					if (saved)
 						savedUpdates.Add((userId, data));
 					else
-						Console.WriteLine($"[WARNING] External Match Ingest response for match {matchId} referenced missing user_id {userId}; skipping.");
+						_logger.LogWarning("External Match Ingest response for match {MatchId} referenced missing user ID {UserId}; skipping", matchId, userId);
 				}
 
 				await transaction.CommitAsync(stoppingToken);
@@ -260,10 +278,10 @@ namespace GenOnlineService
 				publicationException.Message,
 				stoppingToken);
 
+			AppMetrics.RecordExternalPublicationFailure(retry ? "retrying" : "exhausted");
 			if (!retry)
 			{
-				Console.WriteLine($"[ERROR] External publication for match {item.MatchId} stopped after {item.Attempt} attempts.");
-				SentrySdk.CaptureException(publicationException);
+				_logger.LogError(publicationException, "External publication for match {MatchId} stopped after {Attempt} attempts", item.MatchId, item.Attempt);
 			}
 		}
 

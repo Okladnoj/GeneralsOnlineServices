@@ -18,10 +18,12 @@
 
 using Amazon.S3;
 using Amazon.S3.Model;
+using GenOnlineService.Service;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Net;
@@ -32,6 +34,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using GenOnlineService.Realtime;
+using Microsoft.AspNetCore.SignalR;
 
 namespace GenOnlineService
 {
@@ -370,7 +374,6 @@ namespace GenOnlineService
 
 
 
-	// TODO
 	static class WebSocketManager
 	{
 		public static int g_PeakConnectionCount = 0;
@@ -531,6 +534,10 @@ namespace GenOnlineService
 			}
 
 			return newSess;
+		}
+
+		private static void RecordConnectionSnapshot()
+		{
 		}
 
 		public static void Tick()
@@ -731,6 +738,12 @@ namespace GenOnlineService
 			}
 		}
 
+		internal static bool RemoveSessionData(UserSession session)
+		{
+			Console.Title = $"GenOnline - {GetNumberOfUsersOnline()} players";
+			return true;
+		}
+
 		/*
 		public static ChatSession? GetWebSocketForUser(Int64 userID)
 		{
@@ -820,6 +833,33 @@ namespace GenOnlineService
 			}
 		}
 
+		public enum EMiddlewareIDApplyResult
+		{
+		}
+
+		private static bool UserHasAnySession(Int64 userID)
+		{
+			foreach (var sessionsByType in m_dictUserSessions.Values)
+			{
+				if (sessionsByType.ContainsKey(userID))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		public static string GetMiddlewareIDForUser(Int64 userID)
+		{
+
+			return String.Empty;
+		}
+
+		public static void ClearMiddlewareIDForUser(Int64 userID)
+		{
+		}
+
 		public static List<UserSession> GetAllDataFromUser(Int64 userID)
 		{
 			List<UserSession> lstRet = new();
@@ -859,6 +899,13 @@ namespace GenOnlineService
 					SentrySdk.CaptureException(ex);
 				}
 			}
+		}
+
+		public static async Task<int> DisconnectUser(Int64 userID, string closeCode, bool allowReconnect, ModerationNoticeEvent? notice = null, EUserSessionType? onlySessionType = null)
+		{
+			List<UserSession> userSessions = GetAllDataFromUser(userID);
+			int closed = 0;
+			return closed;
 		}
 
 		public static async Task<bool> ClearDataFromUser(Int64 userID, EUserSessionType sessionType)
@@ -1158,6 +1205,20 @@ namespace GenOnlineService
 			// upon creation, immediately increment ref count
 			IncrementRefCount();
 		}
+
+		public SharedUserData(Int64 ownerID, UserSocialContainer socialContainer, string strDisplayName, int nameTag, PlayerStats userStats)
+		{
+			m_strDisplayName = strDisplayName;
+
+			m_UserID = ownerID;
+
+			m_socialContainer = socialContainer;
+
+			GameStats = userStats;
+
+			// upon creation, immediately increment ref count
+			IncrementRefCount();
+		}
 	}
 
 	// Core:reconnect_grace_period_ms in appsettings.json, read on use. Mirrors the pattern used by
@@ -1196,6 +1257,10 @@ namespace GenOnlineService
 		public UInt32 ExeCRC = 0;
 		public UInt32 IniCRC = 0;
 		public EKnownAnticheatID AnticheatID = EKnownAnticheatID.NONE;
+
+		internal void ResetPeerTransports(object connection)
+		{
+		}
 
 		private ConcurrentList<UInt64> m_lstHistoricMatchIDs = new();
 		private ConcurrentDictionary<UInt64, int> m_lstHistoricMatchIDToSlotIndexMap = new();
@@ -1239,6 +1304,11 @@ namespace GenOnlineService
 			return mostRecentMatchID;
 		}
 
+		// Call only after the DB write succeeded, so a transient failure is retried on the next probe
+		public void MarkModulesFlagged(UInt64 matchID, IEnumerable<string> moduleNames)
+		{
+		}
+
 		public TimeSpan GetDuration()
 		{
 			return DateTime.Now - m_CreateTime;
@@ -1261,6 +1331,15 @@ namespace GenOnlineService
 				ACExeCRC = Helpers.g_dictInitialExeCRCs[ownerID].ToUpper();
 				Helpers.g_dictInitialExeCRCs.Remove(ownerID, out string removedCRC);
 			}
+		}
+
+		public UserSession(Int64 ownerID, EUserSessionType sessionType, string client_id, string strContinent, string strCountry, double dLatitude, double dLongitude)
+		{
+			m_sessionType = sessionType;
+			m_strContinent = strContinent;
+			m_strCountry = strCountry;
+			m_dLatitude = dLatitude;
+			m_dLongitude = dLongitude;
 		}
 
 		public void MarkAbandoned()
@@ -1456,6 +1535,12 @@ namespace GenOnlineService
 			}
 
 			return true;
+		}
+
+		public void ClearSessionNetworkRoom()
+		{
+			selectedNetworkRoomID = -1;
+			networkRoomID = -1;
 		}
 
 		public void UpdateSessionLobbyID(Int64 newLobbyID)
@@ -1703,6 +1788,14 @@ namespace GenOnlineService
 				UserWebSocketInstance? oldWS = GenOnlineService.WebSocketManager.GetWebSocketForSession(sess);
 				await GenOnlineService.WebSocketManager.DeleteSession(userID, sessionType, oldWS, false);
 			}
+		}
+
+		public async static Task SetUsedLoggedIn(Int64 userID, EUserSessionType sessionType)
+		{
+
+			// kill any WS they had too, StartSession comes before WS connects
+			// disconnect any other sessions with this ID
+			UserSession? sess = GenOnlineService.WebSocketManager.GetSessionFromUser(userID, sessionType);
 		}
 	}
 
@@ -2485,6 +2578,40 @@ namespace GenOnlineService
 			endpoint = s3_endpoint;
 		}
 
+		// The name carries the ids so files saved from different matches never collide, the stats name is the replay name with another extension
+		public static DateTime? UrlExpiry()
+		{
+
+			GetS3Config(out int TTL, out _, out _, out _, out _);
+			return DateTime.UtcNow.AddMinutes(TTL);
+		}
+
+		public static string? PublicUrl(string? objectKey)
+		{
+			IConfigurationSection? section = Program.g_Config?.GetSection("MatchData");
+			string? baseUrl = section?.GetValue<string>("s3_public_base_url");
+			if (baseUrl == null)
+			{
+				string? endpoint = section?.GetValue<string>("s3_endpoint");
+				string? bucket = section?.GetValue<string>("s3_bucket_name");
+				baseUrl = endpoint == null || bucket == null ? null : endpoint.TrimEnd('/') + "/" + bucket;
+			}
+
+			return String.IsNullOrEmpty(objectKey) || baseUrl == null ? null : baseUrl.TrimEnd('/') + "/" + objectKey;
+		}
+
+		internal static (string FileName, string ContentType)? Describe(EMetadataFileType fileType, EScreenshotType screenshotTypeIfScreenshot, UInt64 matchID, Int64 userID)
+		{
+
+			return null;
+		}
+
+		// MatchData:upload_mode (and probe_upload_mode for anti-cheat probes) is put (a presigned PUT URL, the default) or post (a signed form that lets the storage enforce the size)
+		private static bool UsesPostForms(string modeSetting)
+		{
+			return String.Equals(Program.g_Config?.GetSection("MatchData").GetValue<string>(modeSetting), "post", StringComparison.OrdinalIgnoreCase);
+		}
+
 		public static async Task<string?> GetPresignedURL(EMetadataFileType fileType, EScreenshotType screenshotTypeIfScreenshot, UInt64 matchID, Int64 userID, int slotIndex, DateTime matchStartTime)
 		{
 			if (!s_uploadsEnabled || m_s3client == null)
@@ -3211,5 +3338,4 @@ namespace GenOnlineService
 		// start countdown length, 0 while the match is still being set up
 		public int countdown_ms { get; set; }
 	}
-
 }

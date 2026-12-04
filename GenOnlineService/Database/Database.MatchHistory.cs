@@ -181,7 +181,6 @@ public class ExternalPublicationConfiguration : IEntityTypeConfiguration<Externa
 	}
 }
 
-// TODO_EFCORE: put everything in below namespace
 namespace GenOnlineService
 {
 
@@ -1494,10 +1493,5 @@ namespace Database
 						.SetProperty(x => x.Losses, x => x.Losses + losses));
 			}
 		}
-
-
-
-
-
 	}
 }

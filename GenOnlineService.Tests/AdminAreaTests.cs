@@ -1,0 +1,58 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Identity;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace GenOnlineService.Tests;
+
+internal sealed class AdminBrowser
+{
+	public const string Host = "accounts.test";
+	private readonly IServiceProvider m_services;
+	// one jar per host, as a browser keeps host-only cookies
+	private readonly Dictionary<string, Dictionary<string, string>> m_jars = new(StringComparer.OrdinalIgnoreCase);
+
+	public string HostName { get; set; } = Host;
+
+	public string Scheme { get; set; } = "http";
+
+	public Dictionary<string, string> Jar(string host) => m_jars.TryGetValue(host, out Dictionary<string, string>? jar) ? jar : m_jars[host] = new();
+
+	public AccountsSettings Settings { get; }
+
+	// What the service itself fetches over HTTP (its OAuth client's discovery and code exchange), answered by this pipeline: no cookies
+	public DelegatingHandler BackChannel() => new PipelineHandler(this);
+
+	// a delegating handler that never delegates: OpenIddict insists on its own primary handler
+	private sealed class PipelineHandler : DelegatingHandler
+	{
+
+		public PipelineHandler(AdminBrowser browser)
+		{
+		}
+	}
+
+	public async Task SignUp(string name, string email)
+	{
+	}
+}
+
+internal static class AdminArea
+{
+}

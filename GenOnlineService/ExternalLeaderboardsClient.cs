@@ -62,6 +62,12 @@ namespace GenOnlineService
             postToken = sectionPostToken;
         }
 
+        // No ExternalLeaderboards section means the environment does not use the external leaderboards: match results
+        // are not queued and ratings come from the stored values. A section that is present must be complete.
+        public static bool IsConfigured(IConfiguration? config) => config?.GetSection("ExternalLeaderboards").Exists() == true;
+
+        public static bool IsConfigured() => IsConfigured(Program.g_Config);
+
         private static void GetExternalLeaderboardsConfig(out string getUrl, out string getToken)
         {
             IConfigurationSection configSection = GetExternalLeaderboardsConfigSection();
@@ -84,7 +90,7 @@ namespace GenOnlineService
         // matches finish at once. PooledConnectionLifetime keeps DNS changes from being cached forever.
         private static readonly Lazy<HttpClient> g_LeaderboardsClient = new Lazy<HttpClient>(() =>
         {
-            return new HttpClient(CreateLeaderboardsHandler(), disposeHandler: true)
+            return new HttpClient(CreateLeaderboardsHandler(Program.g_Config), disposeHandler: true)
             {
                 Timeout = TimeSpan.FromSeconds(10)
             };
@@ -116,6 +122,36 @@ namespace GenOnlineService
                     }
                 }
             };
+        }
+
+        internal static SocketsHttpHandler CreateLeaderboardsHandler(IConfiguration? config)
+        {
+            var handler = new SocketsHttpHandler()
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+                ConnectCallback = async (context, cancellationToken) =>
+                {
+                    var entry = await Dns.GetHostEntryAsync(context.DnsEndPoint.Host, AddressFamily.InterNetwork, cancellationToken);
+                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+
+                    try
+                    {
+                        await socket.ConnectAsync(entry.AddressList, context.DnsEndPoint.Port, cancellationToken);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                }
+            };
+
+            return handler;
         }
 
         public static async Task<string> PostMatchResultAsync(MatchHistory_Entry matchEntry, CancellationToken cancellationToken = default)

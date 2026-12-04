@@ -27,11 +27,19 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebSockets;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Sentry;
+using Sentry.OpenTelemetry;
 using System.Collections.Concurrent;
 using System.Configuration;
+using System.Diagnostics;
 using System.Drawing;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
@@ -45,6 +53,8 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using System.Threading.Tasks;
 using System.Xml;
+using GenOnlineService.Identity;
+using GenOnlineService.Realtime;
 
 namespace GenOnlineService
 {
@@ -627,6 +637,10 @@ namespace GenOnlineService
 		public static IConfiguration? g_Config = null;
 		public static DiscordBot? g_Discord = null;
 
+		private enum DbProvider
+		{
+		}
+
 		private static async Task InitializeDatabase(WebApplicationBuilder builder)
 		{
 			// TODO_EFCORE: Check connection immediately like old impl
@@ -1027,6 +1041,36 @@ namespace GenOnlineService
 			}
 		}
 
+		internal static IConfiguration OpenConfiguration()
+		{
+			return WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+		}
+
+		private static bool Confirm(bool assumeYes, string prompt, string nonInteractiveHint)
+		{
+			if (assumeYes)
+			{
+				return true;
+			}
+
+			if (Console.IsInputRedirected)
+			{
+				Console.Error.WriteLine(nonInteractiveHint);
+				return false;
+			}
+
+			Console.Write($"{prompt} [y/N] ");
+			string? answer = Console.ReadLine()?.Trim();
+
+			if (!"y".Equals(answer, StringComparison.OrdinalIgnoreCase) && !"yes".Equals(answer, StringComparison.OrdinalIgnoreCase))
+			{
+				Console.WriteLine("Aborted.");
+				return false;
+			}
+
+			return true;
+		}
+
 		private static CorsPolicy BuildCorsPolicy(IConfiguration configuration)
 		{
 			string[] configuredOrigins = configuration
@@ -1158,6 +1202,29 @@ namespace GenOnlineService
 				new PathString($"/env/{Uri.EscapeDataString(environment)}/contract/{Uri.EscapeDataString(contractVersion)}/ws"));
 		}
 
+		// An UpstreamUnavailableException is an expected outage: one Warning line without the stack trace, the next run retries.
+		// An ObjectDisposedException once stopping fired is the service shutting down under the job, logged at Debug.
+		internal static async Task RunObservedBackgroundJobAsync(
+			string jobName,
+			ILogger logger,
+			Func<Task> operation,
+			CancellationToken stopping = default)
+		{
+			bool succeeded = true;
+			using Activity? activity = AppMetrics.StartActivity(
+				$"background.{jobName}",
+				ActivityKind.Internal,
+				new KeyValuePair<string, object?>("job.name", jobName));
+
+			AppMetrics.RecordBackgroundJob(jobName, succeeded);
+		}
+
+		// HTTPS enforcement (AccountsSettings.EnforceHttps, on unless Core:enforce_https is false): HSTS and the http to https
+		// redirect. A local plain http run sets it to false, which also lets sign-in and its cookies work over http.
+		internal static void UseHttpsEnforcement(IApplicationBuilder app, IConfiguration config, ILogger logger)
+		{
+		}
+
 		public static async Task Main(string[] args)
 		{
 #if !DEBUG
@@ -1169,6 +1236,63 @@ namespace GenOnlineService
 
 			var builder = WebApplication.CreateBuilder(args);
 			RoomCatalog.Initialize(Path.Combine(builder.Environment.ContentRootPath, "data", "rooms.json"));
+			builder.Services.AddSingleton<SlowDatabaseCommandInterceptor>();
+			bool enableOpenTelemetry = builder.Configuration.GetValue<bool>("OpenTelemetry:Enabled");
+			bool enableSentry = builder.Configuration.GetValue<bool>("Sentry:enabled");
+			bool enableSentryOpenTelemetry = enableOpenTelemetry && enableSentry;
+			if (enableOpenTelemetry)
+			{
+				string? openTelemetryEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+				string openTelemetryServiceName = builder.Configuration["OpenTelemetry:ServiceName"] ?? AppMetrics.MeterName;
+				double traceSampleRatio = builder.Configuration.GetValue<double?>("OpenTelemetry:TraceSampleRatio") ?? 1.0;
+				if (traceSampleRatio < 0 || traceSampleRatio > 1)
+				{
+					throw new InvalidOperationException("OpenTelemetry:TraceSampleRatio must be between 0 and 1.");
+				}
+
+				void ConfigureOtlpExporter(OtlpExporterOptions options)
+				{
+					if (!String.IsNullOrWhiteSpace(openTelemetryEndpoint))
+					{
+						options.Endpoint = new Uri(openTelemetryEndpoint);
+					}
+				}
+
+				builder.Services.AddOpenTelemetry()
+					.ConfigureResource(resource => resource.AddService(openTelemetryServiceName))
+					.WithMetrics(metrics =>
+					{
+						metrics.AddMeter(AppMetrics.MeterName);
+						metrics.AddMeter(AppMetrics.MySqlMeterName);
+						metrics.AddMeter(AppMetrics.NpgsqlMeterName);
+						metrics.AddAspNetCoreInstrumentation();
+						metrics.AddHttpClientInstrumentation();
+						metrics.AddRuntimeInstrumentation();
+						metrics.AddOtlpExporter(ConfigureOtlpExporter);
+					})
+					.WithTracing(tracing =>
+					{
+						tracing.SetSampler(new ParentBasedSampler(new TraceIdRatioBasedSampler(traceSampleRatio)));
+						tracing.AddAspNetCoreInstrumentation(options => options.RecordException = true);
+						tracing.AddHttpClientInstrumentation(options => options.RecordException = true);
+						tracing.AddSource(AppMetrics.ActivitySourceName);
+						tracing.AddSource(AppMetrics.MySqlActivitySourceName);
+						tracing.AddSource(AppMetrics.NpgsqlActivitySourceName);
+						// before Sentry and the exporter, so neither sees unredacted spans
+						tracing.AddProcessor(new TelemetryRedactionProcessor());
+						if (enableSentryOpenTelemetry)
+						{
+							tracing.AddSentry();
+						}
+						tracing.AddOtlpExporter(ConfigureOtlpExporter);
+					})
+					.WithLogging(logging => logging.AddOtlpExporter(ConfigureOtlpExporter), options =>
+					{
+						options.IncludeFormattedMessage = true;
+						options.IncludeScopes = true;
+						options.ParseStateValues = true;
+					});
+			}
 
 			// Add services to the container.
 
@@ -1230,8 +1354,6 @@ namespace GenOnlineService
 					options.Release = "generalsonline-services@082826";
 				});
 			}
-
-			S3CredentialManager.Initialize();
 
 
 			// create discord?
@@ -1385,6 +1507,9 @@ namespace GenOnlineService
 				options.SizeLimit = 10000; // Limit cache entries
 			});
 
+			// OpenIddict stores cache entries without a size, so the cache has no size limit
+			builder.Services.AddMemoryCache();
+
 			// Add response compression for bandwidth optimization (60-80% reduction)
 			builder.Services.AddResponseCompression(options =>
 			{
@@ -1533,6 +1658,32 @@ namespace GenOnlineService
 			var app = builder.Build();
 			ServiceLocator.Services = app.Services;
 
+			S3CredentialManager.Initialize();
+
+			// Schema changes only happen through "GenOnlineService migrate"
+			using (var migrationScope = app.Services.CreateScope())
+			{
+				var migrationFactory = migrationScope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+				await using var migrationDb = await migrationFactory.CreateDbContextAsync();
+				var pendingMigrations = (await migrationDb.Database.GetPendingMigrationsAsync()).ToList();
+
+				if (pendingMigrations.Count > 0)
+				{
+					Console.Error.WriteLine($"[ERROR] The database has {pendingMigrations.Count} pending migration(s):");
+					foreach (string name in pendingMigrations)
+					{
+						Console.Error.WriteLine($"  {name}");
+					}
+					Console.Error.WriteLine("Run \"GenOnlineService migrate\" to apply them, then start the service again.");
+					Environment.ExitCode = 1;
+					return;
+				}
+			}
+
+			IConfigurationSection evasion = builder.Configuration.GetSection("Evasion");
+
+			IConfigurationSection automatedRules = builder.Configuration.GetSection("AutomatedRules");
+
 			if (useForwardedHeaders)
 			{
 				// Must run before anything that consumes client IP or request scheme.
@@ -1608,8 +1759,11 @@ namespace GenOnlineService
 				Console.ForegroundColor = ConsoleColor.Gray;
 			}
 
+			UseHttpsEnforcement(app, builder.Configuration, app.Logger);
+
 			app.UseCors();
 			app.UseAuthentication();
+			bool bTrustedProxiesConfigured = (builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>()).Any(v => !string.IsNullOrWhiteSpace(v));
 			app.UseAuthorization();
 
 			app.MapControllers();
@@ -1811,6 +1965,15 @@ namespace GenOnlineService
 				// must happen before any token is issued or validated
 				await TokenRevocationManager.Initialize(factory, db);
 			}
+
+
+
+			CancellationToken stopping = app.Lifetime.ApplicationStopping;
+
+			AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+			{
+				app.Logger.LogInformation("Exit requested");
+			};
 
 			app.Run();
 

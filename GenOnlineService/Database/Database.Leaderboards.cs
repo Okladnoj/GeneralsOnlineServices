@@ -141,7 +141,6 @@ public class LeaderboardYearlyConfiguration : IEntityTypeConfiguration<Leaderboa
 	}
 }
 
-
 namespace Database
 {
 	public static class Leaderboards
