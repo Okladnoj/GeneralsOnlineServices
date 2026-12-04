@@ -102,7 +102,9 @@ namespace GenOnlineService
 		UNKNOWN = -1,
 		GAME_SETUP,
 		INGAME,
-		COMPLETE
+		COMPLETE,
+		// a custom lobby start runs its mesh check and countdown in this state
+		COUNTDOWN
 	}
 
 	[Flags]
@@ -806,6 +808,30 @@ namespace GenOnlineService
 			}
 
 			return null;
+			int hash = strDisplayName.LastIndexOf('#');
+			int tag = -1;
+			if (hash > 0 && Int32.TryParse(strDisplayName.AsSpan(hash + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+			{
+				tag = parsed;
+				strDisplayName = strDisplayName.Substring(0, hash);
+			}
+
+			string normalized = NameNormalizer.Normalize(strDisplayName);
+			SharedUserData? found = null;
+			foreach (var kvPair in m_dictSharedUserData)
+			{
+				SharedUserData data = kvPair.Value;
+				if ((tag < 0 || data.m_NameTag == tag) && NameNormalizer.Normalize(data.m_strDisplayName) == normalized)
+				{
+					if (found != null)
+					{
+						return null;
+					}
+					found = data;
+				}
+			}
+
+			return found;
 		}
 
 
@@ -835,6 +861,8 @@ namespace GenOnlineService
 
 		public enum EMiddlewareIDApplyResult
 		{
+			HeldByOtherUser,
+			LockedInLobby
 		}
 
 		private static bool UserHasAnySession(Int64 userID)
@@ -1111,6 +1139,11 @@ namespace GenOnlineService
 		public string m_strDisplayName = String.Empty;
 		private bool m_bIsAdmin;
 
+		// Shared by the user's sessions and dropped with the last one; the client resends its choice on every connect
+		public GenOnlineService.Realtime.PresenceStatus PresenceStatus { get; set; }
+
+		public int m_NameTag;
+
 		// contains ELO too
 		public PlayerStats? GameStats { get; private set; } = null;
 
@@ -1180,6 +1213,7 @@ namespace GenOnlineService
 		public SharedUserData(Int64 ownerID, UserSocialContainer socialContainer, string strDisplayName, int nameTag, PlayerStats userStats)
 		{
 			m_strDisplayName = strDisplayName;
+			m_NameTag = nameTag;
 
 			m_UserID = ownerID;
 
@@ -1218,7 +1252,6 @@ namespace GenOnlineService
 
 		private string ACExeCRC = String.Empty;
 
-		// Matchmaking data
 		public UInt16 MatchmakingPlaylistID = 0;
 		public ConcurrentList<int> MatchmakingMapIndicies = new();
 		internal bool IsRegisteredForMatchmaking { get; set; } = false;
@@ -1228,6 +1261,8 @@ namespace GenOnlineService
 		public UInt32 ExeCRC = 0;
 		public UInt32 IniCRC = 0;
 		public EKnownAnticheatID AnticheatID = EKnownAnticheatID.NONE;
+
+		public GameBuild MatchmakingBuild = new GameBuild(String.Empty, 0, 0, EKnownAnticheatID.NONE);
 
 		internal void ResetPeerTransports(object connection)
 		{
@@ -1689,6 +1724,7 @@ namespace GenOnlineService
 	};
 	public static class SessionHelpers
 	{
+
 		public static bool SessionTypeHasAccessTo(EUserSessionType sessType, ESessionAccessType accessType)
 		{
 			if (sessType == EUserSessionType.GameClient) // client can do anything

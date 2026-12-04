@@ -204,6 +204,16 @@ namespace GenOnlineService.Identity
 		private static async Task<User?> FindByVerifiedEmail(AppDbContext db, UpstreamProviderSettings provider, ClaimsPrincipal external)
 		{
 			string? email = external.GetClaim(OpenIddictConstants.Claims.Email);
+			if (provider.AutoLinkVerifiedEmail && !String.IsNullOrEmpty(email)
+				&& String.Equals(external.GetClaim(OpenIddictConstants.Claims.EmailVerified), "true", StringComparison.OrdinalIgnoreCase))
+			{
+				string normalized = NameNormalizer.Normalize(email);
+				User? byEmail = await db.Users.AsTracking().FirstOrDefaultAsync(u => u.EmailNormalized == normalized);
+				if (byEmail != null && !await db.Identities.AnyAsync(i => i.UserID == byEmail.ID && i.Provider == provider.Name))
+				{
+					return byEmail;
+				}
+			}
 
 			return null;
 		}
@@ -221,6 +231,10 @@ namespace GenOnlineService.Identity
 
 			string name = String.Join(' ', builder.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
 			name = Truncate(name, User.UsernameMaxLength)!;
+			while (name.Length > 0 && NameNormalizer.Normalize(name).Length > User.UsernameMaxLength)
+			{
+				name = name.Substring(0, name.Length - 1).TrimEnd();
+			}
 
 			return name.Length == 0 ? null : name;
 		}

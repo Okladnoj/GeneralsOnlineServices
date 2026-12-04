@@ -26,4 +26,25 @@ namespace GenOnlineService.OpenApi
 		{
 		}
 	}
+
+	// The permissions an action checks in its own code, any one of them is enough, for the document only.
+	// Permissions of [Authorize(Policy = "perm:...")] are read from the policy and need no attribute
+	[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+	public sealed class ApiPermissionAttribute : Attribute
+	{
+		public ApiPermissionAttribute(params string[] anyOf)
+		{
+		}
+	}
+
+	// A query parameter an action reads itself (Request.Query), for the document only
+	[AttributeUsage(AttributeTargets.Method, AllowMultiple = true, Inherited = false)]
+	public sealed class ApiQueryParameterAttribute : Attribute
+	{
+		public ApiQueryParameterAttribute(string name, string type, string description)
+		{
+		}
+
+		public string[]? Enum { get; init; }
+	}
 }

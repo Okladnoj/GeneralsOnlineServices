@@ -1341,6 +1341,23 @@ namespace Database
 		{
 			var candidates = new List<(OldUser User, string Email, string Normalized)>();
 
+			foreach (OldUser user in KeptUsers.Values)
+			{
+				string? email = user.GoogleEmail?.Trim();
+				if (string.IsNullOrEmpty(email))
+					continue;
+
+				if (!email.Contains('@') || email.Length > User.EmailMaxLength || email.Contains('\0') || NameNormalizer.Normalize(email).Length > User.EmailMaxLength)
+				{
+					Notes.Add("users.email: invalid Google email not imported");
+					continue;
+				}
+
+				// grouped by the exact address, as the service compares them (the address is the login identifier); a +tag or a
+				// dot is a different address and keeps its own account
+				candidates.Add((user, email, NameNormalizer.Normalize(email)));
+			}
+
 			foreach (var group in candidates.GroupBy(c => c.Normalized))
 			{
 				var ordered = group.OrderBy(c => c.User, Comparer<OldUser>.Create(OldUser.Precedence)).ToList();

@@ -39,6 +39,14 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public void StaffRenameFollowsTheRankRule()
 		{
+			Assert.Null(PlayerNames.CheckStaff(1, 1, 2, 0, null));
+			Assert.Null(PlayerNames.CheckStaff(1, 2, 2, 1, "offensive name"));
+			Assert.Null(PlayerNames.CheckStaff(null, StaffRoles.AdminRank, 2, 1, null));
+			Assert.Equal(ErrorCodes.ModerationTargetOutranks, PlayerNames.CheckStaff(1, 1, 2, 1, null)!.Value.Code);
+			Assert.Equal(ErrorCodes.ModerationTargetOutranks, PlayerNames.CheckStaff(1, 1, 2, 2, null)!.Value.Code);
+			Assert.Equal(ErrorCodes.ModerationTargetOutranks, PlayerNames.CheckStaff(null, StaffRoles.AdminRank, 2, StaffRoles.AdminRank, null)!.Value.Code);
+			Assert.Equal(ErrorCodes.InvalidArgument, PlayerNames.CheckStaff(1, 2, 1, 0, null)!.Value.Code);
+			Assert.Equal(ErrorCodes.InvalidArgument, PlayerNames.CheckStaff(1, 2, 0, 0, null)!.Value.Code);
 		}
 
 		private sealed class DenyAll : IAuthorizationService
@@ -60,6 +68,7 @@ namespace GenOnlineService.Tests
 			Assert.Equal(403, json.StatusCode);
 			ApiError error = Assert.IsType<ApiError>(json.Value);
 			Assert.Equal(ErrorCodes.Forbidden, error.Error);
+			Assert.Equal(new[] { PermissionPolicies.For(Permissions.ModerationRename) }, authorization.Policies);
 		}
 
 		[Fact]

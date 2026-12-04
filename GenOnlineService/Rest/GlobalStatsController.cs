@@ -1,0 +1,102 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Api;
+using GenOnlineService.OpenApi;
+using GenOnlineService.Realtime;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GenOnlineService.Rest
+{
+	public sealed record FactionStat
+	{
+		public int Side { get; init; }
+		public int Matches { get; init; }
+		public int Wins { get; init; }
+	}
+
+	public sealed record QuickmatchPlaylistQueue
+	{
+		public int PlaylistId { get; init; }
+		public int Players { get; init; }
+	}
+
+	public sealed record QuickmatchQueue
+	{
+		public int Players { get; init; }
+		// every playlist of the catalog, an empty queue included
+		public IReadOnlyList<QuickmatchPlaylistQueue> Playlists { get; init; } = [];
+	}
+
+	[ApiFixture("get-stats-global.response")]
+	public sealed record GlobalStatsResponse
+	{
+		public int Players { get; init; }
+		public int Lobbies { get; init; }
+		public IReadOnlyList<FactionStat> Factions { get; init; } = [];
+		// of the game of the army counts
+		public int PlayersInMatch { get; init; }
+		public int MatchesToday { get; init; }
+		public QuickmatchQueue QuickmatchQueue { get; init; } = new QuickmatchQueue();
+	}
+
+	public static class GlobalStats
+	{
+		public static IReadOnlyList<FactionStat> FactionsOf(FactionStatsStructure stats)
+		{
+			return Enumerable.Range(0, FactionStatsStructure.numSides)
+				.Select(index => new FactionStat { Side = Database.FactionStats.FirstSide + index, Matches = stats.matches[index], Wins = stats.wins[index] })
+				.ToList();
+		}
+
+		// Humans seated in a lobby whose match is running; a lobby from before games were told apart is Zero Hour
+		public static int PlayersInMatch(IEnumerable<Lobby> lobbies, string game)
+		{
+			return lobbies.Where(lobby => lobby.State == ELobbyState.INGAME && ClientGames.RatedOf(lobby.Game) == game)
+				.Sum(lobby => lobby.Members.Count(member => member.IsHuman()));
+		}
+
+		public static QuickmatchQueue QueueOf(IEnumerable<UserSession> queued, IEnumerable<UInt16> playlistIDs, string game)
+		{
+			Dictionary<UInt16, int> byPlaylist = queued.Where(session => ClientGames.RatedOf(session.MatchmakingBuild.Game) == game)
+				.GroupBy(session => session.MatchmakingPlaylistID)
+				.ToDictionary(group => group.Key, group => group.Count());
+			return new QuickmatchQueue
+			{
+				Players = byPlaylist.Values.Sum(),
+				Playlists = playlistIDs.Union(byPlaylist.Keys).Order()
+					.Select(id => new QuickmatchPlaylistQueue { PlaylistId = id, Players = byPlaylist.GetValueOrDefault(id) })
+					.ToList()
+			};
+		}
+	}
+
+	// The launcher shows these before sign-in, so the route is anonymous
+	[ApiController]
+	[AllowAnonymous]
+	public sealed class GlobalStatsController : ControllerBase
+	{
+		private readonly LobbyManager m_lobbyManager;
+
+		public GlobalStatsController(LobbyManager lobbyManager)
+		{
+			m_lobbyManager = lobbyManager;
+		}
+	}
+}

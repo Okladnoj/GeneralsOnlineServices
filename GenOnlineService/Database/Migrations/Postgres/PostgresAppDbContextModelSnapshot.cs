@@ -1939,48 +1939,6 @@ namespace GenOnlineService.Migrations.Postgres
                     b.ToTable("blocks", (string)null);
                 });
 
-            modelBuilder.Entity("UserDevice", b =>
-                {
-                    b.Property<long>("UserID")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id");
-
-                    b.Property<string>("HWID_0")
-                        .HasColumnType("varchar(128)")
-                        .HasColumnName("hwid_0");
-
-                    b.Property<string>("HWID_1")
-                        .HasColumnType("varchar(128)")
-                        .HasColumnName("hwid_1");
-
-                    b.Property<string>("HWID_2")
-                        .HasColumnType("varchar(128)")
-                        .HasColumnName("hwid_2");
-
-                    b.Property<string>("IPAddress")
-                        .HasColumnType("varchar(45)")
-                        .HasColumnName("ip_addr");
-
-                    b.Property<string>("HWID_3")
-                        .IsRequired()
-                        .HasColumnType("varchar(50)")
-                        .HasColumnName("hwid_3");
-
-                    b.Property<string>("HWID_4")
-                        .IsRequired()
-                        .HasColumnType("varchar(50)")
-                        .HasColumnName("hwid_4");
-
-                    b.Property<string>("HWID_5")
-                        .IsRequired()
-                        .HasColumnType("varchar(50)")
-                        .HasColumnName("hwid_5");
-
-                    b.HasKey("UserID", "HWID_0", "HWID_1", "HWID_2", "IPAddress");
-
-                    b.ToTable("user_devices", (string)null);
-                });
-
             modelBuilder.Entity("UserIdentity", b =>
                 {
                     b.Property<long>("ID")

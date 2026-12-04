@@ -71,6 +71,10 @@ namespace GenOnlineService.Identity
 	{
 		public static byte[] Hash(string kind, string value) => DeviceHasher.HashIdentifier(kind + "\n" + value);
 
+		// The exact address as login uses it (EmailNormalized); no mailbox grouping, so a +tag or a dot is another address. Null for no address.
+		public static byte[]? EmailHash(string? email) =>
+			String.IsNullOrWhiteSpace(email) ? null : Hash(HashedIdentifierKinds.Email, NameNormalizer.Normalize(email));
+
 		public static Task<bool> ProviderHeld(AppDbContext db, string provider, string subject, CancellationToken cancellationToken = default)
 		{
 			string kind = HashedIdentifierKinds.Provider(provider);

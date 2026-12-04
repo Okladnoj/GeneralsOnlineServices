@@ -62,8 +62,30 @@ namespace GenOnlineService
 			new RoleDefinition(Everyone, "Everyone", null, "The baseline of every player. Holds no permission unless an owner adds one.", EveryonePosition, true, new HashSet<string>(StringComparer.Ordinal))
 		};
 
+		public IReadOnlyList<RoleDefinition> Assignable => Roles.Values.Where(r => r.Name != Everyone).OrderByDescending(r => r.Position).ToList();
+
 		public bool IsKnown(string role) => role != Everyone && Roles.ContainsKey(role);
 
 		public bool IsStaff(string role) => IsKnown(role) && Permissions.AnyStaff(Roles[role].Permissions);
+
+		public int RankOf(IEnumerable<string> roles)
+		{
+			int rank = 0;
+			foreach (string role in roles.Where(IsStaff))
+			{
+				rank = Math.Max(rank, Roles[role].Position);
+			}
+			return rank;
+		}
+
+		public int PositionOf(IEnumerable<string> roles)
+		{
+			int position = 0;
+			foreach (string role in roles.Where(IsKnown))
+			{
+				position = Math.Max(position, Roles[role].Position);
+			}
+			return position;
+		}
 	}
 }

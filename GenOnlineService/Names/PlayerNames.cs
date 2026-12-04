@@ -26,5 +26,18 @@ namespace GenOnlineService.Names
 
 		public static ModerationNoticeEvent ResetNotice(string? reason) =>
 			new ModerationNoticeEvent { Action = ModerationAction.NameReset, Reason = String.IsNullOrEmpty(reason) ? null : reason };
+
+		public static Failure? CheckStaff(Int64? actorID, int actorRank, Int64 target, int targetRank, string? reason)
+		{
+			if (target <= 0 || target == actorID)
+			{
+				return Result.Invalid("id");
+			}
+			if (actorRank <= targetRank)
+			{
+				return Result.Fail(ErrorCodes.ModerationTargetOutranks);
+			}
+			return null;
+		}
 	}
 }

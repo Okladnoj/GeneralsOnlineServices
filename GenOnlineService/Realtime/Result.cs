@@ -25,7 +25,11 @@ namespace GenOnlineService.Realtime
 	{
 		public bool Ok { get; init; }
 		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public T? Data { get; init; }
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 		public string? Code { get; init; }
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public object? Params { get; init; }
 	}
 
 	public readonly record struct Failure(string Code, object Params);
@@ -33,9 +37,15 @@ namespace GenOnlineService.Realtime
 	public static class Result
 	{
 
+		public static Result<T> Success<T>(T data) where T : class => new Result<T> { Ok = true, Data = data };
+
 		public static Failure Fail(string code, object? parameters = null) => new Failure(code, parameters ?? Empty.Instance);
 
+		public static Failure Forbidden(string permission) => Fail(ErrorCodes.Forbidden, new { Permission = permission });
+
 		public static Failure Invalid(string field) => Fail(ErrorCodes.InvalidArgument, new { Field = field });
+
+		public static Failure NotFound(string what) => Fail(ErrorCodes.NotFound, new { What = what });
 	}
 
 	public static class ErrorCodes
@@ -50,6 +60,7 @@ namespace GenOnlineService.Realtime
 		public const string NameReserved = "name.reserved";
 		public const string NameTaken = "name.taken";
 		public const string NameUnavailable = "name.unavailable";
+		public const string ServerAnnouncement = "server.announcement";
 		public const string SocialFriendListFull = "social.friend_list_full";
 		public const string ModerationTargetOutranks = "moderation.target_outranks";
 	}

@@ -191,6 +191,30 @@ namespace Database
 			}
 		}
 
+		// Stored stats of the visible users among userIds in one game; ratings come from player_ratings, not the external API
+		public static async Task<Dictionary<long, PlayerStats>> GetPlayerStatsBulk(AppDbContext db, List<long> userIds, string game)
+		{
+			var results = new Dictionary<long, PlayerStats>();
+			if (userIds.Count == 0)
+				return results;
+
+			List<long> known = await PublicPlayers.Visible(db)
+				.Where(u => userIds.Contains(u.ID))
+				.Select(u => u.ID)
+				.ToListAsync();
+			if (known.Count == 0)
+				return results;
+
+			Dictionary<long, EloData> ratings = await PlayerRatings.GetBulk(db, known, game);
+			foreach (long userId in known)
+			{
+				EloData elo = ratings.TryGetValue(userId, out EloData? stored) ? stored : new EloData(EloConfig.BaseRating, EloConfig.BaseRating, 0);
+				results[userId] = new PlayerStats(userId, elo.Rating, elo.NumMatches, elo.MonthlyRating);
+			}
+
+			return results;
+		}
+
 		// Runs in the transaction that finishes the match; each row changes in one upsert, so matches finishing together never lose a count
 		internal static async Task AddMatchStats(AppDbContext db, long matchId, CancellationToken cancellationToken = default)
 		{

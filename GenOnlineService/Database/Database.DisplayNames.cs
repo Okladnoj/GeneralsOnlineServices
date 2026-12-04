@@ -40,6 +40,8 @@ namespace Database
 		// NewUserAttempts; only the first attempt is deterministic.
 		public static async Task AssignNewUser(AppDbContext db, User user, int attempt = 1)
 		{
+
+			user.UsernameNormalized = NameNormalizer.Normalize(user.Username);
 		}
 
 		// neutral name of an account that still owes a chosen one, "Player" and six digits, so pending accounts spread over many names

@@ -2035,6 +2035,8 @@ public async Task FinalizeACChecks()
 			return listLobbies;
 		}
 
+		public IEnumerable<Lobby> GetLobbies() => m_dictLobbies.Values;
+
 		public Lobby? GetLobby(Int64 lobbyID)
 		{
 			if (m_dictLobbies.TryGetValue(lobbyID, out Lobby? lobby))

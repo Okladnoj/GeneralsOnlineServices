@@ -106,6 +106,26 @@ namespace GenOnlineService
 			UsersRevoke, OpsDatabase, MatchHistoryRead, LobbiesRead
 		};
 
+		// Permissions a custom role may carry although no built-in role does
+		public static readonly IReadOnlySet<string> Bot = new HashSet<string>(StringComparer.Ordinal)
+		{
+			BotsRun
+		};
+
+		// Privileged permissions act on any user's account and are granted and minted only through the CLI on the host
+		public static readonly IReadOnlySet<string> Privileged = new HashSet<string>(StringComparer.Ordinal)
+		{
+			UsersRevoke, OpsDatabase
+		};
+
+		// Human permissions that act only through the staff pages, so no service account is ever granted them
+		public static readonly IReadOnlySet<string> StaffOnly = new HashSet<string>(StringComparer.Ordinal)
+		{
+			AccountsSupport
+		};
+
+		public static IEnumerable<string> All => Human.Concat(Machine).Concat(Bot);
+
 		public static bool IsLocalApi(string permission) => permission.StartsWith(LocalApiPrefix, StringComparison.Ordinal);
 
 		// These permissions only switch on a client feature, so holding them alone never makes a user staff or gives rank
@@ -113,21 +133,39 @@ namespace GenOnlineService
 
 		public static bool AnyStaff(IEnumerable<string> permissions) => permissions.Any(p => !ConfersNoStaff(p));
 
+		public static bool IsKnown(string permission) => Human.Contains(permission) || Machine.Contains(permission) || Bot.Contains(permission);
+
 		public static bool IsMachine(string permission) => Machine.Contains(permission);
+
+		public static bool IsPrivileged(string permission) => Privileged.Contains(permission);
+
+		public static bool IsStaffOnly(string permission) => StaffOnly.Contains(permission);
 	}
 
 	// The in-memory copy is reloaded on the reconcile tick, so a change made in the database applies without a restart
 	public static class StaffRoles
 	{
 
+		// Staff rank decides who may moderate whom, it is the position of the highest role that carries a permission,
+		// and a player without such a role ranks 0
+		public const int AdminRank = RoleCatalog.AdminPosition;
+		public const int OwnerRank = RoleCatalog.OwnerPosition;
+
 		public static async Task Reload(AppDbContext db)
 		{
 		}
 	}
 
+	// The audit actor of an HTTP caller: a session or a user's token acts as that user, a service account token as that account
+	public static class CallerActors
+	{
+	}
+
 	public static class PermissionPolicies
 	{
 		public const string Prefix = "perm:";
+
+		public static string For(string permission) => Prefix + permission;
 	}
 
 	// Identities created by the API token scheme use this authentication type and carry their permissions as claims

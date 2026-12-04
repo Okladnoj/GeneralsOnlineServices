@@ -106,6 +106,7 @@ namespace GenOnlineService.Identity
 		public async Task RecordBrowserFingerprint(User user, string? visitorId)
 		{
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			await Database.UserDevices.RegisterBrowserFingerprint(db, user.ID, visitorId);
 		}
 
 		// Written only while the stamp is still the one the link was issued against, so the link is single-use even when several requests (on several copies) redeem it at once.

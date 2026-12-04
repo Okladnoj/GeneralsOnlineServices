@@ -85,111 +85,6 @@ namespace GenOnlineService
 		}
 	}
 
-	public static class SecretComparer
-	{
-		// Constant-time string comparison so an attacker can't learn a secret from response timing.
-		public static bool FixedTimeEquals(string? a, string? b)
-		{
-			if (a == null || b == null)
-			{
-				return false;
-			}
-
-			byte[] bytesA = Encoding.UTF8.GetBytes(a);
-			byte[] bytesB = Encoding.UTF8.GetBytes(b);
-
-			return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(bytesA, bytesB);
-		}
-	}
-
-	public enum EApiKeyType
-	{
-		PartnerKey,
-		WebServerKey
-	}
-
-
-	public static class APIKeyHelpers
-	{
-		private static string? s_cachedWebServerAPIKey = null;
-		private static List<string>? s_cachedApiKeys = null;
-		private static readonly object s_cacheLock = new object();
-
-		public static bool ValidateKey(string strKey, EApiKeyType keyType)
-		{
-			if (Program.g_Config == null)
-			{
-				return false;
-			}
-
-			if (keyType == EApiKeyType.PartnerKey)
-			{
-				if (s_cachedApiKeys == null)
-				{
-					lock (s_cacheLock)
-					{
-						if (s_cachedApiKeys == null)
-						{
-							IConfiguration? apiSettings = Program.g_Config.GetSection("API");
-							if (apiSettings == null)
-							{
-								return false;
-							}
-							List<string>? api_keys = apiSettings.GetSection("keys").Get<List<string>>();
-							if (api_keys == null)
-							{
-								return false;
-							}
-
-							s_cachedApiKeys = api_keys.Select(k => k.ToUpperInvariant()).ToList();
-						}
-					}
-				}
-
-				string strKeyUpper = strKey.ToUpperInvariant();
-
-				// Compare against every key without short-circuiting, so timing doesn't leak which key
-				// (or how much of a key) matched.
-				bool bMatched = false;
-				foreach (string strKnownKey in s_cachedApiKeys)
-				{
-					bMatched |= SecretComparer.FixedTimeEquals(strKnownKey, strKeyUpper);
-				}
-
-				return bMatched;
-			}
-			else if (keyType == EApiKeyType.WebServerKey)
-			{
-				if (s_cachedWebServerAPIKey == null)
-				{
-					lock (s_cacheLock)
-					{
-						if (s_cachedWebServerAPIKey == null)
-						{
-							IConfiguration? apiSettings = Program.g_Config.GetSection("API");
-							if (apiSettings == null)
-							{
-								return false;
-							}
-							string? webserverkey = apiSettings.GetSection("webserver_key").Get<string>();
-							if (webserverkey == null)
-							{
-								return false;
-							}
-
-							s_cachedWebServerAPIKey = webserverkey.ToUpper();
-						}
-					}
-				}
-
-				string strKeyUpper = strKey.ToUpperInvariant();
-				return strKeyUpper == s_cachedWebServerAPIKey;
-			}
-
-			return false;
-		}
-	}
-
 	public static class TokenHelper
 	{
 		public static Int64 GetUserID(ControllerBase controller)
@@ -207,24 +102,9 @@ namespace GenOnlineService
 			return roles;
 		}
 
-		public static KnownClients.EKnownClients GetClientID(ControllerBase controller)
+		public static string GetClientID(ControllerBase controller)
 		{
-			var first = controller.User.FindFirst("client_id");
-
-			if (first == null)
-				return KnownClients.EKnownClients.unknown;
-
-			if (int.TryParse(first.Value, out int clientIDInt32))
-			{
-				// Validate if the int corresponds to a defined enum value
-				if (System.Enum.IsDefined(typeof(KnownClients.EKnownClients), clientIDInt32))
-				{
-					KnownClients.EKnownClients knownClientID = (KnownClients.EKnownClients)clientIDInt32;
-					return knownClientID;
-				}
-			}
-
-			return KnownClients.EKnownClients.unknown;
+			return ClientRegistry.FindEnabled(controller.User.FindFirst(SessionTokenHandler.ClientIDClaim)?.Value)?.ClientID ?? String.Empty;
 		}
 
 		public static EUserSessionType GetSessionType(ControllerBase controller)
@@ -915,6 +795,50 @@ namespace GenOnlineService
 				throw new Exception("sentry_dsn missing in config");
 			}
 
+			string buildVersion = GenOnlineService.Rest.Compatibility.ServiceVersion;
+
+			if ((bool)sentry_enabled)
+			{
+				double sentryTracesSampleRate = sentrySettings.GetValue<double?>("traces_sample_rate") ?? 0.1;
+				bool sentryEnableLogs = sentrySettings.GetValue<bool?>("enable_logs") ?? false;
+
+				SentrySdk.Init(options =>
+				{
+					// A Sentry Data Source Name (DSN) is required.
+					// See https://docs.sentry.io/product/sentry-basics/dsn-explainer/
+					// You can set it in the SENTRY_DSN environment variable, or you can set it in code here.
+					options.Dsn = sentry_dsn;
+
+					// When debug is enabled, the Sentry client will emit detailed debugging information to the console.
+					// This might be helpful, or might interfere with the normal operation of your application.
+					// We enable it here for demonstration purposes when first trying Sentry.
+					// You shouldn't do this in your applications unless you're troubleshooting issues with Sentry.
+					options.Debug = false;
+
+					// This option is recommended. It enables Sentry's "Release Health" feature.
+					options.AutoSessionTracking = true;
+
+					options.Environment = sentry_env;
+
+					options.Release = buildVersion;
+					options.EnableLogs = sentryEnableLogs;
+					// Sentry's own EF/SqlClient listener would put SQL into span descriptions
+					options.DisableDiagnosticSourceIntegration();
+					if (enableSentryOpenTelemetry)
+					{
+						options.TracesSampleRate = sentryTracesSampleRate;
+						options.UseOpenTelemetry(disableSentryTracing: true);
+					}
+				});
+
+				builder.Logging.AddSentry(options =>
+				{
+					options.InitializeSdk = false;
+					options.MinimumBreadcrumbLevel = LogLevel.Warning;
+					options.MinimumEventLevel = LogLevel.Error;
+				});
+			}
+
 
 			// create discord?
 			var discordSettings = Program.g_Config.GetSection("Discord");
@@ -926,6 +850,7 @@ namespace GenOnlineService
 
 			builder.Services.AddHostedService<ExternalLeaderboardPublicationWorker>();
 			builder.Services.AddSingleton<LobbyManager>();
+			builder.Services.AddSingleton<EpicSanctionsClient>();
 
 			CorsPolicy corsPolicy = BuildCorsPolicy(builder.Configuration);
 
@@ -1094,6 +1019,7 @@ namespace GenOnlineService
 
 			var app = builder.Build();
 			ServiceLocator.Services = app.Services;
+			GenOnlineService.Failover.FailoverCoordinator? failover = null;
 
 			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build
 			S3CredentialManager.Initialize();
@@ -1183,6 +1109,7 @@ namespace GenOnlineService
 			UseHttpsEnforcement(app, builder.Configuration, app.Logger);
 
 			app.UseCors();
+			app.Use(GenOnlineService.Rest.RestSetup.StatusBodies);
 			app.UseHostSplit(accountsSettings.Hosts);
 			app.UseAuthentication();
 			bool bTrustedProxiesConfigured = (builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>()).Any(v => !string.IsNullOrWhiteSpace(v));

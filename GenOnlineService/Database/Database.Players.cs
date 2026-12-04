@@ -135,6 +135,22 @@ namespace Database
 				.Select(u => (PublicPlayer?)new PublicPlayer(u.ID, u.Username, u.NameTag, u.CreatedAt))
 				.FirstOrDefaultAsync();
 		}
+
+		// Case-insensitive prefix match on the normalized name; StartsWith becomes an escaped LIKE on Postgres and MariaDB
+		public static async Task<(int Total, List<PublicPlayer> Page)> Search(AppDbContext db, string prefix, int skip, int take)
+		{
+			string normalized = NameNormalizer.Normalize(prefix);
+			IQueryable<User> matches = Visible(db).Where(u => u.UsernameNormalized.StartsWith(normalized));
+			int total = await matches.CountAsync();
+			List<PublicPlayer> page = await matches
+				.OrderBy(u => u.UsernameNormalized)
+				.ThenBy(u => u.ID)
+				.Skip(skip)
+				.Take(take)
+				.Select(u => new PublicPlayer(u.ID, u.Username, u.NameTag, u.CreatedAt))
+				.ToListAsync();
+			return (total, page);
+		}
 	}
 
 	public static class PlayerRatings

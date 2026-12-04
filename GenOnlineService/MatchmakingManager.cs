@@ -178,7 +178,7 @@ public class Playlist
 	}
 }
 
-static class MatchmakingManager
+static partial class MatchmakingManager
 {
 	// World Series 2026 Qualification in September requires the matchmaking to be
 	// based off the monthly ELO.
@@ -1561,7 +1561,17 @@ static class MatchmakingManager
 		) }
 	};
 
+	// The playlists staff set up, read from the catalog snapshot
+	private static IReadOnlyDictionary<UInt16, Playlist> Playlists => GenOnlineService.Playlists.PlaylistCatalog.Current.Playlists;
+
 	public static Dictionary<UInt16, Playlist> GetPlaylists() { return g_Playlists; }
+
+	// Everyone searching: waiting for a bucket, or in one whose match has not started
+	internal static HashSet<UserSession> QueuedSessions()
+	{
+		var queued = new HashSet<UserSession>();
+		return queued;
+	}
 
 	public static int GetTotalQueuedPlayersInPlaylist(UInt16 playlistID)
 	{

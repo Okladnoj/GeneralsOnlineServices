@@ -154,7 +154,12 @@ namespace GenOnlineService
             return handler;
         }
 
-        public static async Task<string> PostMatchResultAsync(MatchHistory_Entry matchEntry, CancellationToken cancellationToken = default)
+        public static Task<string> PostMatchResultAsync(MatchHistory_Entry matchEntry, CancellationToken cancellationToken = default)
+        {
+            return PostMatchResultAsync(g_LeaderboardsClient.Value, Program.g_Config, matchEntry, cancellationToken);
+        }
+
+        internal static async Task<string> PostMatchResultAsync(HttpClient client, IConfiguration? config, MatchHistory_Entry matchEntry, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(matchEntry);
 
@@ -162,38 +167,7 @@ namespace GenOnlineService
             if (matchID <= 0)
                 throw new ArgumentOutOfRangeException(nameof(matchEntry), "Match ID must be greater than zero.");
 
-            GetExternalLeaderboardsPostConfig(out string postUrl, out string postToken);
-
-            // The external ingest endpoint must deduplicate repeated submissions by match_id.
-            string payloadJson = JsonSerializer.Serialize(matchEntry);
-
             string responseBody = string.Empty;
-            HttpClient client = g_LeaderboardsClient.Value;
-
-            using (var request = new HttpRequestMessage(HttpMethod.Post, postUrl))
-            {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", postToken);
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
-
-                var sw = Stopwatch.StartNew();
-                using (HttpResponseMessage response = await client.SendAsync(request, cancellationToken))
-                {
-                    sw.Stop();
-
-                    Console.WriteLine($"[INFO] External Match Ingest POST Response for match {matchID} was received in {sw.ElapsedMilliseconds}ms (status: {response.StatusCode}).");
-
-                    responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        string errorBody = responseBody.Length <= 256 ? responseBody : responseBody[..256];
-                        throw new HttpRequestException(
-                            $"External Match Ingest returned {(int)response.StatusCode} ({response.StatusCode}): {errorBody}",
-                            null,
-                            response.StatusCode);
-                    }
-                }
-            }
 
             return responseBody;
         }

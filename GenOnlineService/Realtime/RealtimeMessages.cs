@@ -20,8 +20,14 @@ using System.Text.Json.Serialization;
 
 namespace GenOnlineService.Realtime
 {
+	// Enums travel as snake_case strings
+
+	public enum ClientType { Game, Launcher, Chat }
 	public enum PresenceActivity { Lobby, Matchmaking, InGame }
+	public enum PresenceStatus { Invisible }
 	public enum ModerationAction { NameReset, }
+	public enum SlotState { Open, Closed, Player, AiEasy, AiMedium, AiBrutal }
+	public enum LobbyType { Custom, QuickMatch }
 
 	public sealed record Empty
 	{
@@ -31,6 +37,11 @@ namespace GenOnlineService.Realtime
 	public sealed record Member
 	{
 		public long Id { get; init; }
+		public string Name { get; init; } = "";
+
+		// "0042": Name#tag is unique, the name alone is not
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public string? Tag { get; init; }
 	}
 
 	public sealed record ClanRef
@@ -42,6 +53,40 @@ namespace GenOnlineService.Realtime
 		public long Id { get; init; }
 		public bool Online { get; init; }
 		public PresenceActivity Activity { get; init; }
+	}
+
+	public sealed record MapRef
+	{
+		public string Name { get; init; } = "";
+		public string Path { get; init; } = "";
+		public bool Official { get; init; }
+	}
+
+	public sealed record LobbySettings
+	{
+		public int StartingCash { get; init; }
+		public bool LimitSuperweapons { get; init; }
+		public bool VanillaTeams { get; init; }
+		public bool TrackStats { get; init; }
+		public bool AllowObservers { get; init; }
+		public int MaxCameraHeight { get; init; }
+	}
+
+	public sealed record BuildIdentity
+	{
+		public uint ExeCrc { get; init; }
+		public uint IniCrc { get; init; }
+	}
+
+	public sealed record LobbySummary
+	{
+		public long Id { get; init; }
+	}
+
+	public sealed record NoticeEvent
+	{
+		public string Code { get; init; } = "";
+		public object Params { get; init; } = Empty.Instance;
 	}
 
 	public sealed record ModerationNoticeEvent

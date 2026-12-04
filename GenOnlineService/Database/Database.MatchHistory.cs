@@ -17,7 +17,6 @@
 */
 
 using GenOnlineService;
-using GenOnlineService.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using System;
@@ -267,6 +266,9 @@ public readonly record struct MatchFeedKey(DateTime FinishedAt, long Id);
 
 // Boundary is the key of the row the page continues from, Backward reads the page before it
 public sealed record MatchFeedQuery(MatchFeedFilter Filter, MatchFeedSort Sort, bool Descending, int PerPage, MatchFeedKey? Boundary = null, bool Backward = false);
+
+// Next continues after the page and Prev reads the page before it, Partial means the scan budget ended the page early
+public sealed record MatchFeedPage(List<MatchHistory_Entry> Matches, MatchFeedKey? Next, MatchFeedKey? Prev, bool Partial);
 
 public sealed class MatchFeedRow
 {
@@ -572,25 +574,6 @@ namespace Database
 				.Select(_slotSelectors[slotIndex])
 				.FirstOrDefaultAsync(cancellationToken);
 		}
-
-
-
-		private static readonly Func<AppDbContext, Task<long?>> _getHighestMatchId =
-			EF.CompileAsyncQuery(
-				(AppDbContext db) =>
-					db.MatchHistory
-					  .Max(m => (long?)m.MatchId)
-			);
-
-		private static readonly Func<AppDbContext, DateTime, int, IAsyncEnumerable<MatchHistoryEntry>> _getMatchesSince =
-			EF.CompileAsyncQuery(
-				(AppDbContext db, DateTime since, int maxLobbiesPerRequest) =>
-					db.MatchHistory
-					  .Where(m => m.Finished && m.TimeFinished >= since)
-					  .OrderBy(m => m.TimeFinished)
-					  .ThenBy(m => m.MatchId)
-					  .Take(maxLobbiesPerRequest)
-			);
 		private static readonly ILogger s_log = AppLog.For(typeof(MatchHistory));
 
 		private const int SlotCount = 8;
@@ -634,6 +617,62 @@ namespace Database
 				duration = details.duration,
 				metadata = details.metadata ?? new List<MemberMetadataModel>()
 			};
+		}
+
+		private static MatchHistory_Entry ToEntry(Match match, IEnumerable<MatchPlayer> players)
+		{
+			var entry = new MatchHistory_Entry(
+				match.Id,
+				match.OwnerUserId ?? -1,
+				match.Name,
+				match.FinishedAt != null,
+				match.StartedAt.ToString("O"),
+				(match.FinishedAt ?? match.StartedAt).ToString("O"),
+				match.MapName,
+				match.MapPath ?? string.Empty,
+				match.RosterType,
+				match.LobbyType,
+				match.IsOfficialMap,
+				match.VanillaTeams,
+				match.StartingCash,
+				match.LimitSuperweapons,
+				match.TrackStats,
+				match.AllowObservers,
+				match.MaxCamHeight,
+				match.ExeCrc,
+				match.IniCrc
+			)
+			{
+				game = match.Game
+			};
+
+			foreach (MatchPlayer player in players.OrderBy(p => p.Slot))
+			{
+				entry.members.Add(ToMemberModel(player));
+			}
+
+			return entry;
+		}
+
+		private static async Task<List<MatchHistory_Entry>> ToEntries(AppDbContext db, List<Match> matches, CancellationToken cancellationToken = default)
+		{
+			List<MatchHistory_Entry> entries = new();
+
+			if (matches.Count == 0)
+				return entries;
+
+			List<long> ids = matches.Select(m => m.Id).ToList();
+			var players = (await db.MatchPlayers.AsNoTracking()
+				.Where(p => ids.Contains(p.MatchId))
+				.ToListAsync(cancellationToken))
+				.ToLookup(p => p.MatchId);
+
+			foreach (Match match in matches)
+			{
+				entries.Add(ToEntry(match, players[match.Id]));
+			}
+
+			return entries;
 		}
 
 		private static async Task<MatchPlayer?> GetPlayer(AppDbContext db, long matchId, int slotIndex, CancellationToken cancellationToken = default)
@@ -1249,179 +1288,40 @@ namespace Database
 			}
 		}
 
-
-
-		public static async Task<MatchHistoryCollection> GetMatchesInRange(
-	AppDbContext db, long startID, long endID)
+		public static async Task<List<MatchHistory_Entry>> GetMatchesOfPlayer(AppDbContext db, long userID, long? beforeID, int take, CancellationToken cancellationToken = default)
 		{
-			MatchHistoryCollection collection = new();
-
-			try
-			{
-				// Single query fetches metadata + all slot columns — no concurrent reader issue.
-				var rows = await db.MatchHistory
-					.Where(m => m.MatchId >= startID && m.MatchId <= endID && m.Finished)
-					.Select(m => new
-					{
-						m.MatchId,
-						m.Owner,
-						m.Name,
-						m.Finished,
-						m.Started,
-						m.TimeFinished,
-						m.MapName,
-						m.MapPath,
-						m.MatchRosterType,
-						m.LobbyType,
-						m.MapOfficial,
-						m.VanillaTeams,
-						m.StartingCash,
-						m.LimitSuperweapons,
-						m.TrackStats,
-						m.AllowObservers,
-						m.MaxCamHeight,
-						m.ExeCRC,
-						m.IniCRC,
-						m.MemberSlot0,
-						m.MemberSlot1,
-						m.MemberSlot2,
-						m.MemberSlot3,
-						m.MemberSlot4,
-						m.MemberSlot5,
-						m.MemberSlot6,
-						m.MemberSlot7
-					})
-					.ToListAsync();
-
-				foreach (var row in rows)
-				{
-					var entry = new MatchHistory_Entry(
-						row.MatchId,
-						row.Owner,
-						row.Name,
-						row.Finished,
-						row.Started.ToString("O"),
-						row.TimeFinished.ToString("O"),
-						row.MapName,
-						row.MapPath ?? string.Empty,
-						row.MatchRosterType,
-						row.LobbyType,
-						row.MapOfficial,
-						row.VanillaTeams,
-						row.StartingCash,
-						row.LimitSuperweapons,
-						row.TrackStats,
-						row.AllowObservers,
-						row.MaxCamHeight,
-						row.ExeCRC,
-						row.IniCRC
-					);
-
-					AddMemberIfNotNull(entry, row.MemberSlot0);
-					AddMemberIfNotNull(entry, row.MemberSlot1);
-					AddMemberIfNotNull(entry, row.MemberSlot2);
-					AddMemberIfNotNull(entry, row.MemberSlot3);
-					AddMemberIfNotNull(entry, row.MemberSlot4);
-					AddMemberIfNotNull(entry, row.MemberSlot5);
-					AddMemberIfNotNull(entry, row.MemberSlot6);
-					AddMemberIfNotNull(entry, row.MemberSlot7);
-
-					collection.matches.Add(entry);
-				}
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetMatchesInRange failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			return collection;
-		}
-
-		public static async Task<MatchHistoryCollection> GetMatchesSince(
-	AppDbContext db, DateTime since, int maxLobbiesPerRequest)
-		{
-			MatchHistoryCollection collection = new();
-
-			since = DateTime.SpecifyKind(since, DateTimeKind.Utc);
-
-			try
-			{
-				// Single query fetches metadata + all slot columns — no concurrent reader issue.
-				await foreach (var row in _getMatchesSince(db, since, maxLobbiesPerRequest))
-				{
-					var entry = new MatchHistory_Entry(
-						row.MatchId,
-						row.Owner,
-						row.Name,
-						row.Finished,
-						row.Started.ToString("O"),
-						row.TimeFinished.ToString("O"),
-						row.MapName,
-						row.MapPath ?? string.Empty,
-						row.MatchRosterType,
-						row.LobbyType,
-						row.MapOfficial,
-						row.VanillaTeams,
-						row.StartingCash,
-						row.LimitSuperweapons,
-						row.TrackStats,
-						row.AllowObservers,
-						row.MaxCamHeight,
-						row.ExeCRC,
-						row.IniCRC
-					);
-
-					AddMemberIfNotNull(entry, row.MemberSlot0);
-					AddMemberIfNotNull(entry, row.MemberSlot1);
-					AddMemberIfNotNull(entry, row.MemberSlot2);
-					AddMemberIfNotNull(entry, row.MemberSlot3);
-					AddMemberIfNotNull(entry, row.MemberSlot4);
-					AddMemberIfNotNull(entry, row.MemberSlot5);
-					AddMemberIfNotNull(entry, row.MemberSlot6);
-					AddMemberIfNotNull(entry, row.MemberSlot7);
-
-					collection.matches.Add(entry);
-				}
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetMatchesSince failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-			}
-
-			return collection;
-		}
-
-		private static void AddMemberIfNotNull(MatchHistory_Entry entry, string? json)
-		{
-			if (!string.IsNullOrEmpty(json))
-			{
-				var model = JsonSerializer.Deserialize<GenOnlineService.MatchdataMemberModel?>(json);
-				if (model != null)
-					entry.members.Add(model);
-			}
-		}
-
-
-
-		public static async Task<long> GetHighestMatchID(AppDbContext db)
-		{
-			try
-			{
-				long? result = await _getHighestMatchId(db);
-				return result ?? -1;
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[ERROR] GetHighestMatchID failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
-				return -1;
-			}
+			MatchFeedKey? boundary = beforeID is long before ? new MatchFeedKey(default, before) : null;
+			MatchFeedPage page = await GetMatchFeed(db, new MatchFeedQuery(new MatchFeedFilter { Players = [userID] }, MatchFeedSort.Id, true, take, boundary), cancellationToken);
+			return page.Matches;
 		}
 
 		// shortcut: 50 index rows per requested row is a guess, tune it once real data shows how rare the filters are
 		public const int FeedScanBudgetPerRow = 50;
+
+		public static async Task<MatchFeedPage> GetMatchFeed(AppDbContext db, MatchFeedQuery query, CancellationToken cancellationToken = default)
+		{
+			(IQueryable<MatchFeedRow> rows, List<Func<MatchFeedRow, bool>> residuals, int take) = BuildFeedQuery(db, query);
+			List<MatchFeedRow> examined = await rows.ToListAsync(cancellationToken);
+			List<MatchFeedRow> passing = examined.Where(row => residuals.All(residual => residual(row))).Take(query.PerPage + 1).ToList();
+
+			bool more = passing.Count > query.PerPage;
+			bool partial = !more && residuals.Count > 0 && examined.Count == take;
+			List<MatchFeedRow> page = passing.Take(query.PerPage).ToList();
+
+			// beyond continues in the direction of the read, behind turns back towards the boundary
+			MatchFeedKey? beyond = more ? KeyOf(page[^1], query.Sort) : partial ? KeyOf(examined[^1], query.Sort) : null;
+			MatchFeedKey? behind = query.Boundary == null ? null : page.Count > 0 ? KeyOf(page[0], query.Sort) : query.Boundary;
+			if (query.Backward)
+			{
+				page.Reverse();
+				(beyond, behind) = (behind, beyond);
+			}
+
+			List<long> ids = page.Select(row => row.Id).ToList();
+			Dictionary<long, Match> matches = await db.Matches.AsNoTracking().Where(m => ids.Contains(m.Id)).ToDictionaryAsync(m => m.Id, cancellationToken);
+			List<MatchHistory_Entry> entries = await ToEntries(db, ids.Select(id => matches[id]).ToList(), cancellationToken);
+			return new MatchFeedPage(entries, beyond, behind, partial);
+		}
 
 		private static MatchFeedKey KeyOf(MatchFeedRow row, MatchFeedSort sort) =>
 			new MatchFeedKey(sort == MatchFeedSort.Id ? default : row.FinishedAt!.Value, row.Id);
@@ -1809,42 +1709,15 @@ namespace Database
 			long matchId,
 			CancellationToken cancellationToken = default)
 		{
-			var row = await db.MatchHistory.FirstOrDefaultAsync(m => m.MatchId == matchId, cancellationToken);
-			if (row == null)
+			Match? match = await db.Matches.AsNoTracking().FirstOrDefaultAsync(m => m.Id == matchId, cancellationToken);
+			if (match == null)
 				return null;
 
-			var entry = new MatchHistory_Entry(
-				row.MatchId,
-				row.Owner,
-				row.Name,
-				row.Finished,
-				row.Started.ToString("O"),
-				row.TimeFinished.ToString("O"),
-				row.MapName,
-				row.MapPath ?? string.Empty,
-				row.MatchRosterType,
-				row.LobbyType,
-				row.MapOfficial,
-				row.VanillaTeams,
-				row.StartingCash,
-				row.LimitSuperweapons,
-				row.TrackStats,
-				row.AllowObservers,
-				row.MaxCamHeight,
-				row.ExeCRC,
-				row.IniCRC
-			);
+			List<MatchPlayer> players = await db.MatchPlayers.AsNoTracking()
+				.Where(p => p.MatchId == matchId)
+				.ToListAsync(cancellationToken);
 
-			AddMemberIfNotNull(entry, row.MemberSlot0);
-			AddMemberIfNotNull(entry, row.MemberSlot1);
-			AddMemberIfNotNull(entry, row.MemberSlot2);
-			AddMemberIfNotNull(entry, row.MemberSlot3);
-			AddMemberIfNotNull(entry, row.MemberSlot4);
-			AddMemberIfNotNull(entry, row.MemberSlot5);
-			AddMemberIfNotNull(entry, row.MemberSlot6);
-			AddMemberIfNotNull(entry, row.MemberSlot7);
-
-			return entry;
+			return ToEntry(match, players);
 		}
 
 		// METADATA

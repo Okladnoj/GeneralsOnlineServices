@@ -143,6 +143,12 @@ namespace GenOnlineService
 			string name = parsed.Options.GetValueOrDefault("--name", String.Empty).Trim();
 			List<string> scopes = ApiTokenFormat.ParseScopes(parsed.Options.GetValueOrDefault("--scopes", String.Empty));
 			string? allowedIPs = parsed.Options.GetValueOrDefault("--allowed-ips");
+
+			(ApiToken token, string secret) = await ApiTokenAdmin.Mint(db, settings, s_actor, owner, name, scopes, allowedIPs,
+				() => ParseExpiry(parsed.Options.GetValueOrDefault("--expires") ?? throw new CliException("--expires is required.")), bFromHost: true);
+
+			Console.WriteLine($"Token {token.ID} ({name}) for {owner.Label}, expires {token.ExpiresAt:yyyy-MM-dd}. It is shown once:");
+			Console.WriteLine(secret);
 			return 0;
 		}
 
@@ -160,6 +166,13 @@ namespace GenOnlineService
 		{
 			ApiToken old = await RequireToken(db, parsed.Positional[1]);
 			int overlap = 0;
+
+			(ApiToken token, string secret) = await ApiTokenAdmin.Rotate(db, settings, s_actor, old,
+				() => overlap = ApiTokenAdmin.CheckOverlap(parsed.Options.GetValueOrDefault("--overlap-minutes")),
+				() => parsed.Options.TryGetValue("--expires", out string? expiresText) ? ParseExpiry(expiresText) : null, bFromHost: true);
+
+			Console.WriteLine($"Token {token.ID} replaces {old.ID}, which stops {(overlap == 0 ? "now" : $"in {overlap} minutes")}. The new token is shown once:");
+			Console.WriteLine(secret);
 			return 0;
 		}
 

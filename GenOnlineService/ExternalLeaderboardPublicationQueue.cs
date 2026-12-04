@@ -1,4 +1,3 @@
-using GenOnlineService.Controllers;
 using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Text.Json;
@@ -153,6 +152,15 @@ namespace GenOnlineService
 				if (matchEntry == null)
 					throw new InvalidOperationException($"MatchHistory entry not found for match ID {item.MatchId}.");
 
+				// The external leaderboard keeps one rating, the Zero Hour one, so a Generals match queued by an older release is dropped
+				if (matchEntry.game == ClientGames.Generals)
+				{
+					_logger.LogInformation("Match {MatchId} is a Generals match and is not published to the external leaderboard", item.MatchId);
+					await using AppDbContext skipDb = await _dbFactory.CreateDbContextAsync(stoppingToken);
+					await Database.MatchHistory.MarkExternalPublicationSucceeded(skipDb, (ulong)item.MatchId, item.Attempt, stoppingToken);
+					return;
+				}
+
 				string responseBody = await ExternalLeaderboardsClient.PostMatchResultAsync(matchEntry, stoppingToken);
 				try
 				{
@@ -164,8 +172,7 @@ namespace GenOnlineService
 				}
 				catch (Exception ex)
 				{
-					Console.WriteLine($"[WARNING] Match {item.MatchId} was ingested, but its optional ratings response could not be applied: {ex}");
-					SentrySdk.CaptureException(ex);
+					_logger.LogError(ex, "Match {MatchId} was ingested, but its optional ratings response could not be applied", item.MatchId);
 				}
 
 				await using AppDbContext completionDb = await _dbFactory.CreateDbContextAsync(stoppingToken);
@@ -181,7 +188,7 @@ namespace GenOnlineService
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[WARNING] Failed to publish match {item.MatchId} to the external leaderboard (attempt {item.Attempt}): {ex.Message}");
+				_logger.LogWarning(ex, "Failed to publish match {MatchId} to the external leaderboard on attempt {Attempt}", item.MatchId, item.Attempt);
 				await RecordFailure(item, ex, stoppingToken);
 			}
 		}
@@ -195,7 +202,7 @@ namespace GenOnlineService
 			if (string.IsNullOrWhiteSpace(responseBody))
 			{
 				if (matchEntry.lobby_type == ELobbyType.QuickMatch)
-					Console.WriteLine($"[WARNING] External Match Ingest response for QuickMatch {matchId} contained no ratings body.");
+					_logger.LogWarning("External Match Ingest response for QuickMatch {MatchId} contained no ratings body", matchId);
 				return;
 			}
 

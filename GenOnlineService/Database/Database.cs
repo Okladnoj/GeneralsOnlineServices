@@ -89,7 +89,6 @@ public static class DbHelpers
 public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
-	public DbSet<UserDevice> UserDevices => Set<UserDevice>();
 	public DbSet<DailyStat> DailyStats => Set<DailyStat>();
 	public DbSet<MatchHistoryEntry> MatchHistory => Set<MatchHistoryEntry>();
 	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
@@ -183,7 +182,6 @@ public abstract partial class AppDbContext : DbContext
 		base.OnModelCreating(modelBuilder);
 
 		modelBuilder.ApplyConfiguration(new UserConfiguration());
-		modelBuilder.ApplyConfiguration(new UserDevicesConfiguration());
 		modelBuilder.ApplyConfiguration(new DailyStatsConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());

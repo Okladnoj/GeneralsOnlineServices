@@ -1,3 +1,4 @@
+using GenOnlineService.Investigation;
 using Microsoft.Extensions.Configuration;
 using Xunit;
 

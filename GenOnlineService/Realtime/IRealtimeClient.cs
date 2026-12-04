@@ -20,5 +20,6 @@ namespace GenOnlineService.Realtime
 {
 	public interface IRealtimeClient
 	{
+		Task Notice(NoticeEvent e);
 	}
 }

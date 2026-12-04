@@ -58,6 +58,16 @@ namespace GenOnlineService.Identity
 
 		private static object Problem(string error, object? parameters = null) => new { error, @params = parameters ?? new { } };
 
+		[EndpointSummary("Lists the data tables a game client hashes for its session registration.")]
+		[ProducesResponseType<GenOnlineService.OpenApi.AuthContentTablesResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/auth/session/content")]
+		[Authorize(Roles = "GameClient")]
+		public IActionResult ContentTables()
+		{
+			RegisteredClient? client = ClientRegistry.FindEnabled(TokenHelper.GetClientID(this));
+			return Ok(new { tables = client == null ? Array.Empty<string>() : AntiCheatDataRules.Tables(client.Game) });
+		}
+
 		[EndpointSummary("Ends the game session of this sign-in and revokes its refresh tokens.")]
 		[ProducesResponseType(StatusCodes.Status204NoContent)]
 		[HttpDelete("~/api/v1/auth/session")]

@@ -125,6 +125,10 @@ namespace GenOnlineService.Identity
 			// limited by the address asked for, known or not, so the limit tells nothing either
 			string address = (email ?? String.Empty).Trim();
 			string key = address.Length > global::User.EmailMaxLength ? address.Substring(0, global::User.EmailMaxLength) : address;
+			if (!m_mailLimiter.TryConsume(("reset:address:" + NameNormalizer.Normalize(key), AccountMailLimiter.PerAccount), ("reset:client:" + ClientAddressKey, AccountMailLimiter.PerClientAddress)))
+			{
+				return ResetRequestForm(429, T("Mail.TooMany"));
+			}
 
 			User? user = address.Length == 0 || address.Length > global::User.EmailMaxLength ? null : await m_users.FindByEmailAsync(address);
 			return Page(200, T("CheckEmail.Title"), PortalLook.Alert(T("Reset.Sent"), success: true) + PortalLook.Way("/users/sign_in", T("BackToSignIn")), icon: "mail");
