@@ -83,6 +83,7 @@ namespace GenOnlineService.Realtime
 			await Database.Social.AddPendingFriendRequest(db, me, target);
 			SocialState.Update(target, c => c.PendingRequests.Add(me));
 			await RealtimeBlocks.SocialChangedAsync(me, target);
+			await RealtimeOut.User(target).FriendRequestReceived(new FriendRequestReceivedEvent { From = RealtimeMembers.Of(me) });
 			return Result.Success();
 		}
 
@@ -142,6 +143,12 @@ namespace GenOnlineService.Realtime
 			if (invalid != null)
 			{
 				return invalid.Value;
+			}
+
+			// staff holding social.unblockable cannot be blocked
+			if (StaffRoles.HasPermission(target, Permissions.SocialUnblockable))
+			{
+				return Result.Forbidden(Permissions.SocialUnblockable);
 			}
 
 			if (await HasBlockedAsync(db, me, target))
@@ -212,6 +219,8 @@ namespace GenOnlineService.Realtime
 			SocialState.Update(me, c => { c.PendingRequests.Remove(target); c.Friends.Add(target); });
 			SocialState.Update(target, c => { c.PendingRequests.Remove(me); c.Friends.Add(me); });
 			await RealtimeBlocks.SocialChangedAsync(me, target);
+
+			await RealtimeOut.User(target).FriendRequestAccepted(new FriendRequestAcceptedEvent { By = RealtimeMembers.Of(me) });
 			await RealtimeOut.User(target).FriendPresence(RealtimePresence.Of(me));
 			await RealtimeOut.User(me).FriendPresence(RealtimePresence.Of(target));
 			return Result.Success();

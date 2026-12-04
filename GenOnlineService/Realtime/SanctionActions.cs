@@ -90,6 +90,10 @@ namespace GenOnlineService.Realtime
 			{
 				return Result.Invalid("reason");
 			}
+			if (!StaffRoles.CanModerate(me, target))
+			{
+				return Result.Fail(ErrorCodes.ModerationTargetOutranks);
+			}
 			return null;
 		}
 

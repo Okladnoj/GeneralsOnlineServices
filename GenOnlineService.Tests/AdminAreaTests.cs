@@ -18,6 +18,7 @@
 
 using GenOnlineService.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using System.Text.Json;
 
 namespace GenOnlineService.Tests;
 
@@ -57,4 +58,6 @@ internal sealed class AdminBrowser
 
 internal static class AdminArea
 {
+
+	public static string ErrorOf(PageResponse response) => JsonDocument.Parse(response.Body).RootElement.GetProperty("error").GetString()!;
 }

@@ -44,6 +44,26 @@ namespace GenOnlineService.Realtime
 		private const long FlushIntervalMs = 250;
 		private static long s_lastFlushMs = 0;
 
+		public static IReadOnlyList<LobbySummary> Watch(LobbyManager lobbyManager, string connectionID, UserSession viewer)
+		{
+			Watcher watcher = new Watcher(connectionID, viewer);
+			lock (watcher.Lock)
+			{
+				// registered before the snapshot so a change racing it is flushed afterwards
+				s_watchers[connectionID] = watcher;
+				List<LobbySummary> lobbies = new();
+				foreach (Lobby lobby in lobbyManager.GetLobbies())
+				{
+					if (RealtimeLobbies.IsListedFor(lobby, viewer))
+					{
+						lobbies.Add(RealtimeLobbies.SummaryOf(lobby, viewer));
+						watcher.Visible.Add(lobby.LobbyID);
+					}
+				}
+				return lobbies.OrderBy(lobby => lobby.Id).ToArray();
+			}
+		}
+
 		public static void Unwatch(string connectionID)
 		{
 			s_watchers.TryRemove(connectionID, out _);
@@ -93,6 +113,30 @@ namespace GenOnlineService.Realtime
 		private static void Publish(LobbyManager lobbyManager, Watcher watcher, IEnumerable<Int64> lobbyIDs)
 		{
 			IRealtimeClient client = RealtimeOut.Session(watcher.Session);
+			lock (watcher.Lock)
+			{
+				foreach (Int64 lobbyID in lobbyIDs)
+				{
+					// the dirty marks are already taken, so one failing lobby must not drop the updates of the others
+					try
+					{
+						Lobby? lobby = lobbyManager.GetLobby(lobbyID);
+						if (lobby != null && RealtimeLobbies.IsListedFor(lobby, watcher.Session))
+						{
+							watcher.Visible.Add(lobbyID);
+							RealtimeOut.Fire(client.LobbyListUpsert(new LobbyListUpsertEvent { Lobby = RealtimeLobbies.SummaryOf(lobby, watcher.Session) }));
+						}
+						else if (watcher.Visible.Remove(lobbyID))
+						{
+							RealtimeOut.Fire(client.LobbyListRemove(new LobbyIdEvent { LobbyId = lobbyID }));
+						}
+					}
+					catch (Exception ex)
+					{
+						AppLog.For(typeof(LobbyListPublisher)).LogError(ex, "Publishing lobby {LobbyId} to a list watcher failed", lobbyID);
+					}
+				}
+			}
 		}
 	}
 }

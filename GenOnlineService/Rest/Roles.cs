@@ -46,6 +46,15 @@ namespace GenOnlineService.Rest
 			}
 
 			var result = new SortedSet<string>(StringComparer.Ordinal);
+			foreach (string? role in roles)
+			{
+				string name = role?.ToLowerInvariant() ?? String.Empty;
+				if (!StaffRoles.IsKnown(name))
+				{
+					return (null, Result.Invalid("roles"));
+				}
+				result.Add(name);
+			}
 
 			return (result.ToList(), null);
 		}
@@ -62,7 +71,25 @@ namespace GenOnlineService.Rest
 			{
 				return failure;
 			}
+			foreach (string role in changed)
+			{
+				// A role with a bot permission skips anticheat, so only an owner grants or revokes it
+				bool botRole = StaffRoles.Catalog.Roles.TryGetValue(role, out RoleDefinition? definition) && definition.Permissions.Any(Permissions.Bot.Contains);
+				if (StaffRoles.PositionOf([role]) >= actorRank || (botRole && actorRank < StaffRoles.OwnerRank))
+				{
+					return Result.Fail(RestCodes.RoleRank, new { Role = role });
+				}
+			}
 			return null;
+		}
+
+		public static IReadOnlyList<string> Assignable(Database.ModerationActor actor, int actorRank, long target, int targetRank)
+		{
+			if (Names.PlayerNames.CheckStaff(AccountOf(actor), actorRank, target, targetRank, null) != null)
+			{
+				return [];
+			}
+			return StaffRoles.All.Where(role => StaffRoles.PositionOf([role]) < actorRank).Order(StringComparer.Ordinal).ToList();
 		}
 	}
 
@@ -102,11 +129,22 @@ namespace GenOnlineService.Rest
 		public async Task<IActionResult> Revoke(long id, string role)
 		{
 			string name = role.ToLowerInvariant();
+			if (!StaffRoles.IsKnown(name))
+			{
+				return RestResults.Invalid("role");
+			}
 
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
 			if (!await Database.Users.Exists(db, id))
 			{
 				return RestResults.NotFound("user");
+			}
+
+			Database.ModerationActor actor = CallerActors.Of(User);
+
+			if (await Database.Moderation.RevokeRole(db, id, name, AuthoritySources.Local, String.Empty, actor))
+			{
+				await StaffRoles.Reload(db);
 			}
 			return new NoContentResult();
 		}
@@ -115,6 +153,7 @@ namespace GenOnlineService.Rest
 		// roles that change pass the rank rule, so a request that changes nothing answers as before
 		private async Task<Failure?> SetLocalRoles(AppDbContext db, long userID, IReadOnlyList<string> roles)
 		{
+			Database.ModerationActor actor = CallerActors.Of(User);
 
 			await StaffRoles.Reload(db);
 			return null;

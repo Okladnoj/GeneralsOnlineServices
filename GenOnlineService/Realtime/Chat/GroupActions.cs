@@ -61,6 +61,8 @@ namespace GenOnlineService.Realtime
 				group = await Database.Chat.CreateGroup(db, me, request.Name, invited);
 				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
 			}
+
+			await RealtimeOut.Users(group.MemberIDs).GroupCreate(new GroupEvent { Group = RealtimeHub.ToWireGroup(group, names) });
 			return Result.Success(new CreateGroupResponse { GroupId = group.Group.ID });
 		}
 

@@ -17,17 +17,30 @@ public class RoomMemberPresenceTests
 	public void ARoomMemberCarriesItsVisibleStatus(PresenceStatus status, string wire)
 	{
 		WebSocketManager.GetSharedDataForUser(9101)!.PresenceStatus = status;
+
+		Member member = RealtimeMembers.Of(SessionOf(9101));
+
+		Assert.Equal(status, member.Status);
+		Assert.Contains("\"status\":\"" + wire + "\"", Json(new ChannelMembersEvent { ChannelId = 1, Members = [member] }));
+		Assert.Contains("\"status\":\"" + wire + "\"", Json(new MemberAddEvent { ChannelId = "channel:1", Member = member }));
+		Assert.Contains("\"status\":\"" + wire + "\"", Json(new MemberUpdateEvent { Member = member }));
 	}
 
 	[Fact]
 	public void AnInvisibleMemberSendsNoStatus()
 	{
 		WebSocketManager.GetSharedDataForUser(9102)!.PresenceStatus = PresenceStatus.Invisible;
+
+		Member member = RealtimeMembers.Of(SessionOf(9102));
+
+		Assert.Null(member.Status);
+		Assert.DoesNotContain("status", Json(member));
 	}
 
 	[Fact]
 	public void AMemberBuiltWithoutASessionHasNoStatus()
 	{
+		Assert.DoesNotContain("status", Json(RealtimeMembers.Of(9103, "Offline", null, 1)));
 	}
 
 	[Theory]

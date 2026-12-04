@@ -246,6 +246,30 @@ namespace GenOnlineService.Rest
 		}
 
 		[AllowSignInCookie]
+		[Authorize(Policy = PermissionPolicies.Prefix + Permissions.SettingsManage)]
+		[EndpointSummary("Stores a PNG or JPEG for the message of the day and answers its id.")]
+		[ProducesResponseType<MotdImageResponse>(StatusCodes.Status200OK)]
+		[HttpPost("~/api/v1/application/motd-images")]
+		public async Task<IActionResult> Upload()
+		{
+			using var buffer = new MemoryStream();
+			byte[] chunk = new byte[16384];
+			int read;
+			while (buffer.Length <= MotdImages.MaximumBytes && (read = await Request.Body.ReadAsync(chunk, HttpContext.RequestAborted)) > 0)
+			{
+				buffer.Write(chunk, 0, read);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			(MotdImageResponse? image, string? error) = await MotdImages.StoreAsync(db, buffer.ToArray(), CallerActors.Of(User).Name);
+			if (image == null)
+			{
+				return new JsonResult(new { error }, ApiResults.Json) { StatusCode = StatusCodes.Status400BadRequest };
+			}
+			return RestResults.Ok(image);
+		}
+
+		[AllowSignInCookie]
 		[EndpointSummary("Reads a stored message of the day image.")]
 		[ProducesResponseType(StatusCodes.Status200OK)]
 		[HttpGet("~/api/v1/motd-images/{id}")]

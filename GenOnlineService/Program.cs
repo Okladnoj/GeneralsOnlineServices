@@ -1102,6 +1102,9 @@ namespace GenOnlineService
 			builder.Services.AddGenOnlineDataProtection(builder.Configuration, builder.Environment.IsDevelopment());
 			builder.Services.AddGenOnlineIdentity(accountsSettings, builder.Environment.IsDevelopment());
 
+			builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+			builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, PermissionHandler>();
+
 			builder.Services.AddAuthorization(options =>
 			{
 				options.AddPolicy(AuthPolicies.PlayerSessionOrLobbiesRead, policy =>

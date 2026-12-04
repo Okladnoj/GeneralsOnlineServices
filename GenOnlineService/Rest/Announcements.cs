@@ -82,5 +82,18 @@ namespace GenOnlineService.Rest
 		{
 			m_dbFactory = dbFactory;
 		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Sends an announcement to every connected player.")]
+		[ProducesResponseType<AnnouncementResponse>(StatusCodes.Status200OK)]
+		[HttpPost("~/api/v1/announcements")]
+		public async Task<IActionResult> Post([FromBody] AnnouncementRequest? body)
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			(int deliveredTo, Failure? failure) = await Announcements.SendAsync(db, CallerActors.Of(User), body?.Message);
+			return failure != null
+				? RestResults.Fail(failure.Value)
+				: RestResults.Ok(new AnnouncementResponse { DeliveredTo = deliveredTo });
+		}
 	}
 }

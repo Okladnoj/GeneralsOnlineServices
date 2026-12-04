@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.EntityFrameworkCore;
 
 // Stored as numbers: chat is the friend group chat that existed first
 public enum GroupKind : short
@@ -40,5 +41,12 @@ namespace Database
 		public const int TagMaxLength = 5;
 		public const int TagKeyMaxLength = 16;
 		public const int DescriptionMaxLength = 140;
+
+		// Locks the group row until the transaction ends, so changes of its members and owner from every service copy run one at a time
+		internal static async Task<ChatGroup?> LockGroup(AppDbContext db, long groupId, CancellationToken cancellationToken = default)
+		{
+			List<ChatGroup> rows = await db.ChatGroups.FromSqlRaw("SELECT * FROM chat_groups WHERE id = {0} FOR UPDATE", groupId).AsNoTracking().ToListAsync(cancellationToken);
+			return rows.FirstOrDefault();
+		}
 	}
 }

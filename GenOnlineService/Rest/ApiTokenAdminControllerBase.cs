@@ -49,6 +49,17 @@ namespace GenOnlineService.Rest
 			return ApiTokenAdmin.CallerOf(User) == ApiTokenCallers.WebSession ? null : RestResults.Fail(Result.Forbidden(Permissions.TokensManage));
 		}
 
+		// Personal tokens are only for users holding at least one staff permission
+		protected IActionResult? RequireStaffWebSession()
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			return Permissions.AnyStaff(StaffRoles.PermissionsOf(Me)) ? null : RestResults.Fail(ErrorCodes.Forbidden);
+		}
+
 		protected static async Task<IActionResult> Answer(Func<Task<IActionResult>> action)
 		{
 			try

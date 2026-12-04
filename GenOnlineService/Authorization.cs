@@ -16,6 +16,10 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Realtime;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Options;
+using System.Security.Claims;
 
 namespace GenOnlineService
 {
@@ -135,6 +139,8 @@ namespace GenOnlineService
 
 		public static bool IsKnown(string permission) => Human.Contains(permission) || Machine.Contains(permission) || Bot.Contains(permission);
 
+		public static bool IsRoleAssignable(string permission) => Human.Contains(permission) || Bot.Contains(permission);
+
 		public static bool IsMachine(string permission) => Machine.Contains(permission);
 
 		public static bool IsPrivileged(string permission) => Privileged.Contains(permission);
@@ -145,20 +151,110 @@ namespace GenOnlineService
 	// The in-memory copy is reloaded on the reconcile tick, so a change made in the database applies without a restart
 	public static class StaffRoles
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(StaffRoles));
+
+		public const string Moderator = RoleCatalog.Moderator;
+		public const string Admin = RoleCatalog.Admin;
+
+		// The top rank: admin's permissions, and the only rank above admin, so an owner manages admins. Granted with the
+		// roles CLI only (nobody outranks it), and never by a sign-in provider (Database.Upstream drops it)
+		public const string Owner = RoleCatalog.Owner;
+
+		// Caster grants no permission and no rank, it only switches on client features through Features:roles
+		public const string Caster = RoleCatalog.Caster;
+
+		public const string Everyone = RoleCatalog.Everyone;
 
 		// Staff rank decides who may moderate whom, it is the position of the highest role that carries a permission,
 		// and a player without such a role ranks 0
 		public const int AdminRank = RoleCatalog.AdminPosition;
 		public const int OwnerRank = RoleCatalog.OwnerPosition;
 
+		private static volatile RoleCatalog s_catalog = RoleCatalog.Defaults;
+		private static volatile Dictionary<Int64, HashSet<string>> s_permissionsByUser = new();
+		private static volatile Dictionary<Int64, HashSet<string>> s_rolesByUser = new();
+		private static string s_lastUnknownRoles = String.Empty;
+
+		public static RoleCatalog Catalog => s_catalog;
+
+		public static IReadOnlyCollection<string> All => s_catalog.Assignable.Select(r => r.Name).ToList();
+
+		public static bool IsKnown(string role) => s_catalog.IsKnown(role);
+
+		public static bool IsStaff(string role) => s_catalog.IsStaff(role);
+
+		public static bool HasPermission(Int64 userID, string permission)
+		{
+			return s_permissionsByUser.TryGetValue(userID, out HashSet<string>? permissions)
+				? permissions.Contains(permission)
+				: s_catalog.EveryoneRole.Permissions.Contains(permission);
+		}
+
+		public static IReadOnlyCollection<string> PermissionsOf(Int64 userID)
+		{
+			return s_permissionsByUser.TryGetValue(userID, out HashSet<string>? permissions) ? permissions : s_catalog.EveryoneRole.Permissions;
+		}
+
+		public static int Rank(Int64 userID) => RankOf(RolesOf(userID));
+
+		public static int RankOf(IEnumerable<string> roles) => s_catalog.RankOf(roles);
+
+		public static int PositionOf(IEnumerable<string> roles) => s_catalog.PositionOf(roles);
+
+		// Only a strictly higher rank may act on a user, so staff never moderate their peers or seniors
+		public static bool Outranks(int actorRank, Int64 targetID) => actorRank > Rank(targetID);
+
+		public static bool CanModerate(Int64 actorID, Int64 targetID) => actorID != targetID && Outranks(Rank(actorID), targetID);
+
+		// The roles of every user who holds one, as the last reload read them
+		public static IReadOnlyDictionary<Int64, HashSet<string>> RolesByUser => s_rolesByUser;
+
+		public static IReadOnlyCollection<string> RolesOf(Int64 userID)
+		{
+			return s_rolesByUser.TryGetValue(userID, out HashSet<string>? roles) ? roles : Array.Empty<string>();
+		}
+
+		// A role the service does not know grants nothing, so a typo in the database never widens access. Every player also
+		// holds the everyone role.
+		public static HashSet<string> PermissionsFor(IEnumerable<string> roles) => s_catalog.PermissionsFor(roles);
+
 		public static async Task Reload(AppDbContext db)
 		{
+			// the definitions go first, so the user maps below are built with the roles as they are now
+			RoleCatalog previousCatalog = s_catalog;
+			s_catalog = await Database.StoredRoles.LoadCatalogAsync(db);
+			Dictionary<Int64, HashSet<string>> previousRoles = s_rolesByUser;
+			IReadOnlyDictionary<Int64, HashSet<string>> previousPermissions = s_permissionsByUser;
+
+			// every role source writes user_roles, so this swap is the one place a feature list changes
+			ClientFeatures.PublishChanges(previousCatalog, previousRoles, s_catalog, s_rolesByUser);
+			RealtimeBadges.PublishChanges(previousCatalog, s_catalog);
+			await GenOnlineService.Realtime.StaffGroupAudience.PublishChangesAsync(db, previousRoles, s_rolesByUser);
 		}
 	}
 
 	// The audit actor of an HTTP caller: a session or a user's token acts as that user, a service account token as that account
 	public static class CallerActors
 	{
+		public static Database.ModerationActor Of(ClaimsPrincipal user)
+		{
+			ClaimsIdentity? tokenIdentity = user.Identities.FirstOrDefault(i => i.IsAuthenticated && i.AuthenticationType == TokenPrincipal.AuthenticationType);
+			if (tokenIdentity != null)
+			{
+				Int64? ownerID = Int64.TryParse(tokenIdentity.FindFirst(ApiTokenHandler.OwnerIDClaim)?.Value, out Int64 id) ? id : null;
+				bool bService = tokenIdentity.FindFirst(ApiTokenHandler.OwnerKindClaim)?.Value == ApiTokenOwnerKinds.ServiceAccount;
+				return new Database.ModerationActor
+				{
+					Kind = bService ? AuditActorKinds.ServiceAccount : AuditActorKinds.User,
+					UserID = ownerID,
+					Name = (bService ? "service_account:" : "user:") + ownerID,
+					Source = ModerationSources.Api
+				};
+			}
+
+			Int64? userID = Int64.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out Int64 subject) && subject > 0 ? subject : null;
+			return new Database.ModerationActor { Kind = AuditActorKinds.User, UserID = userID, Name = $"user:{userID}", Source = ModerationSources.Api };
+		}
 	}
 
 	public static class PermissionPolicies
@@ -173,5 +269,69 @@ namespace GenOnlineService
 	{
 		public const string AuthenticationType = "gopat";
 		public const string PermissionClaim = "go_permission";
+	}
+
+	public sealed class PermissionRequirement : IAuthorizationRequirement
+	{
+		public PermissionRequirement(string permission)
+		{
+			Permission = permission;
+		}
+
+		public string Permission { get; }
+	}
+
+	public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
+	{
+		private readonly DefaultAuthorizationPolicyProvider m_fallback;
+
+		public PermissionPolicyProvider(IOptions<AuthorizationOptions> options)
+		{
+			m_fallback = new DefaultAuthorizationPolicyProvider(options);
+		}
+
+		public Task<AuthorizationPolicy> GetDefaultPolicyAsync() => m_fallback.GetDefaultPolicyAsync();
+
+		public Task<AuthorizationPolicy?> GetFallbackPolicyAsync() => m_fallback.GetFallbackPolicyAsync();
+
+		public Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
+		{
+			if (policyName.StartsWith(PermissionPolicies.Prefix, StringComparison.Ordinal) && policyName.Length > PermissionPolicies.Prefix.Length)
+			{
+				AuthorizationPolicy policy = new AuthorizationPolicyBuilder()
+					.RequireAuthenticatedUser()
+					.AddRequirements(new PermissionRequirement(policyName.Substring(PermissionPolicies.Prefix.Length)))
+					.Build();
+				return Task.FromResult<AuthorizationPolicy?>(policy);
+			}
+
+			return m_fallback.GetPolicyAsync(policyName);
+		}
+	}
+
+	public sealed class PermissionHandler : AuthorizationHandler<PermissionRequirement>
+	{
+		protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, PermissionRequirement requirement)
+		{
+			// the identity type is set by the scheme that authenticated it, so a claim inside a token can never fake it
+			ClaimsIdentity? tokenIdentity = context.User.Identities.FirstOrDefault(i => i.IsAuthenticated && i.AuthenticationType == TokenPrincipal.AuthenticationType);
+			if (tokenIdentity != null)
+			{
+				if (tokenIdentity.HasClaim(TokenPrincipal.PermissionClaim, requirement.Permission))
+				{
+					context.Succeed(requirement);
+				}
+
+				return Task.CompletedTask;
+			}
+
+			string? subject = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+			if (Int64.TryParse(subject, out Int64 userID) && userID > 0 && StaffRoles.HasPermission(userID, requirement.Permission))
+			{
+				context.Succeed(requirement);
+			}
+
+			return Task.CompletedTask;
+		}
 	}
 }

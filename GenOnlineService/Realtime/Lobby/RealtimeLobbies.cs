@@ -44,6 +44,10 @@ namespace GenOnlineService.Realtime
 		// The bot runner of a bot match keeps the general the service gave it
 		public static Failure? RefuseBotArmy(Lobby lobby, Int64 userID, int? side)
 		{
+			if (lobby.IsBotRunner(userID) && side is int chosen && chosen != Lobby.BotSide)
+			{
+				return Result.Fail(ErrorCodes.LobbyArmySelectionDisabled);
+			}
 			return null;
 		}
 
@@ -133,7 +137,99 @@ namespace GenOnlineService.Realtime
 			_ => AnticheatKind.None,
 		};
 
+		// A member who is not online here, such as one of a restored lobby before it reconnects, shows the name the lobby stored
+		private static Member MemberOf(LobbyMember member) => WebSocketManager.GetSharedDataForUser(member.UserID) == null
+			? RealtimeMembers.Of(member.UserID, member.DisplayNameNotDeduped, null, member.NameTag)
+			: RealtimeMembers.Of(member.UserID);
+
+		public static Slot SlotOf(LobbyMember member)
+		{
+			bool human = member.IsHuman();
+			bool ai = member.IsAI();
+			return new Slot
+			{
+				Index = member.SlotIndex,
+				State = SlotStateOf(member.SlotState),
+				Member = human ? MemberOf(member) : null,
+				Name = human ? member.DisplayName : null,
+				Ready = (human || ai) && member.IsReady,
+				HasMap = human ? member.HasMap : ai,
+				Side = member.Side,
+				Color = member.Color,
+				Team = member.Team < 0 ? null : member.Team,
+				StartPosition = member.StartingPosition,
+				MutedUntil = human ? AccessControl.GetMute(member.UserID) : null,
+				ObserverChatEveryone = human && StaffRoles.HasPermission(member.UserID, Permissions.ChatObserverEveryone) ? true : null
+			};
+		}
+
+		public static LobbyInfo StateOf(Lobby lobby)
+		{
+			return new LobbyInfo
+			{
+				Id = lobby.LobbyID,
+				Name = lobby.Name,
+				HostId = lobby.Owner,
+				Type = lobby.LobbyType == ELobbyType.QuickMatch ? LobbyType.QuickMatch : LobbyType.Custom,
+				State = StageOf(lobby.State),
+				Visibility = VisibilityOf(lobby),
+				HasPassword = lobby.IsPassworded,
+				Map = new MapRef { Name = lobby.MapName, Path = lobby.MapPathWire, Official = lobby.IsMapOfficial },
+				Region = lobby.Region,
+				Anticheat = AnticheatOf(lobby.AnticheatID),
+				Settings = new LobbySettings
+				{
+					StartingCash = (int)lobby.StartingCash,
+					LimitSuperweapons = lobby.IsLimitSuperweapons,
+					VanillaTeams = lobby.IsVanillaTeamsOnly,
+					TrackStats = lobby.IsTrackingStats,
+					AllowObservers = lobby.AllowObservers,
+					MaxCameraHeight = lobby.MaximumCameraHeight
+				},
+				MatchId = lobby.MatchID == 0 ? null : (long)lobby.MatchID,
+				Game = lobby.Game,
+				CreatedAt = lobby.TimeCreated,
+				Slots = lobby.Members.Select(SlotOf).ToArray()
+			};
+		}
+
 		public static LobbyVisibility VisibilityOf(Lobby lobby) => lobby.LobbyJoinability == ELobbyJoinability.FriendsOnly ? LobbyVisibility.Friends : LobbyVisibility.Public;
+
+		// Without a viewer session (a REST caller with no hub connection) the latency estimate is 0
+		public static LobbySummary SummaryOf(Lobby lobby, UserSession? viewer)
+		{
+			(int latencyMs, LatencySource latencySource) = viewer == null ? (0, LatencySource.Geo) : EstimateLatency(lobby, viewer);
+			return new LobbySummary
+			{
+				Id = lobby.LobbyID,
+				Name = lobby.Name,
+				Host = RealtimeMembers.Of(lobby.Owner),
+				State = StageOf(lobby.State),
+				Map = new LobbySummaryMap { Name = lobby.MapName, Official = lobby.IsMapOfficial, Path = lobby.MapPathWire },
+				Players = lobby.NumCurrentPlayers,
+				MaxPlayers = lobby.MaxPlayers,
+				Visibility = VisibilityOf(lobby),
+				HasPassword = lobby.IsPassworded,
+				Region = lobby.Region,
+				LatencyMs = latencyMs,
+				LatencySource = latencySource,
+				Anticheat = AnticheatOf(lobby.AnticheatID),
+				Settings = new LobbySummarySettings
+				{
+					StartingCash = (int)lobby.StartingCash,
+					LimitSuperweapons = lobby.IsLimitSuperweapons,
+					VanillaTeams = lobby.IsVanillaTeamsOnly,
+					TrackStats = lobby.IsTrackingStats,
+					AllowObservers = lobby.AllowObservers,
+					MaxCameraHeight = lobby.MaximumCameraHeight
+				},
+				Build = new BuildIdentity { ExeCrc = lobby.ExeCRC, IniCrc = lobby.IniCRC },
+				Game = lobby.Game,
+				CreatedAt = lobby.TimeCreated,
+				Slots = lobby.Members.Where(member => member.IsHuman() || member.IsAI()).Select(SlotOf)
+					.Select(slot => new LobbySummarySlot { Index = slot.Index, State = slot.State, Member = slot.Member, Name = slot.Name }).ToArray()
+			};
+		}
 
 		// joins of another build are refused at join
 		public static bool IsListedFor(Lobby lobby, UserSession viewer)

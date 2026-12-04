@@ -28,6 +28,12 @@ namespace GenOnlineService.Api
 
 		public async Task HandleAsync(RequestDelegate next, HttpContext context, AuthorizationPolicy policy, PolicyAuthorizationResult authorizeResult)
 		{
+			if (authorizeResult.Forbidden && IsApiEndpoint(context) && !context.Response.HasStarted)
+			{
+				context.Response.StatusCode = StatusCodes.Status403Forbidden;
+				await context.Response.WriteAsJsonAsync(ApiResults.BodyOf(ForbiddenOf(authorizeResult)), ApiResults.Json);
+				return;
+			}
 
 			// the realtime upgrade reaches the hub, which closes it after the handshake (RealtimeAdmission): behind the tunnel a 401 or 403 here would reach the client only as a 502.
 			// SignalR checks the hub's class-level [Authorize] only here, so RealtimeAdmittedFilter keeps a refused connection from running hub methods
@@ -38,6 +44,12 @@ namespace GenOnlineService.Api
 			}
 
 			await m_default.HandleAsync(next, context, policy, authorizeResult);
+		}
+
+		public static Realtime.Failure ForbiddenOf(PolicyAuthorizationResult authorizeResult)
+		{
+			string? permission = authorizeResult.AuthorizationFailure?.FailedRequirements.OfType<PermissionRequirement>().Select(requirement => requirement.Permission).FirstOrDefault();
+			return permission != null ? Realtime.Result.Forbidden(permission) : Realtime.Result.Fail(Realtime.ErrorCodes.Forbidden);
 		}
 
 		private static bool IsApiEndpoint(HttpContext context)

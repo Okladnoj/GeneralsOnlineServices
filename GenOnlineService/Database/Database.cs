@@ -98,6 +98,8 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<ApplicationSetting> ApplicationSettings => Set<ApplicationSetting>();
 	public DbSet<Client> Clients => Set<Client>();
 	public DbSet<ClientBuild> ClientBuilds => Set<ClientBuild>();
+	public DbSet<StoredRole> StoredRoles => Set<StoredRole>();
+	public DbSet<StoredRolePermission> StoredRolePermissions => Set<StoredRolePermission>();
 	public DbSet<SanctionEvidence> SanctionEvidence => Set<SanctionEvidence>();
 	public DbSet<GenOnlineService.Identity.ErasedAccount> ErasedAccounts => Set<GenOnlineService.Identity.ErasedAccount>();
 	public DbSet<GenOnlineService.Identity.IdentifierHash> IdentifierHashes => Set<GenOnlineService.Identity.IdentifierHash>();
@@ -208,6 +210,8 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ClientConfiguration());
 		modelBuilder.ApplyConfiguration(new ClientBuildConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.DataProtectionKeyConfiguration());
+		modelBuilder.ApplyConfiguration(new StoredRoleConfiguration());
+		modelBuilder.ApplyConfiguration(new StoredRolePermissionConfiguration());
 		modelBuilder.ApplyConfiguration(new SanctionEvidenceConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.ErasedAccountConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.IdentifierHashConfiguration());

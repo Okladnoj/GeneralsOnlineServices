@@ -118,6 +118,27 @@ namespace GenOnlineService.Realtime
 		// The tag of an online user; 0 when offline or not known
 		public static int TagOf(Int64 userID) => WebSocketManager.GetSharedDataForUser(userID)?.m_NameTag ?? 0;
 
+		// displayName and nameTag come from the database for users who may be offline; otherwise the online data is used
+		public static Member Of(Int64 userID, string? displayName = null, ClientType? client = null, int? nameTag = null)
+		{
+			int tag = nameTag ?? (displayName == null ? TagOf(userID) : 0);
+			return new Member
+			{
+				Id = userID,
+				Name = displayName ?? NameOf(userID),
+				Tag = tag > 0 ? Database.DisplayNames.FormatTag(tag) : null,
+				Badges = RealtimeBadges.For(userID),
+				Client = client,
+				Clan = ClanDirectory.Of(userID)
+			};
+		}
+
+		// A name looked up with RealtimeHub.NamesAsync; users not in it fall back to the online data
+		public static Member Of(Int64 userID, IReadOnlyDictionary<long, (string Name, int Tag)> names) =>
+			names.TryGetValue(userID, out (string Name, int Tag) stored) ? Of(userID, stored.Name, null, stored.Tag) : Of(userID);
+
+		public static Member Of(UserSession session) => Of(session.m_UserID, null, ClientOf(session.GetSessionType())) with { Status = VisibleStatusOf(session.m_UserID) };
+
 		public static PresenceStatus? VisibleStatusOf(Int64 userID)
 		{
 			PresenceStatus? status = WebSocketManager.GetSharedDataForUser(userID)?.PresenceStatus;
@@ -134,6 +155,8 @@ namespace GenOnlineService.Realtime
 			catalog.Assignable
 				.Where(r => !String.IsNullOrEmpty(r.Tag) || !String.IsNullOrEmpty(r.Color))
 				.ToDictionary(r => r.Name, r => new BadgeDefinition { Text = r.Tag ?? "", Color = r.Color ?? "" }, StringComparer.Ordinal);
+
+		public static IReadOnlyList<string> For(Int64 userID) => ForRoles(StaffRoles.RolesOf(userID), StaffRoles.Catalog);
 
 		// The game takes the tag and the colour from the first listed badge that has one, so the highest position goes first
 		public static IReadOnlyList<string> ForRoles(IEnumerable<string> roles, RoleCatalog catalog)

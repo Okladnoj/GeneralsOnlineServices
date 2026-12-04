@@ -51,6 +51,7 @@ public static class AuditTargetKinds
 	public const string Setting = "setting";
 	public const string Announcement = "announcement";
 	public const string Lobby = "lobby";
+	public const string Role = "role";
 	// a clan, a staff group or a friend group chat
 	public const string Group = "group";
 }
@@ -58,6 +59,9 @@ public static class AuditTargetKinds
 public static class ModerationActions
 {
 	public const string Ban = "ban";
+	public const string RoleCreate = "role_create";
+	public const string RoleUpdate = "role_update";
+	public const string RoleDelete = "role_delete";
 	public const string MessageDelete = "message_delete";
 	public const string MessageLookup = "message_lookup";
 	public const string StaffMessage = "staff_message";

@@ -26,5 +26,10 @@ namespace GenOnlineService
 		public const int ObserverSide = -2;
 
 		private static volatile IReadOnlyDictionary<string, string[]> s_featuresByRole = new Dictionary<string, string[]>(StringComparer.Ordinal);
+
+		// Every copy sees the same role change on its own reload, so each sends only to the session groups of its own connections and no connection hears it twice
+		public static void PublishChanges(RoleCatalog beforeCatalog, IReadOnlyDictionary<Int64, HashSet<string>> before, RoleCatalog afterCatalog, IReadOnlyDictionary<Int64, HashSet<string>> after)
+		{
+		}
 	}
 }

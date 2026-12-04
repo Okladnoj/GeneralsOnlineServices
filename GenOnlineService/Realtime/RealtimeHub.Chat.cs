@@ -113,6 +113,11 @@ namespace GenOnlineService.Realtime
 
 		private static async Task AnnounceChannelJoinAsync(UserSession session, Int16 channelID)
 		{
+			if (RealtimePresence.StatusOf(session.m_UserID) != PresenceStatus.Invisible)
+			{
+				string channel = RealtimeGroups.Channel(channelID);
+				await RealtimeOut.Group(channel).MemberAdd(new MemberAddEvent { ChannelId = channel, Member = RealtimeMembers.Of(session) });
+			}
 		}
 
 		// Going invisible removes the user from the lists of the others and coming back adds them again, their own connections keep their list
@@ -151,6 +156,12 @@ namespace GenOnlineService.Realtime
 			if (await RequirePermissionAsync(Permissions.ChatMessageAnyone) == null)
 			{
 				return await Database.Users.Exists(db, recipient) ? DirectAccess.Staff : DirectAccess.UnknownUser;
+			}
+
+			// the user answers staff for as long as the conversation holds a stored message from them
+			if (!blocked && StaffRoles.HasPermission(recipient, Permissions.ChatMessageAnyone) && await Database.Chat.HasDirectMessage(db, recipient, author))
+			{
+				return DirectAccess.Reply;
 			}
 			return DirectAccess.Denied;
 		}

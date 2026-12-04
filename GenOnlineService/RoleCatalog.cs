@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Text.RegularExpressions;
 
 namespace GenOnlineService
 {
@@ -37,6 +38,14 @@ namespace GenOnlineService
 		public const int CasterPosition = 500;
 		public const int EveryonePosition = 0;
 
+		public const int NameMaxLength = 32;
+		public const int DisplayNameMaxLength = 64;
+		public const int DescriptionMaxLength = 200;
+		public const int TagMaxLength = 16;
+
+		private static readonly Regex s_name = new Regex("^[a-z][a-z0-9_]{1,31}$", RegexOptions.CultureInvariant);
+		private static readonly Regex s_color = new Regex("^#[0-9a-fA-F]{6}$", RegexOptions.CultureInvariant);
+
 		private static readonly string[] s_moderatorPermissions =
 		{
 			Permissions.ModerationKick,
@@ -50,6 +59,25 @@ namespace GenOnlineService
 
 		public IReadOnlyDictionary<string, RoleDefinition> Roles { get; }
 
+		public RoleDefinition EveryoneRole => Roles[Everyone];
+
+		private RoleCatalog(Dictionary<string, RoleDefinition> roles)
+		{
+			Roles = roles;
+		}
+
+		public static bool IsValidName(string name) => s_name.IsMatch(name);
+
+		public static bool IsValidColor(string color) => s_color.IsMatch(color);
+
+		// The game adds the brackets around the tag itself
+		public static bool IsValidTag(string tag) => tag.Length <= TagMaxLength && !tag.Any(c => Char.IsControl(c) || c == '[' || c == ']');
+
+		public static bool IsBuiltIn(string name) => name == Moderator || name == Admin || name == Owner || name == Caster || name == Everyone;
+
+		// The owner role always holds these, so roles and staff stay manageable: roles.manage gates the role routes, the player role routes and the Discord bot links
+		public static readonly IReadOnlySet<string> OwnerProtected = new HashSet<string>(StringComparer.Ordinal) { Permissions.RolesManage };
+
 		private const string StaffTag = "★★GO STAFF★★";
 		private const string StaffColor = "#f5c542";
 
@@ -61,6 +89,37 @@ namespace GenOnlineService
 			new RoleDefinition(Caster, "Caster", null, "No rank. Chats to everyone as an observer and switches on client features through Features:roles.", CasterPosition, true, new HashSet<string>([Permissions.ChatObserverEveryone], StringComparer.Ordinal)),
 			new RoleDefinition(Everyone, "Everyone", null, "The baseline of every player. Holds no permission unless an owner adds one.", EveryonePosition, true, new HashSet<string>(StringComparer.Ordinal))
 		};
+
+		public static RoleCatalog Defaults { get; } = From(BuiltInDefinitions);
+
+		// Safe by construction: machine and unknown permissions are dropped, a built-in role keeps its fixed position, owner keeps
+		// its protected permissions, and a built-in role missing from the input comes back with its defaults
+		public static RoleCatalog From(IEnumerable<RoleDefinition> definitions)
+		{
+			var roles = new Dictionary<string, RoleDefinition>(StringComparer.Ordinal);
+			foreach (RoleDefinition definition in definitions)
+			{
+				HashSet<string> permissions = new(definition.Permissions.Where(Permissions.IsRoleAssignable), StringComparer.Ordinal);
+				int position = definition.Position;
+
+				if (IsBuiltIn(definition.Name))
+				{
+					position = BuiltInDefinitions.First(b => b.Name == definition.Name).Position;
+				}
+				if (definition.Name == Owner)
+				{
+					permissions.UnionWith(OwnerProtected);
+				}
+
+				roles[definition.Name] = definition with { Position = position, Permissions = permissions };
+			}
+
+			foreach (RoleDefinition builtIn in BuiltInDefinitions.Where(b => !roles.ContainsKey(b.Name)))
+			{
+				roles[builtIn.Name] = builtIn;
+			}
+			return new RoleCatalog(roles);
+		}
 
 		public IReadOnlyList<RoleDefinition> Assignable => Roles.Values.Where(r => r.Name != Everyone).OrderByDescending(r => r.Position).ToList();
 
@@ -86,6 +145,16 @@ namespace GenOnlineService
 				position = Math.Max(position, Roles[role].Position);
 			}
 			return position;
+		}
+
+		public HashSet<string> PermissionsFor(IEnumerable<string> roles)
+		{
+			var result = new HashSet<string>(EveryoneRole.Permissions, StringComparer.Ordinal);
+			foreach (string role in roles.Where(IsKnown))
+			{
+				result.UnionWith(Roles[role].Permissions);
+			}
+			return result;
 		}
 	}
 }

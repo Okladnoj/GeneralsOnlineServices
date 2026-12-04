@@ -114,6 +114,29 @@ namespace GenOnlineService.Rest
 			}
 
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (changes!.Count > 0)
+			{
+				Database.ModerationActor actor = CallerActors.Of(User);
+
+				await using (var tx = await db.Database.BeginTransactionAsync())
+				{
+					foreach ((string key, string? value) in changes)
+					{
+						await Database.Upstream.SetSetting(db, key, JsonSerializer.Serialize(value), actor.Name);
+						await Database.Moderation.AddAuditEntry(db, actor, ModerationActions.SettingUpdate, AuditTargetKinds.Setting, null, null, new { key, value });
+					}
+					if (changes.TryGetValue(SettingKeys.Motd, out string? motd))
+					{
+						await MotdImages.PruneAsync(db, motd);
+					}
+					await tx.CommitAsync();
+				}
+
+				if (changes.ContainsKey(SettingKeys.Motd))
+				{
+					await GenOnlineService.Catalog.CatalogSignals.ChangedAsync(db, GenOnlineService.Catalog.CatalogResources.Motd, DateTime.UtcNow.Ticks);
+				}
+			}
 
 			return RestResults.Ok(await Answer(db));
 		}

@@ -50,6 +50,20 @@ namespace GenOnlineService.Rest
 		{
 			UserSession? viewer = ViewerOf(User);
 			List<LobbySummary> lobbies = new();
+			foreach (Lobby lobby in m_lobbyManager.GetLobbies())
+			{
+				if (viewer != null)
+				{
+					if (RealtimeLobbies.IsListedFor(lobby, viewer))
+					{
+						lobbies.Add(RealtimeLobbies.SummaryOf(lobby, viewer));
+					}
+				}
+				else if (IsPublicListed(lobby))
+				{
+					lobbies.Add(RealtimeLobbies.SummaryOf(lobby, null));
+				}
+			}
 			return RestResults.Ok(new LobbyListResponse { Lobbies = lobbies.OrderBy(lobby => lobby.Id).ToArray() });
 		}
 

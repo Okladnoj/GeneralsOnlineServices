@@ -412,11 +412,6 @@ static partial class MatchmakingManager
 		public int MinPlayers { get; private set; }
 		public int DesiredPlayers { get; private set; }
 
-		public UInt32 ExeCRC { get; private set; }
-		public UInt32 IniCRC { get; private set; }
-
-		public EKnownAnticheatID AnticheatID { get; private set; }
-
 		// Only players of this exact build join the bucket, so two builds never form a match
 		public GameBuild Build { get; private set; }
 
@@ -562,6 +557,8 @@ static partial class MatchmakingManager
 
 		}
 
+		internal static bool IsBot(UserSession session) => StaffRoles.HasPermission(session.m_UserID, Permissions.BotsRun);
+
 		// Two buckets or a bucket and a joiner pair only when no kind of player would appear twice
 		internal static bool BotKindsPair(bool leftHasBot, bool leftHasHuman, bool rightHasBot, bool rightHasHuman) =>
 			!(leftHasBot && rightHasBot) && !(leftHasHuman && rightHasHuman);
@@ -569,6 +566,10 @@ static partial class MatchmakingManager
 		// The human first, because the human hosts the lobby, or null unless it is exactly one human and one bot
 		internal static UserSession[]? OrderBotPair(UserSession[] players, Func<UserSession, bool> isBot) =>
 			players.Length == 2 && players.Count(isBot) == 1 ? players.OrderBy(isBot).ToArray() : null;
+
+		private bool HasBot() => QueuedSessions().Any(IsBot);
+
+		private bool HasHuman() => QueuedSessions().Any(session => !IsBot(session));
 
 		// A bot runner has no anticheat of its own and runs its own executable, so a bot match compares the game and the INI checksum only
 		private bool SameBuild(GameBuild build) => build == Build || (BotOpponent && build with { AnticheatID = Build.AnticheatID, ExeCRC = Build.ExeCRC } == Build);
@@ -580,6 +581,40 @@ static partial class MatchmakingManager
 		private bool m_bCreatingLobby;
 		private static long s_NextBucketID;
 		private readonly long m_BucketID = Interlocked.Increment(ref s_NextBucketID);
+
+		private Formation? TryBeginFormation(Playlist playlist, bool graceExpired)
+		{
+			if (!FormsMatches) return null;
+			lock (m_StateLock)
+			{
+				if (IsLockedForMatchStart() || m_bMergedAway) return null;
+				var players = m_lstMembers.ToList().Select(member => member.GetAssociatedSession()).ToArray();
+				if (players.Length < MinPlayers || players.Length > DesiredPlayers
+					|| (!graceExpired && players.Length < DesiredPlayers)
+					|| players.Any(player => player == null || player.IsRetired || !player.IsRegisteredForMatchmaking)) return null;
+
+				var selectedPlayers = players.Cast<UserSession>().ToArray();
+				if (BotOpponent)
+				{
+					selectedPlayers = OrderBotPair(selectedPlayers, IsBot) ?? [];
+					if (selectedPlayers.Length == 0) return null;
+				}
+				var sharedMaps = new HashSet<int>(lstMapIndices.ToList());
+				foreach (var player in selectedPlayers)
+					sharedMaps.IntersectWith(player.MatchmakingMapIndicies.ToList());
+				var exactMaps = playlist.Maps.Where(map => map.MaxPlayers == selectedPlayers.Length).ToArray();
+				var preferredMaps = sharedMaps.Where(index => index >= 0 && index < playlist.Maps.Count)
+					.Select(index => playlist.Maps[index]).Where(map => map.MaxPlayers == selectedPlayers.Length).ToArray();
+				var choices = preferredMaps.Length > 0 ? preferredMaps : exactMaps;
+				if (choices.Length == 0) return null;
+
+				m_Formation = new Formation(selectedPlayers.ToImmutableArray(), choices[Random.Shared.Next(choices.Length)], preferredMaps.Length == 0);
+				m_bCreatingLobby = true;
+				m_bReachedMinPlayers = false;
+				m_timeReachedMinPlayers = -1;
+				return m_Formation;
+			}
+		}
 
 		private bool IsFormationCurrent(Lobby? lobby = null)
 		{
@@ -646,7 +681,13 @@ static partial class MatchmakingManager
 			}
 
 			// must have space for all users in the rhs bucket, and CRCs must match
-			if (!HasSpaceForUsers(bucketToMerge.CurrentMemberCount(), bucketToMerge.ExeCRC, bucketToMerge.IniCRC, bucketToMerge.AnticheatID))
+			if (!HasSpaceForUsers(bucketToMerge.CurrentMemberCount(), bucketToMerge.Build))
+			{
+				return false;
+			}
+
+			// a bot match pairs one human with one bot whatever their ratings, and never two of a kind
+			if (BotOpponent && !BotKindsPair(HasBot(), HasHuman(), bucketToMerge.HasBot(), bucketToMerge.HasHuman()))
 			{
 				return false;
 			}
@@ -824,35 +865,6 @@ static partial class MatchmakingManager
 			return false;
 		}
 
-		public bool HasSpaceForUsers(int numUsers, UInt32 exe_crc, UInt32 ini_crc, EKnownAnticheatID anticheatID)
-		{
-			// stale buckets must never accept new members
-			if (IsMergedAway() || IsPendingDeletion())
-			{
-				return false;
-			}
-
-			// if we're already counting down, dont let people join, just pretend we are full
-			if (IsLockedForMatchStart())
-			{
-				return false;
-			}
-
-			// crcs must match too
-			if (exe_crc != ExeCRC || ini_crc != IniCRC)
-			{
-				return false;
-			}
-
-			// must be running same AC
-			if (anticheatID != AnticheatID)
-			{
-				return false;
-			}
-
-			return numUsers <= (DesiredPlayers - m_lstMembers.Count);
-		}
-
 		public bool HasSpaceForUsers(int numUsers, GameBuild build)
 		{
 			// stale buckets must never accept new members
@@ -926,6 +938,14 @@ static partial class MatchmakingManager
 
 		public async Task<bool> JoinAsync(UserSession playerSession)
 		{
+			lock (m_StateLock)
+			{
+				if (HasPlayer(playerSession)) return true;
+				if (playerSession.IsRetired || IsJoiningUserBlockedByOrHasBlockedAnyBucketMember(playerSession, playerSession.m_UserID)
+					|| !HasSpaceForUsers(1, playerSession.MatchmakingBuild)) return false;
+				if (BotOpponent && !BotKindsPair(HasBot(), HasHuman(), IsBot(playerSession), !IsBot(playerSession))) return false;
+				m_lstMembers.Add(new MatchmakingBucketMember(playerSession));
+			}
 			foreach (var member in m_lstMembers)
 			{
 				var session = member.GetAssociatedSession();

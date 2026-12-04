@@ -351,6 +351,18 @@ namespace GenOnlineService
 			Snapshot snapshot = s_snapshot;
 			var result = new List<string>();
 
+			foreach (string scope in entry.Scopes)
+			{
+				bool bHeld = entry.OwnerKind == ApiTokenOwnerKinds.ServiceAccount
+					? snapshot.ServiceGrants.TryGetValue(entry.OwnerID, out HashSet<string>? grants) && grants.Contains(scope)
+					: !Permissions.IsMachine(scope) && StaffRoles.HasPermission(entry.OwnerID, scope);
+
+				if (bHeld)
+				{
+					result.Add(scope);
+				}
+			}
+
 			return result;
 		}
 

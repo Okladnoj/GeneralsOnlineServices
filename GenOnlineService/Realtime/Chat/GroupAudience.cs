@@ -27,5 +27,7 @@ namespace GenOnlineService.Realtime
 		{
 			return group.MemberIDs.Contains(userId) || (group.Group.Kind == GroupKind.Staff && userRoles.Any(group.LinkedRoles.Contains));
 		}
+
+		public static bool Contains(Database.GroupInfo group, long userId) => Contains(group, userId, StaffRoles.RolesOf(userId));
 	}
 }

@@ -33,6 +33,10 @@ namespace GenOnlineService.Rest
 		[HttpGet("~/api/v1/personal_access_tokens")]
 		public async Task<IActionResult> List()
 		{
+			if (RequireStaffWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
 
 			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
 			return await ListTokens(db, ApiTokenOwner.User(Me));
@@ -44,6 +48,10 @@ namespace GenOnlineService.Rest
 		[HttpPost("~/api/v1/personal_access_tokens")]
 		public async Task<IActionResult> Create()
 		{
+			if (RequireStaffWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
 
 			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
 			return await MintToken(db, ApiTokenOwner.User(Me));
@@ -70,6 +78,10 @@ namespace GenOnlineService.Rest
 		[HttpPost("~/api/v1/personal_access_tokens/{tokenID:long}/rotate")]
 		public async Task<IActionResult> Rotate(long tokenID)
 		{
+			if (RequireStaffWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
 
 			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
 			ApiToken? old = await FindOwn(db, tokenID);

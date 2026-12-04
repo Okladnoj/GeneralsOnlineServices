@@ -36,6 +36,12 @@ namespace GenOnlineService.Names
 		// live is false outside the running service (the CLI), which can only revoke the stored sign-ins.
 		public async Task<Result<Empty>> ResetNameByStaffAsync(Database.ModerationActor actor, Int64 target, string? reason, bool live = true)
 		{
+			int actorRank = actor.UserID is Int64 actorID ? StaffRoles.Rank(actorID) : StaffRoles.AdminRank;
+			Failure? failure = CheckStaff(actor.UserID, actorRank, target, StaffRoles.Rank(target), reason);
+			if (failure != null)
+			{
+				return failure.Value;
+			}
 			return Result.Success();
 		}
 

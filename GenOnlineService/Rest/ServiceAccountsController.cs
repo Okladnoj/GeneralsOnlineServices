@@ -120,6 +120,70 @@ namespace GenOnlineService.Rest
 		}
 
 		[AllowSignInCookie]
+		[EndpointSummary("Changes the description, the state or the permissions of a service account.")]
+		[ProducesResponseType<ServiceAccountInfo>(StatusCodes.Status200OK)]
+		[ApiRequestBody(typeof(UpdateServiceAccountRequest))]
+		[HttpPatch("~/api/v1/service_accounts/{accountID:long}")]
+		public async Task<IActionResult> Update(long accountID)
+		{
+			if (RequireWebSession() is IActionResult denied)
+			{
+				return denied;
+			}
+
+			(UpdateServiceAccountRequest? body, Failure? malformed) = await ReadBodyAsync<UpdateServiceAccountRequest>();
+			if (malformed != null)
+			{
+				return RestResults.Fail(malformed.Value);
+			}
+
+			await using AppDbContext db = await DbFactory.CreateDbContextAsync();
+			ServiceAccount? account = await db.ServiceAccounts.AsTracking().FirstOrDefaultAsync(a => a.ID == accountID);
+			if (account == null)
+			{
+				return RestResults.NotFound("service_account");
+			}
+
+			List<string> add = (body?.Grants?.Add ?? []).Distinct(StringComparer.Ordinal).ToList();
+			List<string> remove = (body?.Grants?.Remove ?? []).Distinct(StringComparer.Ordinal).ToList();
+			string? description = body?.Description?.Trim();
+
+			return await Answer(async () =>
+			{
+				IReadOnlyCollection<string> mine = StaffRoles.PermissionsOf(Me);
+				add.ForEach(p => ApiTokenAdmin.CheckHttpGrant(p, mine));
+				remove.ForEach(p => ApiTokenAdmin.RequirePermission(p, "grants"));
+				if (add.Intersect(remove, StringComparer.Ordinal).Any())
+				{
+					return RestResults.Invalid("grants");
+				}
+				// the description check is the last one, so nothing is staged before every change has passed
+				if (description != null)
+				{
+					ApiTokenAdmin.StageDescription(db, Actor, account, description);
+				}
+
+				foreach (string permission in add)
+				{
+					await ApiTokenAdmin.StageGrant(db, Actor, account, permission);
+				}
+				foreach (string permission in remove)
+				{
+					await ApiTokenAdmin.StageRevokeGrant(db, Actor, account, permission);
+				}
+				if (body?.Disabled is bool bDisabled)
+				{
+					ApiTokenAdmin.StageSetDisabled(db, Actor, account, bDisabled);
+				}
+
+				await db.SaveChangesAsync();
+				await ApiTokenCache.Reload(db);
+				List<string> grants = await db.ServiceAccountPermissions.AsNoTracking().Where(p => p.ServiceAccountID == account.ID).Select(p => p.Permission).ToListAsync();
+				return RestResults.Ok(InfoOf(account, grants, (await SummariesOf(db, [account.ID])).GetValueOrDefault(account.ID)));
+			});
+		}
+
+		[AllowSignInCookie]
 		[EndpointSummary("Lists the tokens of a service account.")]
 		[ProducesResponseType<PersonalAccessTokensResponse>(StatusCodes.Status200OK)]
 		[HttpGet("~/api/v1/service_accounts/{accountID:long}/personal_access_tokens")]

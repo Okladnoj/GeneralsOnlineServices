@@ -88,6 +88,52 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 		}
 
+		// A friend without a listed conversation gets an empty one dated by the start of the friendship, so every friend appears in Conversations
+		internal static IEnumerable<(DateTime Activity, ConversationInfo Info)> EmptyFriendConversations(IReadOnlyDictionary<long, DateTime> friendsSince, IReadOnlySet<long> listed, IReadOnlySet<long> blocked, IReadOnlyDictionary<long, (string Name, int Tag)> names)
+		{
+			return friendsSince
+				.Where(f => !listed.Contains(f.Key) && !blocked.Contains(f.Key) && names.ContainsKey(f.Key))
+				.Select(f => (f.Value, new ConversationInfo { ChannelId = Database.Chat.DirectConversationKey(f.Key), Unread = 0, Last = null, Peer = RealtimeMembers.Of(f.Key, names), Since = f.Value }));
+		}
+
+		internal static ConversationInfo ToWireDirect(Database.DirectConversation c, Int64 me, IReadOnlyDictionary<long, (string Name, int Tag)> names)
+		{
+			return new ConversationInfo { ChannelId = Database.Chat.DirectConversationKey(c.OtherUserID), Unread = c.Unread, Last = ToWire(c.Last, me, names), Peer = RealtimeMembers.Of(c.OtherUserID, names) };
+		}
+
+		// blocked: users blocked either way with me. Lists conversations with friends and no block either way, plus staff conversations whatever the friendship or block.
+		// A former friend's conversation stays stored but is not listed and its unread messages no longer count.
+		internal static async Task<List<Database.DirectConversation>> ListedDirectConversationsAsync(AppDbContext db, Int64 me, IReadOnlySet<long> blocked)
+		{
+			HashSet<long> friends = await Database.Social.GetFriends(db, me);
+			return await Database.Chat.GetDirectConversations(db, me, DirectConversationsMax, other => IsStaffConversation(me, other) || (friends.Contains(other) && !blocked.Contains(other)));
+		}
+
+		// True when either user holds chat.message_anyone, a block then does not hide their direct conversation
+		internal static bool IsStaffConversation(Int64 userA, Int64 userB)
+		{
+			return StaffRoles.HasPermission(userA, Permissions.ChatMessageAnyone) || StaffRoles.HasPermission(userB, Permissions.ChatMessageAnyone);
+		}
+
+		internal static Group ToWireGroup(Database.GroupInfo group, IReadOnlyDictionary<long, (string Name, int Tag)> names)
+		{
+			IReadOnlyList<long> officers = group.OfficerIDs;
+			return new Group
+			{
+				Id = group.Group.ID,
+				Kind = group.Group.Kind,
+				Name = group.Group.Name,
+				OwnerId = group.Group.OwnerID,
+				Tag = group.Group.Tag,
+				Description = group.Group.Description,
+				Officers = officers.Count == 0 ? null : officers,
+				MemberLimit = GroupRules.MemberLimitOf(group.Group),
+				Roles = group.Group.Kind == GroupKind.Staff && group.LinkedRoles.Count > 0 ? group.LinkedRoles : null,
+				Members = group.MemberIDs.Select(id => RealtimeMembers.Of(id, names)).ToArray(),
+				CreatedAt = group.Group.CreatedAt
+			};
+		}
+
 		// Users the viewer blocked and users who blocked the viewer, read from the database so offline users count too
 		internal static async Task<HashSet<long>> BlockedEitherWayAsync(AppDbContext db, Int64 userID)
 		{
@@ -116,6 +162,28 @@ namespace GenOnlineService.Realtime
 				}
 			}
 			return names;
+		}
+
+		// A stored row as the viewer sees it, a deleted row becomes a tombstone without author and content
+		internal static Message ToWire(ChatMessage row, Int64 viewer, IReadOnlyDictionary<long, (string Name, int Tag)> names)
+		{
+			string id = row.ID.ToString(CultureInfo.InvariantCulture);
+			string channelID = ConversationIDOf(row, viewer);
+			if (row.DeletedAt != null)
+			{
+				return new Message { Id = id, ChannelId = channelID, CreatedAt = row.CreatedAt, Deleted = true };
+			}
+
+			return new Message
+			{
+				Id = id,
+				ChannelId = channelID,
+				Type = WireType(row.Type),
+				Author = RealtimeMembers.Of(row.SenderID, names),
+				Content = row.Content,
+				Mentions = ChatMentions.OrNull(Database.Chat.DecodeMentions(row.Mentions)),
+				CreatedAt = row.CreatedAt
+			};
 		}
 
 		// The wire channel id of a stored row, a direct message is dm:<the other user> for either party
