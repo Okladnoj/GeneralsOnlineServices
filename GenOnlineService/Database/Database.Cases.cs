@@ -119,6 +119,8 @@ namespace Database
 		public DateTime? EpicExpiresAt { get; init; }
 
 		public PlayerReport? Report { get; init; }
+
+		public GenOnlineService.Rules.AutomatedRuleMatch? RuleMatch { get; init; }
 	}
 
 	public sealed class CaseQueueEntry
@@ -179,6 +181,15 @@ namespace Database
 					Add(kind, g.Key, g.Count, g.First, g.Last);
 				}
 			}
+			if (kinds.Contains(CaseSignalKinds.RuleMatch))
+			{
+				foreach (var g in await db.AutomatedRuleMatches.AsNoTracking().Where(m => m.ReviewState == RuleReviewStates.Pending)
+					.GroupBy(m => m.UserID).Select(g => new { g.Key, Count = g.Count(), First = g.Min(m => m.MatchedAt), Last = g.Max(m => m.MatchedAt) })
+					.ToListAsync(cancellationToken))
+				{
+					Add(CaseSignalKinds.RuleMatch, g.Key, g.Count, g.First, g.Last);
+				}
+			}
 			return entries;
 		}
 
@@ -203,6 +214,15 @@ namespace Database
 					Kind = kind, ID = r.ReportID, UserID = r.UserID, MatchID = r.MatchID > 0 ? r.MatchID : null, LobbyID = r.LobbyID, At = r.ReportedAt,
 					ModuleName = r.ModuleName, ModulePath = r.ModulePath, ModuleSize = r.ModuleSize, Reason = r.Reason, Request = r.Request, Detail = r.Detail, State = r.State,
 					EacKind = r.EacKind, SelfReported = r.SelfReported, EpicReferenceId = r.EpicReferenceId, EpicAction = r.EpicAction, EpicPlacedAt = r.EpicPlacedAt, EpicExpiresAt = r.EpicExpiresAt
+				}));
+			}
+			if (kinds.Contains(CaseSignalKinds.RuleMatch))
+			{
+				IQueryable<GenOnlineService.Rules.AutomatedRuleMatch> matches = db.AutomatedRuleMatches.AsNoTracking().Where(m => m.UserID == userID);
+				matches = caseID is long id ? matches.Where(m => m.CaseID == id) : matches.Where(m => m.ReviewState == RuleReviewStates.Pending);
+				signals.AddRange((await matches.ToListAsync(cancellationToken)).Select(m => new CaseSignalRow
+				{
+					Kind = CaseSignalKinds.RuleMatch, ID = m.ID, UserID = m.UserID, At = m.MatchedAt, RuleMatch = m
 				}));
 			}
 			// an anti-cheat row without its own time sorts by id within its kind
@@ -305,6 +325,30 @@ namespace Database
 
 			bool sanctioned = outcome == ModerationCaseOutcomes.Sanctioned;
 			int decided = 0;
+			foreach (IGrouping<string, CaseSignalKey> kind in signals.GroupBy(s => s.Kind))
+			{
+				long[] ids = kind.Select(s => s.ID).Distinct().ToArray();
+				decided += kind.Key switch
+				{
+					CaseSignalKinds.Report => await db.PlayerReports
+						.Where(r => ids.Contains(r.ID) && r.ReportedUserID == userID && r.Status == PlayerReportStatuses.Open)
+						.ExecuteUpdateAsync(s => s
+							.SetProperty(r => r.Status, sanctioned ? PlayerReportStatuses.Actioned : PlayerReportStatuses.Dismissed)
+							.SetProperty(r => r.ResolvedAt, now)
+							.SetProperty(r => r.ResolvedByKind, resolvedByKind)
+							.SetProperty(r => r.ResolvedByID, staffID)
+							.SetProperty(r => r.ResolutionNote, note)
+							.SetProperty(r => r.CaseID, caseID), cancellationToken),
+					CaseSignalKinds.RuleMatch => await db.AutomatedRuleMatches
+						.Where(m => ids.Contains(m.ID) && m.UserID == userID && m.ReviewState == RuleReviewStates.Pending)
+						.ExecuteUpdateAsync(s => s
+							.SetProperty(m => m.ReviewState, sanctioned ? RuleReviewStates.Reviewed : RuleReviewStates.Dismissed)
+							.SetProperty(m => m.ReviewedBy, staffID)
+							.SetProperty(m => m.ReviewedAt, now)
+							.SetProperty(m => m.CaseID, caseID), cancellationToken),
+					_ => await AntiCheatReviews.Decide(db, kind.Key, ids, userID, staffID, caseID, now, cancellationToken)
+				};
+			}
 
 			// a sanction keeps its case even when every signal was decided meanwhile
 			if (decided == 0 && sanctionID == null)

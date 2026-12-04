@@ -192,9 +192,21 @@ namespace Database
 			}
 		}
 
+		private static IQueryable<long>[] UnreviewedSources(AppDbContext db) =>
+		[
+			db.AnticheatModuleReports.AsNoTracking().Where(r => r.ReviewedAt == null).Select(r => r.UserId),
+			db.AnticheatProbeReports.AsNoTracking().Where(r => r.ReviewedAt == null).Select(r => r.UserId),
+			db.AutomatedRuleMatches.AsNoTracking().Where(m => m.ReviewState == GenOnlineService.Rules.RuleReviewStates.Pending).Select(m => m.UserID),
+			db.AnticheatEacFindings.AsNoTracking().Where(r => r.ReviewedAt == null).Select(r => r.UserId)
+		];
+
 		private static async Task<HashSet<long>> UnreviewedPlayers(AppDbContext db, long[]? ids, CancellationToken cancellationToken)
 		{
 			var found = new HashSet<long>();
+			foreach (IQueryable<long> source in UnreviewedSources(db))
+			{
+				found.UnionWith(await (ids == null ? source : source.Where(id => ids.Contains(id))).Distinct().ToListAsync(cancellationToken));
+			}
 			return found;
 		}
 
@@ -202,6 +214,13 @@ namespace Database
 		public static async Task<int> WaitingSignalsAsync(AppDbContext db, long userID, bool antiCheat, CancellationToken cancellationToken = default)
 		{
 			int waiting = await db.PlayerReports.AsNoTracking().CountAsync(r => r.ReportedUserID == userID && r.Status == PlayerReportStatuses.Open, cancellationToken);
+			if (antiCheat)
+			{
+				foreach (IQueryable<long> source in UnreviewedSources(db))
+				{
+					waiting += await source.CountAsync(id => id == userID, cancellationToken);
+				}
+			}
 			return waiting;
 		}
 

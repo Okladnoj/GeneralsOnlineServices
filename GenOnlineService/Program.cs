@@ -1451,6 +1451,8 @@ namespace GenOnlineService
 			IConfigurationSection evasion = builder.Configuration.GetSection("Evasion");
 
 			IConfigurationSection automatedRules = builder.Configuration.GetSection("AutomatedRules");
+			GenOnlineService.Rules.RuleRunner.DuplicateWindow = TimeSpan.FromSeconds(automatedRules.GetValue("duplicate_window_s", 600));
+			GenOnlineService.Rules.RuleRunner.BreakerLimitPerHour = automatedRules.GetValue("breaker_actions_per_hour", 20);
 
 			if (useForwardedHeaders)
 			{

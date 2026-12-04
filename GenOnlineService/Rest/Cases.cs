@@ -368,6 +368,27 @@ namespace GenOnlineService.Rest
 					AfterPending = found.Message != null ? found.AfterPending : null
 				};
 			}
+			if (row.RuleMatch is AutomatedRuleMatch match)
+			{
+				JsonElement? facts = null;
+				try
+				{
+					facts = JsonDocument.Parse(match.Facts).RootElement.Clone();
+				}
+				catch (JsonException)
+				{
+				}
+				return signal with
+				{
+					RuleId = match.RuleID,
+					RuleName = ruleNames.GetValueOrDefault(match.RuleID),
+					RuleVersion = match.RuleVersion,
+					Trigger = match.Trigger,
+					RuleOutcome = match.Outcome,
+					Actions = match.Actions,
+					Facts = facts
+				};
+			}
 			return signal with
 			{
 				Reason = row.Reason,
