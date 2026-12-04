@@ -1304,16 +1304,6 @@ namespace GenOnlineService
 		}
 
 		private int m_lobbyUpdatePending = 0;
-		private int m_lobbyListUpdatePending = 0;
-
-		[JsonIgnore]
-		private Int64 m_LastInitialSync = Environment.TickCount64;
-
-		[JsonIgnore]
-		private int m_InitialSyncs = 0;
-
-		[JsonIgnore]
-		private Int64 m_NextProbe = 0;
 
 		[JsonIgnore]
 		private bool m_ProbesEnabled = false;
@@ -1554,23 +1544,6 @@ public async Task FinalizeACChecks()
 			DirtyRetransmitLobbyList();
 		}
 
-		private void CalculateNextProbeTime(bool bIsFirstProbe)
-		{
-#if DEBUG
-			m_NextProbe = Environment.TickCount64 + (bIsFirstProbe ? 5000 : 30000);
-#else
-			if (bIsFirstProbe) // 30s
-			{
-				m_NextProbe = Environment.TickCount64 + 30000;
-			}
-			else // 5 to 10 min
-			{
-				int nextProbeInterval = Random.Shared.Next(5, 10);
-				m_NextProbe = Environment.TickCount64 + nextProbeInterval * 60000;
-			}
-#endif
-		}
-
 		// The first probe waits past the map load and each member draws its own delay, so the clients never read back their screens at the same moment
 		internal static Int64 ProbeDelayMs(bool bIsFirstProbe, Random random)
 		{
@@ -1631,85 +1604,70 @@ public async Task FinalizeACChecks()
 			}
 
 			await ProcessPendingFullMeshConnectivityChecks();
+			await ProcessStartCountdown();
 
-			if (m_NextProbe != 0 && Environment.TickCount64 >= m_NextProbe)
+			if (m_ProbesEnabled && ProbeScheduleRuns(Environment.TickCount64))
 			{
-				// send probe
+				Int64 now = Environment.TickCount64;
+				foreach (LobbyMember memberEntry in Members)
 				{
-					foreach (LobbyMember memberEntry in Members)
+					if (!memberEntry.GetSession().TryGetTarget(out UserSession? session) || session == null)
 					{
-						// per user endpoint
-						string? strUploadURI = await S3CredentialManager.GetPresignedURL(EMetadataFileType.FILE_TYPE_SCREENSHOT, EScreenshotType.SCREENSHOT_TYPE_GAMEPLAY, MatchID, memberEntry.UserID, memberEntry.SlotIndex, TimeCreated);
-
-						if (strUploadURI != null) // should never be null really
-						{
-							WebSocketMessage_Probe probe = new WebSocketMessage_Probe();
-							probe.msg_id = (int)EWebSocketMessageID.PROBE;
-							probe.url = strUploadURI;
-							byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(probe));
-
-							if (memberEntry.GetSession().TryGetTarget(out UserSession? session))
-							{
-								session.QueueWebsocketSend(bytesJSON);
-							}
-						}
+						continue;
 					}
+
+					// a bot runner has no anticheat client to answer a probe
+					if (IsBotRunner(memberEntry.UserID))
+					{
+						continue;
+					}
+
+					if (now < m_NextProbeOf.GetOrAdd(memberEntry.UserID, _ => now + NextProbeDelayMs(true)))
+					{
+						continue;
+					}
+					m_NextProbeOf[memberEntry.UserID] = now + NextProbeDelayMs(false);
+
+					IRealtimeClient client = RealtimeOut.Session(session);
+
+					GenOnlineService.Service.UploadTarget? probeTarget = await S3CredentialManager.GetUploadTarget(EMetadataFileType.FILE_TYPE_SCREENSHOT, EScreenshotType.SCREENSHOT_TYPE_GAMEPLAY, MatchID, memberEntry.UserID, memberEntry.SlotIndex, TimeCreated, "probe_upload_mode");
+					if (probeTarget != null)
+					{
+						string probeID = NextProbeID("p");
+						m_PendingProbes[probeID] = memberEntry.UserID;
+						RealtimeOut.Fire(client.ProbeRequest(new ProbeRequestEvent { ProbeId = probeID, Url = probeTarget.Url, Fields = probeTarget.Fields }));
+					}
+
+					// TODO_AC: We should increment the number of expected screenshots here (individually for each user, since people might've quit), so we can compare later
+					string scanID = NextProbeID("s");
+					m_PendingScans[scanID] = memberEntry.UserID;
+					RealtimeOut.Fire(client.ModuleScanRequest(new ModuleScanRequestEvent { ScanId = scanID }));
+					RegisterProbeSent_Type2(memberEntry.UserID);
 				}
 
-				// send probe 2
-				{
-					WebSocketMessage_Simple probe = new WebSocketMessage_Simple();
-					probe.msg_id = (int)EWebSocketMessageID.WS_KEEPALIVE;
-					byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(probe));
-
-					foreach (LobbyMember memberEntry in Members)
-					{
-						if (memberEntry.GetSession().TryGetTarget(out UserSession? session))
-						{
-							// TODO_AC: We should increment the number of expected screenshots here (individually for each user, since people might've quit), so we can compare later
-							session.QueueWebsocketSend(bytesJSON);
-
-							RegisterProbeSent_Type2(memberEntry.UserID);
-						}
-					}
-				}
-
-				// calculate next probe time
-				CalculateNextProbeTime(false);
-			}
-
-			if (m_InitialSyncs < 5 && Environment.TickCount64 - m_LastInitialSync > 200)
-			{
-				m_LastInitialSync = Environment.TickCount64;
-				Interlocked.Exchange(ref m_lobbyUpdatePending, 1);
-				++m_InitialSyncs;
+				await TickContentProbes(now);
 			}
 
 			if (Interlocked.Exchange(ref m_lobbyUpdatePending, 0) != 0)
 			{
-				WebSocketMessage_CurrentLobbyUpdate lobbyUpdate = new WebSocketMessage_CurrentLobbyUpdate();
-				lobbyUpdate.msg_id = (int)EWebSocketMessageID.LOBBY_CURRENT_LOBBY_UPDATE;
-
-				byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(lobbyUpdate));
-
-				foreach (LobbyMember memberEntry in Members)
+				LobbyInfo state = RealtimeLobbies.StateOf(this);
+				if (m_StartData == null)
 				{
-					if (memberEntry.GetSession().TryGetTarget(out UserSession? session))
+					RealtimeOut.Fire(RealtimeOut.Lobby(LobbyID).LobbyState(new LobbyStateEvent { Lobby = state }));
+				}
+				else
+				{
+					foreach (LobbyMember member in Members)
 					{
-						UserSession? sess = WebSocketManager.GetSessionFromUser(session.m_UserID, session.GetSessionType());
-						if (sess != null)
+						if (member.IsHuman())
 						{
-							Console.WriteLine("[DIRTY LOBBY] Sending WS lobby update for lobby {0}", LobbyID);
-							sess.QueueWebsocketSend(bytesJSON);
+							RealtimeOut.Fire(RealtimeOut.UserGame(member.UserID).LobbyState(new LobbyStateEvent { Lobby = state with { Start = StartFor(member.UserID) } }));
 						}
 					}
 				}
 			}
 
-			if (Interlocked.Exchange(ref m_lobbyListUpdatePending, 0) != 0)
-			{
-				WebSocketManager.QueueLobbyListUpdateForViewers(NetworkRoomID);
-			}
+			await PublishLiveStateAsync();
 		}
 
 		public async Task<bool> AddMember(UserSession playerSession, string strDisplayName, UInt16 userPreferredPort, bool bHasMap, UserLobbyPreferences lobbyPrefs)
@@ -2521,6 +2479,42 @@ public async Task FinalizeACChecks()
 
 		private async Task OnStateUpdated(ELobbyState state)
 		{
+			// if start, init our AC probe
+			if (state == ELobbyState.INGAME)
+			{
+				// cache starting data, we use this later in replay/ss upload
+				GetParticipantBreakdown(out int numHumans, out int numAI, out int numOpen, out int numClosed);
+				m_cachedAtStart_numHumans = numHumans;
+				m_cachedAtStart_numOpen = numOpen;
+				m_cachedAtStart_numClosed = numClosed;
+				m_cachedAtStart_numAI = numAI;
+
+				if (WasRecordedAtStart())
+				{
+					try
+					{
+						// create placeholder
+						using var scope = ServiceLocator.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await Database.MatchHistory.CreatePlaceholderMatchHistory(db, this, scope.ServiceProvider.GetRequiredService<MatchIdGenerator>());
+					}
+					catch (Exception ex)
+					{
+						s_log.LogError(ex, "Lobby {LobbyId}: UpdateState placeholder creation failed", LobbyID);
+					}
+
+					// calculate first probe time
+					StartProbes(waitForLoad: true);
+				}
+				else
+				{
+					// disable probes
+					m_ProbesEnabled = false;
+				}
+
+
+			}
 
 			DirtyRetransmitLobbyList();
 

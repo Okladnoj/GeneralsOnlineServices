@@ -64,6 +64,7 @@ public class DeletePermissionTests
 	public void TheDeleteRouteNeedsItsPermissionAndTheLiftRouteIsUnchanged()
 	{
 		MethodInfo sanction = typeof(Api.ModerationController).GetMethod(nameof(Api.ModerationController.DeleteSanction))!;
+		Assert.Equal([Permissions.SanctionsDelete], sanction.GetCustomAttribute<ApiPermissionAttribute>()!.AnyOf);
 		Assert.Equal("~/api/v1/sanctions/{sanctionID:long}/record", sanction.GetCustomAttribute<Microsoft.AspNetCore.Mvc.HttpDeleteAttribute>()!.Template);
 
 		MethodInfo lift = typeof(Api.ModerationController).GetMethod(nameof(Api.ModerationController.LiftSanction))!;

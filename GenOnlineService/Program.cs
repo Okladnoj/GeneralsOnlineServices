@@ -1104,6 +1104,8 @@ namespace GenOnlineService
 			builder.Services.AddHostedService<ExternalLeaderboardPublicationWorker>();
 			builder.Services.AddSingleton<ILobbyIdSource, DatabaseLobbyIdSource>();
 			builder.Services.AddSingleton(sp => new LobbyIdAllocator(sp.GetRequiredService<ILobbyIdSource>()));
+			builder.Services.AddSingleton<IMatchIdWorkerStore, DatabaseMatchIdWorkerStore>();
+			builder.Services.AddSingleton(sp => new MatchIdGenerator(sp.GetRequiredService<IMatchIdWorkerStore>(), TimeProvider.System, MatchIdGenerator.DefaultHolder()));
 			builder.Services.AddSingleton<LobbyManager>();
 			builder.Services.AddSingleton<LobbyMembershipConnections>();
 			builder.Services.AddSingleton<EpicSanctionsClient>();
@@ -1465,6 +1467,29 @@ namespace GenOnlineService
 						await using var db = await factory.CreateDbContextAsync();
 						await Database.FactionStats.Refresh(db, DateTime.UtcNow);
 					}, stopping);
+				});
+			}
+
+			{
+				GenOnlineService.Service.SelfRestartingTimer.Start(30000, stopping, app.Logger, "Match file check timer failed", async () =>
+				{
+					await RunObservedBackgroundJobAsync("match_file_check", app.Logger, async () =>
+					{
+						var factory = app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await GenOnlineService.Service.MatchFileUploads.CheckDueAsync(factory, S3CredentialManager.Store, DateTime.UtcNow);
+					}, stopping);
+				});
+
+				_ = Task.Run(async () =>
+				{
+					try
+					{
+						await GenOnlineService.Service.MatchFileUploads.RecoverAsync(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>(), DateTime.UtcNow);
+					}
+					catch (Exception ex)
+					{
+						app.Logger.LogWarning(ex, "Match file recovery failed");
+					}
 				});
 			}
 

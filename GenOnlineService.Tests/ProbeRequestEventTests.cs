@@ -43,6 +43,16 @@ namespace GenOnlineService.Tests
 		{
 			(string FileName, string ContentType) file = S3CredentialManager.Describe(EMetadataFileType.FILE_TYPE_SCREENSHOT, EScreenshotType.SCREENSHOT_TYPE_GAMEPLAY, 551234, 42)!.Value;
 			string key = S3CredentialManager.ObjectKey(EMetadataFileType.FILE_TYPE_SCREENSHOT, file.FileName, 551234, 42, new DateTime(2026, 11, 21, 9, 30, 0, DateTimeKind.Utc));
+			S3PostForm form = S3PostPolicy.Create("https://s3.gra.test/", "gen-data", "gra", "AKIDEXAMPLE", "secretEXAMPLE", key, file.ContentType, 1, 8 * 1024 * 1024,
+				new DateTime(2026, 11, 21, 9, 30, 0, DateTimeKind.Utc), TimeSpan.FromMinutes(5), "public-read");
+			UploadTarget target = new(form.Url, form.Fields.ToDictionary(f => f.Key, f => f.Value));
+
+			JsonObject json = Serialize(new ProbeRequestEvent { ProbeId = "p2", Url = target.Url, Fields = target.Fields });
+
+			Assert.Equal(form.Url, json["url"]!.GetValue<string>());
+			JsonObject fields = json["fields"]!.AsObject();
+			Assert.Equal("public-read", fields["acl"]!.GetValue<string>());
+			Assert.Equal(key, fields["key"]!.GetValue<string>());
 			Assert.StartsWith("screenshots/20261121/551234/42/match_551234_player_42_gameplay_", key);
 			Assert.EndsWith(".jpg", key);
 		}

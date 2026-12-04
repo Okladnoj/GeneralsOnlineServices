@@ -32,7 +32,7 @@ namespace GenOnlineService.Rest
 		public string Name { get; init; } = "";
 		public MatchFileType Type { get; init; }
 
-		// The public address of the file, left out when its storage key was not recorded
+		// The public address of the file, left out when its storage key was not recorded or its storage has deleted it
 		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
 		public string? Url { get; init; }
 
@@ -133,13 +133,13 @@ namespace GenOnlineService.Rest
 				Build = new BuildIdentity { ExeCrc = entry.exe_crc, IniCrc = entry.ini_crc },
 				StartedAt = ParseTime(entry.time_started),
 				FinishedAt = entry.is_finished ? ParseTime(entry.time_finished) : null,
-				Slots = entry.members.Where(member => member != null).Select(member => SlotOf(member!.Value, tags)).ToArray()
+				Slots = entry.members.Where(member => member != null).Select(member => SlotOf(member!.Value, tags, ParseTime(entry.time_started))).ToArray()
 			};
 		}
 
 		private static DateTime ParseTime(string text) => DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
 
-		private static MatchSlot SlotOf(MatchdataMemberModel member, IReadOnlyDictionary<long, int> tags)
+		private static MatchSlot SlotOf(MatchdataMemberModel member, IReadOnlyDictionary<long, int> tags, DateTime startedAt)
 		{
 			return new MatchSlot
 			{
@@ -171,7 +171,7 @@ namespace GenOnlineService.Rest
 						EMetadataFileType.FILE_TYPE_STATS => MatchFileType.Stats,
 						_ => MatchFileType.Unknown
 					},
-					Url = S3CredentialManager.PublicUrl(file.file_key),
+					Url = S3CredentialManager.PublicUrl(file.file_key, file.file_store, startedAt),
 					Status = file.file_status switch
 					{
 						EMetadataFileStatus.FILE_STATUS_ISSUED => MatchFileStatus.Issued,

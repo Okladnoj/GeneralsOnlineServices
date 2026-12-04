@@ -1782,159 +1782,255 @@ namespace GenOnlineService.Migrations.MySql
                     b.ToTable("matches", (string)null);
                 });
 
-            modelBuilder.Entity("MatchHistoryEntry", b =>
+            modelBuilder.Entity("MatchIdWorker", b =>
                 {
-                    b.Property<long>("MatchId")
-                        .ValueGeneratedOnAdd()
+                    b.Property<int>("WorkerID")
+                        .HasColumnType("int")
+                        .HasColumnName("worker_id");
+
+                    b.Property<long>("Generation")
                         .HasColumnType("bigint")
-                        .HasColumnName("match_id");
+                        .HasColumnName("generation");
 
-                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("MatchId"));
-
-                    b.Property<bool>("AllowObservers")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("allow_observers");
-
-                    b.Property<uint>("ExeCRC")
-                        .HasColumnType("int unsigned")
-                        .HasColumnName("exe_crc");
-
-                    b.Property<bool>("Finished")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("finished");
-
-                    b.Property<uint>("IniCRC")
-                        .HasColumnType("int unsigned")
-                        .HasColumnName("ini_crc");
-
-                    b.Property<bool>("LimitSuperweapons")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("limit_superweapons");
-
-                    b.Property<byte?>("LobbyType")
-                        .HasColumnType("tinyint unsigned")
-                        .HasColumnName("lobby_type");
-
-                    b.Property<string>("MapName")
+                    b.Property<string>("Holder")
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("varchar(128)")
-                        .HasColumnName("map_name");
+                        .HasColumnName("holder");
 
-                    b.Property<bool>("MapOfficial")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("map_official");
-
-                    b.Property<string>("MapPath")
-                        .HasMaxLength(128)
-                        .HasColumnType("varchar(128)")
-                        .HasColumnName("map_path");
-
-                    b.Property<string>("MatchRosterType")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(32)
-                        .HasColumnType("varchar(32)")
-                        .HasDefaultValue("")
-                        .HasColumnName("match_roster_type");
-
-                    b.Property<ushort>("MaxCamHeight")
-                        .HasColumnType("smallint unsigned")
-                        .HasColumnName("max_cam_height");
-
-                    b.Property<string>("MemberSlot0")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_0")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot0"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot1")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_1")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot1"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot2")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_2")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot2"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot3")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_3")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot3"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot4")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_4")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot4"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot5")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_5")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot5"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot6")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_6")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot6"), "utf8mb4");
-
-                    b.Property<string>("MemberSlot7")
-                        .HasColumnType("longtext")
-                        .HasColumnName("member_slot_7")
-                        .UseCollation("utf8mb4_bin");
-
-                    MySqlPropertyBuilderExtensions.HasCharSet(b.Property<string>("MemberSlot7"), "utf8mb4");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("varchar(64)")
-                        .HasColumnName("name");
-
-                    b.Property<long>("Owner")
+                    b.Property<long>("ReservedUntil")
                         .HasColumnType("bigint")
-                        .HasColumnName("owner");
+                        .HasColumnName("reserved_until");
 
-                    b.Property<DateTime>("Started")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("datetime")
-                        .HasColumnName("started")
-                        .HasDefaultValueSql("current_timestamp()");
+                    b.HasKey("WorkerID");
 
-                    b.Property<uint>("StartingCash")
-                        .HasColumnType("int unsigned")
-                        .HasColumnName("starting_cash");
+                    b.ToTable("match_id_workers", (string)null);
 
-                    b.Property<DateTime>("TimeFinished")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("datetime")
-                        .HasColumnName("time_finished")
-                        .HasDefaultValueSql("current_timestamp()");
-
-                    b.Property<bool>("TrackStats")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("track_stats");
-
-                    b.Property<bool>("VanillaTeams")
-                        .HasColumnType("tinyint(1)")
-                        .HasColumnName("vanilla_teams");
-
-                    b.HasKey("MatchId");
-
-                    b.ToTable("match_history", (string)null);
+                    b.HasData(
+                        new
+                        {
+                            WorkerID = 0,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 1,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 2,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 3,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 4,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 5,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 6,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 7,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 8,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 9,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 10,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 11,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 12,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 13,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 14,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 15,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 16,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 17,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 18,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 19,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 20,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 21,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 22,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 23,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 24,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 25,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 26,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 27,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 28,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 29,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 30,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        },
+                        new
+                        {
+                            WorkerID = 31,
+                            Generation = 0L,
+                            Holder = "",
+                            ReservedUntil = 0L
+                        });
                 });
 
             modelBuilder.Entity("MatchPlayer", b =>

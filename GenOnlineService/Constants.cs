@@ -457,24 +457,6 @@ namespace GenOnlineService
 		}
 
 
-		// helpers
-		private static readonly object g_dirtyLobbyRoomsLock = new();
-		private static readonly HashSet<int> g_dirtyLobbyRooms = new();
-
-		public static void QueueLobbyListUpdateForViewers(int networkRoomID)
-		{
-			if (networkRoomID < 0)
-			{
-				return;
-			}
-
-			lock (g_dirtyLobbyRoomsLock)
-			{
-				g_dirtyLobbyRooms.Add(networkRoomID);
-			}
-		}
-
-
 		// Lobby list changes coalesce in LobbyListPublisher and flush from the lobby tick
 		internal static void FlushLobbyListUpdates()
 		{
@@ -1939,9 +1921,36 @@ namespace GenOnlineService
 			return String.Format("{0}/{1}/{2}/{3}/{4}", prefix, matchStartTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture), matchID, userID, fileName);
 		}
 
-		public static string? PublicUrl(string? objectKey)
+		internal const string LegacyStore = "legacy";
+
+		// The old service named its files by the UTC day the lobby was created, which it never stored, so the match start day stands in
+		internal static string LegacyObjectKey(EMetadataFileType fileType, string fileName, long matchID, long userID, DateTime matchStartTime)
 		{
-			IConfigurationSection? section = Program.g_Config?.GetSection("MatchData");
+			string prefix = fileType == EMetadataFileType.FILE_TYPE_REPLAY ? "replays" : "screenshots";
+			return String.Format("{0}/{1}/{2}/{3}/match_{4}/user_{5}/{6}", prefix, matchStartTime.Year, matchStartTime.Month, matchStartTime.Day, matchID, Helpers.ComputeMD5Hash(String.Format("{0}_{1}", matchID, userID)), fileName);
+		}
+
+		public static string? PublicUrl(string? objectKey, string? store = null, DateTime? storedAt = null)
+		{
+			return PublicUrl(Program.g_Config?.GetSection("MatchData"), objectKey, store, storedAt, DateTime.UtcNow);
+		}
+
+		// A store with retention_days deletes its files after that many days, so older files get no link
+		internal static string? PublicUrl(IConfigurationSection? section, string? objectKey, string? store, DateTime? storedAt, DateTime now)
+		{
+			if (store != null)
+			{
+				IConfigurationSection? storeSection = section?.GetSection("stores").GetSection(store);
+				string? storeUrl = storeSection?.GetValue<string>("public_base_url");
+				int? retentionDays = storeSection?.GetValue<int?>("retention_days");
+				if (retentionDays != null && (storedAt == null || storedAt.Value.AddDays(retentionDays.Value) <= now))
+				{
+					return null;
+				}
+
+				return String.IsNullOrEmpty(objectKey) || String.IsNullOrEmpty(storeUrl) ? null : storeUrl.TrimEnd('/') + "/" + objectKey;
+			}
+
 			string? baseUrl = section?.GetValue<string>("s3_public_base_url");
 			if (baseUrl == null)
 			{
@@ -1999,6 +2008,43 @@ namespace GenOnlineService
 			return String.Equals(Program.g_Config?.GetSection("MatchData").GetValue<string>(modeSetting), "post", StringComparison.OrdinalIgnoreCase);
 		}
 
+		public static async Task<UploadTarget?> GetUploadTarget(EMetadataFileType fileType, EScreenshotType screenshotTypeIfScreenshot, UInt64 matchID, Int64 userID, int slotIndex, DateTime matchStartTime, string modeSetting = "upload_mode")
+		{
+			if (!UsesPostForms(modeSetting))
+			{
+				string? url = await GetPresignedURL(fileType, screenshotTypeIfScreenshot, matchID, userID, slotIndex, matchStartTime);
+				return url == null ? null : new UploadTarget(url);
+			}
+
+			if (!s_uploadsEnabled || m_s3client == null)
+			{
+				return null;
+			}
+
+			(string FileName, string ContentType)? file = Describe(fileType, screenshotTypeIfScreenshot, matchID, userID);
+			if (file == null)
+			{
+				return null;
+			}
+
+			GetS3Config(out int TTL, out string access_key, out string secret_key, out string bucket_name, out string client_endpoint);
+			IConfigurationSection section = Program.g_Config!.GetSection("MatchData");
+			string region = section.GetValue<string>("s3_region") ?? throw new Exception("s3_region missing in config");
+			long maxBytes = section.GetValue<long?>("s3_max_upload_bytes") ?? 8L * 1024 * 1024;
+
+			string objectKey = ObjectKey(fileType, file.Value.FileName, matchID, userID, matchStartTime);
+			S3PostForm form = S3PostPolicy.Create(client_endpoint, bucket_name, region, access_key, secret_key, objectKey, file.Value.ContentType,
+				1, maxBytes, DateTime.UtcNow, TimeSpan.FromMinutes(TTL), section.GetValue<string>("s3_object_acl"));
+
+			using var scope = ServiceLocator.Services.CreateScope();
+			var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+			await using var db = await factory.CreateDbContextAsync();
+			await Database.MatchHistory.AttachMatchHistoryMetadata(db, matchID, slotIndex, file.Value.FileName, objectKey, fileType, form.ExpiresAt);
+			MatchFileUploads.Track((long)matchID, slotIndex, objectKey, form.ExpiresAt);
+
+			return new UploadTarget(form.Url, form.Fields.ToDictionary(f => f.Key, f => f.Value));
+		}
+
 		public static async Task<string?> GetPresignedURL(EMetadataFileType fileType, EScreenshotType screenshotTypeIfScreenshot, UInt64 matchID, Int64 userID, int slotIndex, DateTime matchStartTime)
 		{
 			if (!s_uploadsEnabled || m_s3client == null)
@@ -2008,7 +2054,6 @@ namespace GenOnlineService
 
 			GetS3Config(out int TTL, out string access_key, out string secret_key, out string bucket_name, out string client_endpoint);
 			TimeSpan expiresIn = TimeSpan.FromMinutes(TTL);
-			string strFileName = null;
 
 			(string FileName, string ContentType)? file = Describe(fileType, screenshotTypeIfScreenshot, matchID, userID);
 			if (file == null)
@@ -2032,7 +2077,8 @@ namespace GenOnlineService
 			var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
 			await using var db = await factory.CreateDbContextAsync();
 
-			await Database.MatchHistory.AttachMatchHistoryMetadata(db, matchID, slotIndex, strFileName, fileType);
+			await Database.MatchHistory.AttachMatchHistoryMetadata(db, matchID, slotIndex, file.Value.FileName, objectKey, fileType, request.Expires!.Value);
+			MatchFileUploads.Track((long)matchID, slotIndex, objectKey, request.Expires!.Value);
 
 			return await m_s3client.GetPreSignedURLAsync(request);
 		}
@@ -2436,11 +2482,6 @@ namespace GenOnlineService
 
 	}
 
-	public class WebSocketMessage_Probe : WebSocketMessage
-	{
-		public string url { get; set; } = String.Empty;
-	}
-
 	public abstract class WebSocketMessage
 	{
 		public int msg_id { get; set; }
@@ -2479,10 +2520,6 @@ namespace GenOnlineService
 	{
 		public Int64 lobby_id { get; set; }
 		public Int64 user_id { get; set; }
-	}
-
-	public class WebSocketMessage_CurrentLobbyUpdate : WebSocketMessage
-	{
 	}
 
 	public class WebSocketMessage_MatchmakerJoinLobby : WebSocketMessage

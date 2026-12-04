@@ -89,7 +89,6 @@ public static class DbHelpers
 public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
-	public DbSet<MatchHistoryEntry> MatchHistory => Set<MatchHistoryEntry>();
 	public DbSet<UserStatsEntry> UserStats => Set<UserStatsEntry>();
 	public DbSet<UserUsernameHistory> UserUsernameHistory => Set<UserUsernameHistory>();
 	public DbSet<UserIdentity> Identities => Set<UserIdentity>();
@@ -123,6 +122,7 @@ public abstract partial class AppDbContext : DbContext
 
 	public DbSet<ConnectionReport> ConnectionReports => Set<ConnectionReport>();
 	public DbSet<LobbyIdCounter> LobbyIdCounters => Set<LobbyIdCounter>();
+	public DbSet<MatchIdWorker> MatchIdWorkers => Set<MatchIdWorker>();
 	public DbSet<GameSessionRow> GameSessions => Set<GameSessionRow>();
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
@@ -212,7 +212,6 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());
 		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
-		modelBuilder.ApplyConfiguration(new MatchHistoryConfiguration());
 		modelBuilder.ApplyConfiguration(new UserStatsConfiguration());
 		if (this is MySqlAppDbContext)
 		{
@@ -248,6 +247,7 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ChatGroupMemberConfiguration());
 		modelBuilder.ApplyConfiguration(new ConnectionReportConfiguration());
 		modelBuilder.ApplyConfiguration(new LobbyIdCounterConfiguration());
+		modelBuilder.ApplyConfiguration(new MatchIdWorkerConfiguration());
 		modelBuilder.ApplyConfiguration(new GameSessionRowConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerPreferenceConfiguration());

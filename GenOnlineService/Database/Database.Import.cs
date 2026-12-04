@@ -494,6 +494,20 @@ namespace Database
 			return new DateTime(value.Ticks - (value.Ticks % 10), DateTimeKind.Utc);
 		}
 
+		// Old files stay in the old bucket, so each gets the key the old service gave it and the legacy store
+		internal static List<MemberMetadataModel> LegacyFiles(List<MemberMetadataModel>? files, long matchId, long userId, DateTime started)
+		{
+			return (files ?? new List<MemberMetadataModel>()).Select(file =>
+			{
+				if (!String.IsNullOrEmpty(file.file_name) && userId > 0)
+				{
+					file.file_key = S3CredentialManager.LegacyObjectKey(file.file_type, file.file_name, matchId, userId, started);
+					file.file_store = S3CredentialManager.LegacyStore;
+				}
+				return file;
+			}).ToList();
+		}
+
 		private sealed class Run
 		{
 			private readonly MySqlConnection _source;
@@ -1051,7 +1065,7 @@ namespace Database
 							total_money = member.total_money,
 							desynced = member.desynced,
 							duration = member.duration,
-							metadata = member.metadata ?? new List<MemberMetadataModel>()
+							metadata = LegacyFiles(member.metadata, id, member.user_id, started)
 						};
 
 						// A finished non-observer without a win lost; unfinished matches have no result yet

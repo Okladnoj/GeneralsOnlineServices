@@ -19,141 +19,10 @@
 using GenOnlineService;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using System;
-using System.Collections.Generic;
-using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading.Tasks;
-
-public class MatchHistoryEntry
-{
-	public long MatchId { get; set; }
-	public long Owner { get; set; }
-	public string Name { get; set; } = string.Empty;
-	public bool Finished { get; set; }
-	public DateTime Started { get; set; }
-	public DateTime TimeFinished { get; set; }
-	public string MapName { get; set; } = string.Empty;
-	public bool MapOfficial { get; set; }
-	public string MatchRosterType { get; set; } = string.Empty;
-	public ELobbyType? LobbyType { get; set; } = null;
-	public bool VanillaTeams { get; set; }
-	public uint StartingCash { get; set; }
-	public bool LimitSuperweapons { get; set; }
-	public bool TrackStats { get; set; }
-	public bool AllowObservers { get; set; }
-	public ushort MaxCamHeight { get; set; }
-	public uint ExeCRC { get; set; }
-	public uint IniCRC { get; set; }
-	public string? MapPath { get; set; }
-	// JSON slots
-	public string? MemberSlot0 { get; set; }
-	public string? MemberSlot1 { get; set; }
-	public string? MemberSlot2 { get; set; }
-	public string? MemberSlot3 { get; set; }
-	public string? MemberSlot4 { get; set; }
-	public string? MemberSlot5 { get; set; }
-	public string? MemberSlot6 { get; set; }
-	public string? MemberSlot7 { get; set; }
-}
-
-public class MatchHistoryConfiguration : IEntityTypeConfiguration<MatchHistoryEntry>
-{
-	public void Configure(EntityTypeBuilder<MatchHistoryEntry> entity)
-	{
-		entity.ToTable("match_history");
-
-		entity.HasKey(e => e.MatchId);
-
-		entity.Property(e => e.MatchId)
-			.HasColumnName("match_id")
-			.ValueGeneratedOnAdd();
-
-		entity.Property(e => e.Owner)
-			.HasColumnName("owner");
-
-		entity.Property(e => e.Name)
-			.HasColumnName("name")
-			.HasMaxLength(64)
-			.IsRequired();
-
-		entity.Property(e => e.Finished)
-			.HasColumnName("finished");
-
-		entity.Property(e => e.Started)
-			.HasColumnName("started")
-			.HasColumnType("datetime")
-			.HasDefaultValueSql("current_timestamp()");
-
-		entity.Property(e => e.TimeFinished)
-			.HasColumnName("time_finished")
-			.HasColumnType("datetime")
-			.HasDefaultValueSql("current_timestamp()");
-
-		entity.Property(e => e.MapName)
-			.HasColumnName("map_name")
-			.HasMaxLength(128)
-			.IsRequired();
-
-		entity.Property(e => e.MapOfficial)
-			.HasColumnName("map_official");
-
-		entity.Property(e => e.MatchRosterType)
-			.HasColumnName("match_roster_type")
-			.HasMaxLength(32)
-			.HasDefaultValue("");
-
-		entity.Property(e => e.LobbyType)
-			.HasColumnName("lobby_type")
-			.HasConversion<byte?>()
-			.HasColumnType("tinyint unsigned");
-
-		entity.Property(e => e.VanillaTeams)
-			.HasColumnName("vanilla_teams");
-
-		entity.Property(e => e.StartingCash)
-			.HasColumnName("starting_cash")
-			.HasColumnType("int unsigned");
-
-		entity.Property(e => e.LimitSuperweapons)
-			.HasColumnName("limit_superweapons");
-
-		entity.Property(e => e.TrackStats)
-			.HasColumnName("track_stats");
-
-		entity.Property(e => e.AllowObservers)
-			.HasColumnName("allow_observers");
-
-		entity.Property(e => e.MaxCamHeight)
-			.HasColumnName("max_cam_height")
-			.HasColumnType("smallint unsigned");
-
-		entity.Property(e => e.ExeCRC)
-			.HasColumnName("exe_crc")
-			.HasColumnType("int unsigned");
-
-		entity.Property(e => e.IniCRC)
-			.HasColumnName("ini_crc")
-			.HasColumnType("int unsigned");
-
-		entity.Property(e => e.MapPath)
-			.HasColumnName("map_path")
-			.HasMaxLength(128);
-
-		// JSON columns
-		for (int i = 0; i < 8; i++)
-		{
-			entity.Property<string?>($"MemberSlot{i}")
-				.HasColumnName($"member_slot_{i}")
-				.HasColumnType("longtext")
-				.HasCharSet("utf8mb4")
-				.HasCollation("utf8mb4_bin");
-		}
-	}
-}
 
 public static class MatchResults
 {
@@ -458,6 +327,9 @@ namespace GenOnlineService
 		// The object key in the storage bucket, absent for files stored before keys were recorded
 		public string? file_key { get; set; }
 
+		// The storage the file lives in, absent for the bucket the service uploads to
+		public string? file_store { get; set; }
+
 		// Absent for files stored before statuses were recorded
 		public EMetadataFileStatus? file_status { get; set; }
 
@@ -527,35 +399,6 @@ namespace Database
 	// TODO_EFCORE: Consider moving to zero-serialization model
 	public static class MatchHistory
 	{
-		private static readonly Expression<Func<MatchHistoryEntry, string?>>[] _slotSelectors =
-	{
-			m => m.MemberSlot0,
-			m => m.MemberSlot1,
-			m => m.MemberSlot2,
-			m => m.MemberSlot3,
-			m => m.MemberSlot4,
-			m => m.MemberSlot5,
-			m => m.MemberSlot6,
-			m => m.MemberSlot7
-		};
-
-
-
-
-		private static async Task<string?> _getMemberSlot(
-			AppDbContext db,
-			long matchId,
-			int slotIndex,
-			CancellationToken cancellationToken = default)
-		{
-			if (slotIndex < 0 || slotIndex > 7)
-				return null;
-
-			return await db.MatchHistory
-				.Where(m => m.MatchId == matchId)
-				.Select(_slotSelectors[slotIndex])
-				.FirstOrDefaultAsync(cancellationToken);
-		}
 		private static readonly ILogger s_log = AppLog.For(typeof(MatchHistory));
 
 		private const int SlotCount = 8;
@@ -830,6 +673,106 @@ namespace Database
 			EPlayerType.SLOT_BRUTAL_AI => "Brutal AI",
 			_ => String.Empty
 		};
+
+		// The id comes from the match id generator (MatchIds.cs), 0 means no match history was written
+		public static async Task<ulong> CreatePlaceholderMatchHistory(
+			AppDbContext db,
+			GenOnlineService.Lobby lobby,
+			MatchIdGenerator matchIds)
+		{
+			if (lobby == null)
+				return 0;
+
+			try
+			{
+				DateTime now = DateTime.UtcNow;
+				var match = new Match
+				{
+					Id = await matchIds.NextAsync(),
+					StartedAt = now,
+					OwnerUserId = lobby.Owner > 0 ? lobby.Owner : null,
+					Name = TextSanitizer.Clean(lobby.Name, Match.NameMaxLength),
+					MapName = TextSanitizer.Clean(lobby.MapName, Match.MapNameMaxLength),
+					MapPath = TextSanitizer.Clean(lobby.MapPath, Match.MapPathMaxLength),
+					IsOfficialMap = lobby.IsMapOfficial,
+					LobbyType = lobby.LobbyType,
+					VanillaTeams = lobby.IsVanillaTeamsOnly,
+					StartingCash = lobby.StartingCash,
+					LimitSuperweapons = lobby.IsLimitSuperweapons,
+					TrackStats = lobby.IsTrackingStats,
+					AllowObservers = lobby.AllowObservers,
+					MaxCamHeight = lobby.MaximumCameraHeight,
+					Game = StoredGameOf(lobby.Game),
+					ExeCrc = lobby.ExeCRC,
+					IniCrc = lobby.IniCRC,
+					HasAi = lobby.IsBotOpponent || lobby.Members.Any(m => IsAi(m.SlotState))
+				};
+
+				Dictionary<int, int> playersPerTeam = new();
+
+				// an event the retention already purged would fail the whole insert
+				Dictionary<long, long> startedEvents = new();
+				foreach (var member in lobby.Members.Where(m => m.UserID > 0))
+				{
+					if (GenOnlineService.WebSocketManager.GetSessionFromUser(member.UserID, EUserSessionType.GameClient)?.SessionEventID is long eventID)
+					{
+						startedEvents[member.UserID] = eventID;
+					}
+				}
+				List<long> eventIDs = startedEvents.Values.ToList();
+				HashSet<long> existingEvents = (await db.SessionEvents.AsNoTracking().Where(e => eventIDs.Contains(e.ID)).Select(e => e.ID).ToListAsync()).ToHashSet();
+
+				foreach (var member in lobby.Members)
+				{
+					if (member.SlotState == EPlayerType.SLOT_OPEN ||
+						member.SlotState == EPlayerType.SLOT_CLOSED)
+						continue;
+
+					var details = new MatchPlayerDetails
+					{
+						display_name = IsAi(member.SlotState) ? AiName(member.SlotState) : member.DisplayName,
+						slot_state = member.SlotState,
+						startpos = member.StartingPosition
+					};
+
+					match.Players.Add(new MatchPlayer
+					{
+						Slot = (short)member.SlotIndex,
+						UserId = member.UserID > 0 ? member.UserID : null,
+						Team = (short)member.Team,
+						Side = member.Side,
+						Color = member.Color,
+						Details = WriteDetails(details),
+						SessionEventId = startedEvents.TryGetValue(member.UserID, out long started) && existingEvents.Contains(started) ? started : null
+					});
+
+					// Observers still have PLAYERTEMPLATE_RANDOM (-2) at match start and are not active players
+					if (member.Side != -2)
+					{
+						playersPerTeam[member.Team] = playersPerTeam.GetValueOrDefault(member.Team, 0) + 1;
+					}
+				}
+
+				match.RosterType = ComputeRosterType(playersPerTeam);
+
+				db.Matches.Add(match);
+				await db.SaveChangesAsync();
+
+				ulong id = (ulong)match.Id;
+				await lobby.SetMatchID(id);
+
+				return id;
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "CreatePlaceholderMatchHistory failed");
+				return 0;
+			}
+			finally
+			{
+				db.ChangeTracker.Clear();
+			}
+		}
 
 		/// <summary>
 		/// The slots allowed to win the timestamp fallback below. A player who reported won=false has
@@ -1582,69 +1525,6 @@ namespace Database
 				.ToListAsync(cancellationToken);
 
 			return ToEntry(match, players);
-		}
-
-		// METADATA
-		private static Action<Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<MatchHistoryEntry>>
-	BuildSlotSetter(int slotIndex, string updatedJson)
-		{
-			return slotIndex switch
-			{
-				0 => s => s.SetProperty(m => m.MemberSlot0, updatedJson),
-				1 => s => s.SetProperty(m => m.MemberSlot1, updatedJson),
-				2 => s => s.SetProperty(m => m.MemberSlot2, updatedJson),
-				3 => s => s.SetProperty(m => m.MemberSlot3, updatedJson),
-				4 => s => s.SetProperty(m => m.MemberSlot4, updatedJson),
-				5 => s => s.SetProperty(m => m.MemberSlot5, updatedJson),
-				6 => s => s.SetProperty(m => m.MemberSlot6, updatedJson),
-				7 => s => s.SetProperty(m => m.MemberSlot7, updatedJson),
-				_ => throw new ArgumentOutOfRangeException(nameof(slotIndex))
-			};
-		}
-
-
-		public static async Task AttachMatchHistoryMetadata(
-	AppDbContext db,
-	ulong matchId,
-	int slotIndex,
-	string fileName,
-	EMetadataFileType fileType)
-		{
-			if (matchId == 0 || slotIndex < 0 || slotIndex > 7)
-				return;
-
-			// 1. Load JSON for this slot
-			string? json = await _getMemberSlot(db, (long)matchId, slotIndex);
-			if (string.IsNullOrEmpty(json))
-				return;
-
-			// 2. Deserialize
-			MatchdataMemberModel? modelN = JsonSerializer.Deserialize<MatchdataMemberModel?>(json);
-			if (modelN == null)
-				return;
-
-			MatchdataMemberModel model = modelN.Value;
-
-			// 3. Ensure metadata list exists
-			model.metadata ??= new List<MemberMetadataModel>();
-
-			// 4. Append metadata entry
-			model.metadata.Add(new MemberMetadataModel
-			{
-				file_name = fileName,
-				file_type = (EMetadataFileType)fileType
-			});
-
-			// 5. Serialize back
-			string updatedJson = JsonSerializer.Serialize(model);
-
-			// 6. Build setter expression
-			var setter = BuildSlotSetter(slotIndex, updatedJson);
-
-			// 7. Execute update (single SQL UPDATE)
-			await db.MatchHistory
-				.Where(m => m.MatchId == (long)matchId)
-				.ExecuteUpdateAsync(setter);
 		}
 
 		public static async Task AttachMatchHistoryMetadata(
