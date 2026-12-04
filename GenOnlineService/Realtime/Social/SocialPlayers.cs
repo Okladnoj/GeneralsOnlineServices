@@ -28,5 +28,51 @@ namespace GenOnlineService.Realtime
 	{
 		// longer than a name and its tag, an id or any text a person has a reason to type
 		public const int MaxTextLength = 64;
+
+		public static async Task<long?> FindAsync(AppDbContext db, string? text)
+		{
+			text = text?.Trim();
+			if (String.IsNullOrEmpty(text) || text.Length > MaxTextLength)
+			{
+				return null;
+			}
+
+			if (text.All(Char.IsAsciiDigit))
+			{
+				return Int64.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id > 0 ? id : null;
+			}
+
+			int hash = text.LastIndexOf('#');
+			if (hash <= 0 || hash == text.Length - 1)
+			{
+				return null;
+			}
+
+			ReadOnlySpan<char> digits = text.AsSpan(hash + 1);
+			if (digits.Length > 4 || digits.ContainsAnyExceptInRange('0', '9'))
+			{
+				return null;
+			}
+
+			string name = text.Substring(0, hash).Trim();
+			string key;
+			try
+			{
+				key = NameKey.Of(name);
+			}
+			catch (ArgumentException)
+			{
+				// text that is no name at all (a lone surrogate)
+				return null;
+			}
+			if (key.Length == 0 || key.Length > NameKey.MaxLength)
+			{
+				return null;
+			}
+
+			int tag = Int32.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture);
+			long found = await db.Users.AsNoTracking().Where(u => u.NameKey == key && u.NameTag == tag).Select(u => u.ID).FirstOrDefaultAsync();
+			return found > 0 ? found : null;
+		}
 	}
 }

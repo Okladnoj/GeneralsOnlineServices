@@ -91,6 +91,12 @@ namespace GenOnlineService.Identity
 		// Add and block share one limit per account.
 		private bool SocialTryConsume(User user) => m_socialLimiter.TryConsume(("social:user:" + user.ID.ToString(CultureInfo.InvariantCulture), AccountSocialLimiter.PerAccount));
 
+		private async Task<long?> FindPlayer(string? text)
+		{
+			await using AppDbContext db = await Db.CreateDbContextAsync();
+			return await SocialPlayers.FindAsync(db, text);
+		}
+
 		// A refused action is told as a page that changed, except a full friends list.
 		private static async Task<string> SocialRow(string? id, Func<long, Task<Result<Empty>>> act, string done, string refused = "gone")
 		{
@@ -107,6 +113,26 @@ namespace GenOnlineService.Identity
 
 		private string RequestMeta(string textKey, DateTime? at)
 			=> WebUtility.HtmlEncode(T(textKey)) + (at is DateTime day && day > DateTime.UnixEpoch ? " · " + WebUtility.HtmlEncode(Day(day)) : String.Empty);
+
+		[HttpPost("~" + FriendsPath + "/add")]
+		public Task<IActionResult> FriendsAdd([FromForm(Name = PlayerField)] string? player) => SocialPost(FriendsPath, async user =>
+		{
+			if (!SocialTryConsume(user))
+			{
+				return "toomany";
+			}
+			long? target = await FindPlayer(player);
+			if (target == null)
+			{
+				return "neutral";
+			}
+			if (target == user.ID)
+			{
+				return "self";
+			}
+			Result<Empty> result = await SocialActions.SendFriendRequestAsync(Db, user.ID, target.Value);
+			return result.Ok ? "sent" : result.Code == ErrorCodes.SocialFriendListFull ? "full" : "neutral";
+		});
 
 		[HttpPost("~" + FriendsPath + "/accept")]
 		public Task<IActionResult> FriendsAccept([FromForm(Name = UserField)] string? id) => SocialPost(FriendsPath, user => SocialRow(id, target => SocialActions.AcceptFriendRequestAsync(Db, user.ID, target), "accepted"));
@@ -140,6 +166,25 @@ namespace GenOnlineService.Identity
 			};
 			return PortalLook.Presence(T(key), online: true);
 		}
+
+		[HttpPost("~" + BlockedPath + "/add")]
+		public Task<IActionResult> BlockedAdd([FromForm(Name = PlayerField)] string? player) => SocialPost(BlockedPath, async user =>
+		{
+			if (!SocialTryConsume(user))
+			{
+				return "toomany";
+			}
+			long? target = await FindPlayer(player);
+			if (target == null)
+			{
+				return "neutral";
+			}
+			if (target == user.ID)
+			{
+				return "self";
+			}
+			return (await SocialActions.BlockAsync(Db, user.ID, target.Value)).Ok ? "blocked" : "neutral";
+		});
 
 		[HttpPost("~" + BlockedPath + "/remove")]
 		public Task<IActionResult> BlockedRemove([FromForm(Name = UserField)] string? id) => SocialPost(BlockedPath, user => SocialRow(id, target => SocialActions.UnblockAsync(Db, user.ID, target), "unblocked"));

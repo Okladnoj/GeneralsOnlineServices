@@ -582,6 +582,7 @@ namespace GenOnlineService
 		{
 			IReadOnlyList<string>? transportsA = TransportsOf(a);
 			IReadOnlyList<string>? transportsB = TransportsOf(b);
+			m_PeerPairs.Restart(a.UserID, b.UserID, advance, ConnectionOrder.SharedTransport(transportsA, transportsB, LinkedAccountProviderNames()) != null, NowMs);
 			MarkLiveDirty();
 		}
 

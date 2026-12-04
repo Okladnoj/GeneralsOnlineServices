@@ -54,6 +54,17 @@ namespace GenOnlineService.Identity
 		// "Deleted" plus six digits: never a chosen name, spread over many names so tags never run out
 		public static string TombstoneName() => "Deleted" + Random.Shared.Next(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
 
+		private static readonly string s_tombstoneKey = Names.NameKey.Of("Deleted");
+		private static readonly HashSet<string> s_digitKeys = Enumerable.Range(0, 10).Select(d => Names.NameKey.Of(d.ToString(CultureInfo.InvariantCulture))).ToHashSet(StringComparer.Ordinal);
+
+		// Look-alikes of TombstoneName (De1eted, OOOOOO) that no live player may take
+		public static bool IsTombstoneShaped(string name)
+		{
+			return name.Length == 13
+				&& String.Equals(Names.NameKey.Of(name.Substring(0, 7)), s_tombstoneKey, StringComparison.Ordinal)
+				&& name.Substring(7).All(c => s_digitKeys.Contains(Names.NameKey.Of(c.ToString())));
+		}
+
 		private static async Task<int> RemoveNameFromMatches(AppDbContext db, Int64 userID, CancellationToken cancellationToken)
 		{
 			var rows = await db.MatchPlayers.AsNoTracking()

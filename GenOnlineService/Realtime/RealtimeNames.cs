@@ -21,11 +21,74 @@ namespace GenOnlineService.Realtime
 	// A player's own rename or a staff rename reaches everyone who can see the user
 	public static class RealtimeNames
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(RealtimeNames));
+
+		// their own connections, channels, lobby and friends, as disjoint groups so nobody hears it twice
+		public static IReadOnlyList<string> Audience(Int64 userID)
+		{
+			List<UserSession> own = WebSocketManager.GetAllDataFromUser(userID);
+			HashSet<Int16> channels = own.Where(s => s.networkRoomID >= 0).Select(s => s.networkRoomID).ToHashSet();
+			HashSet<Int64> lobbies = own.Where(s => s.currentLobbyID != -1).Select(s => s.currentLobbyID).ToHashSet();
+
+			// the user and their friends hear it on every connection and every copy
+			HashSet<Int64> wholeUsers = SocialState.Snapshot(userID, c => c.Friends).ToHashSet();
+			wholeUsers.Add(userID);
+			HashSet<string> groups = new(wholeUsers.Select(RealtimeGroups.User), StringComparer.Ordinal);
+			return groups.ToArray();
+		}
+
+		public static void Publish(IEnumerable<NameChange> changes)
+		{
+			foreach (NameChange change in changes)
+			{
+				RealtimeOut.Fire(PublishOne(change));
+			}
+		}
 
 		// A player joined or left a clan, or the tag of their clan changed: the member refreshes for everyone who sees the name
 		public static void PublishClan(Int64 userID, ClanRef? clan)
 		{
 			ClanDirectory.Set(userID, clan);
+			RefreshMember(userID);
+		}
+
+		// Sends the member of a player of this copy to everyone who sees the name
+		public static void RefreshMember(Int64 userID)
+		{
+			SharedUserData? online = WebSocketManager.GetSharedDataForUser(userID);
+			if (online != null)
+			{
+				RealtimeOut.Fire(PublishOne(new NameChange(userID, online.m_strDisplayName, online.m_NameTag, online.m_strDisplayName, online.m_NameTag)));
+			}
+		}
+
+		public static async Task PublishOne(NameChange change)
+		{
+			// a user with no session on this copy only changes the stored name, sessions read it when they open
+			SharedUserData? online = WebSocketManager.GetSharedDataForUser(change.UserID);
+			if (online != null)
+			{
+				online.m_strDisplayName = change.NewName;
+				online.m_NameTag = change.NewTag;
+			}
+
+			try
+			{
+				IRealtimeClient audience = RealtimeOut.Groups(Audience(change.UserID));
+				foreach (UserSession session in WebSocketManager.GetAllDataFromUser(change.UserID))
+				{
+					await audience.MemberUpdate(new MemberUpdateEvent { Member = RealtimeMembers.Of(session) });
+				}
+
+				if (change.NameChanged)
+				{
+					await audience.Notice(new NoticeEvent { Code = ErrorCodes.NameChanged, Params = new { UserId = change.UserID, OldName = change.OldName, NewName = change.NewName } });
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "Could not announce the new name of user {UserId}", change.UserID);
+			}
 		}
 	}
 }

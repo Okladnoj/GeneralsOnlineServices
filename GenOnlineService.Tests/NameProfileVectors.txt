@@ -1,0 +1,47 @@
+# Golden vectors for the name and clan tag character profile (NameProfileTests)
+# Columns: input code points, kind (name or tag), result (ok or refused), label.
+# A name is also checked for its 3 to 16 length, a tag for its 2 to 5 length. Unicode 16.0.0 data.
+0042 006F 0062	name	ok	ASCII name
+0042 006F 0062 0020 0053 006D 0069 0074 0068	name	ok	inner single space
+0042 006F 0062 0020 0020 0053 006D 0069 0074 0068	name	refused	two spaces in a row
+005B 0047 004F 005D 0020 0042 006F 0062	name	ok	square brackets and a space
+0078 002D 0053 006E 0069 0070 0065 0072 005F 0031 002E 0030 0027	name	ok	hyphen underscore dot and apostrophe
+007B 0061 007D 0028 0062 0029	name	ok	curly and round brackets
+0042 006F 0062 0040 0068 006F 006D 0065	name	refused	at sign
+0042 006F 0062 003A 0031 0032 0033	name	refused	colon
+0042 006F 0062 0023 0031 0032 0033	name	refused	hash
+0042 006F 0200B 0062	name	refused	U+200B zero width space
+0042 006F 202E 0062	name	refused	U+202E right to left override
+0042 006F 0301 0062 0062	name	refused	combining acute accent
+0042 006F 0062 1F600	name	refused	emoji outside the BMP
+0042 006F 0062 263A	name	refused	BMP emoji symbol
+0639 0644 064A 0639 0644 064A	name	refused	Arabic
+0411 043E 0440 0438 0441	name	ok	Cyrillic only
+039D 03AF 03BA 03BF 03C2	name	ok	Greek only
+0042 006F 0062 039D 03AF 03BA 03BF 03C2	name	refused	Latin and Greek
+0070 0430 0079 0070 0430 006C	name	refused	Latin with Cyrillic look-alikes
+0411 043E 0440 0438 0441 039D 03AF 03BA 03BF 03C2	name	refused	Cyrillic and Greek
+0531 0580 0561 0574	name	ok	Armenian
+10D2 10D8 10DD 10E0 10D2 10D8	name	ok	Georgian
+5C71 7530 592A 90CE	name	refused	Han until a client render test
+3084 307E 3060 3055 3093	name	refused	Hiragana until a client render test
+30E4 30DE 30C0 30B5 30F3	name	refused	Katakana until a client render test
+D55C ADF8 B9AC	name	refused	Hangul until a client render test
+0031 0032 0033 0034 0035	name	ok	digits only
+004A 006F 0073 00E9	name	ok	precomposed accent in NFC
+004A 006F 0073 0065 0301	name	refused	the same accent decomposed
+0042 006F 0062 0009 0042	name	refused	tab
+0041 0042 0043	tag	ok	ASCII tag
+0041 0062 0033 0064 0045	tag	ok	mixed case and digit
+0391 0392 0393	tag	ok	Greek tag
+0410 0412 0421	tag	ok	Cyrillic tag
+0041 0411	tag	refused	Latin and Cyrillic tag
+0041 0042 002D	tag	refused	hyphen
+0041 0020 0042	tag	refused	space
+0041 0042 200B	tag	refused	U+200B zero width space
+5C71 7530	tag	refused	Han tag
+0041 0301	tag	refused	combining mark
+0041 1F600	tag	refused	emoji
+0041 0042 005B	tag	refused	bracket
+0410 0391	tag	refused	Cyrillic and Greek tag
+0042 006F 0062 0531 0580 0561 0574	name	ok	Latin and Armenian

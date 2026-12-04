@@ -49,6 +49,8 @@ namespace GenOnlineService.Identity
 				return LocalRedirect(WelcomeUrl(AccountPath));
 			}
 
+			Realtime.Result<Realtime.Empty> result = await m_names.RenameSelfAsync(user.ID, displayName);
+
 			// the sign-in cookie carries the name, so it is reissued
 			User? renamedUser = await m_users.FindByIdAsync(user.ID.ToString(CultureInfo.InvariantCulture));
 			if (renamedUser != null)

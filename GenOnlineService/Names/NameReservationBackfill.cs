@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.EntityFrameworkCore;
 
 namespace GenOnlineService.Names
 {
@@ -29,6 +30,8 @@ namespace GenOnlineService.Names
 
 		// Lost: claims another user's claim beat. Skipped: rows the running service reserved for someone else while this ran
 		public sealed record Outcome(int Added, int Removed, int Lost, int Skipped);
+
+		private sealed record Claim(Int64 UserID, string Name, bool Current, DateTime HeldAt);
 
 		public static Task<Outcome> Run(AppDbContext db, CancellationToken cancellationToken = default) => Run(db, DefaultBatchSize, null, cancellationToken);
 

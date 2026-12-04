@@ -18,6 +18,22 @@
 
 using System.Globalization;
 
+public sealed record NameChange(Int64 UserID, string OldName, int OldTag, string NewName, int NewTag)
+{
+	public bool NameChanged => !String.Equals(OldName, NewName, StringComparison.Ordinal);
+}
+
+public enum LocalRenameOutcome
+{
+	Unchanged,
+	NotFound,
+	Taken
+}
+
+public sealed class NameTagsExhaustedException : Exception
+{
+}
+
 namespace Database
 {
 	// name is not unique, name#tag is. Tags follow the name (NameTags) and every pair a player held stays reserved (name_reservations).
@@ -46,5 +62,8 @@ namespace Database
 
 		// neutral name of an account that still owes a chosen one, "Player" and six digits, so pending accounts spread over many names
 		public static string Placeholder() => "Player" + Random.Shared.Next(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+
+		public static bool IsPlaceholderShaped(string name)
+			=> name.Length == 12 && name.StartsWith("Player", StringComparison.OrdinalIgnoreCase) && name.AsSpan(6).IndexOfAnyExceptInRange('0', '9') < 0;
 	}
 }

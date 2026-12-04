@@ -1016,6 +1016,28 @@ namespace GenOnlineService.Migrations.MySql
                     b.ToTable("leaderboard_yearly", (string)null);
                 });
 
+            modelBuilder.Entity("LobbyIdCounter", b =>
+                {
+                    b.Property<int>("ID")
+                        .HasColumnType("int")
+                        .HasColumnName("id");
+
+                    b.Property<long>("NextID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("next_id");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("lobby_ids", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            ID = 1,
+                            NextID = 1L
+                        });
+                });
+
             modelBuilder.Entity("Machine", b =>
                 {
                     b.Property<long>("ID")

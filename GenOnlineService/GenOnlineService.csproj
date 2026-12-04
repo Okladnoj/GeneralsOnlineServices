@@ -18,6 +18,14 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- The UTS #39 confusables table behind the look-alike key of display names (NameKey) -->
+		<EmbeddedResource Include="Resources\confusables.txt" LogicalName="GenOnlineService.Resources.confusables.txt" />
+		<!-- Unicode 16.0.0 data behind the character profile of names and clan tags (NameProfile), unchanged -->
+		<EmbeddedResource Include="Resources\IdentifierStatus.txt" LogicalName="GenOnlineService.Resources.IdentifierStatus.txt" />
+		<EmbeddedResource Include="Resources\Scripts.txt" LogicalName="GenOnlineService.Resources.Scripts.txt" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<!-- Lets the tests drive a lobby through its internal membership calls -->
 		<InternalsVisibleTo Include="GenOnlineService.Tests" />
 	</ItemGroup>

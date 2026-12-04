@@ -51,6 +51,11 @@ namespace GenOnlineService.Realtime
 			{
 				return Result.Fail(ErrorCodes.NameWhitespace);
 			}
+			// existing names keep working, the profile applies when a name is chosen or changed
+			if (!Names.NameProfile.IsValidName(name))
+			{
+				return Result.Fail(ErrorCodes.NameInvalidCharacters);
+			}
 			if (s_dedupeSuffix.IsMatch(name))
 			{
 				return Result.Fail(ErrorCodes.NameInvalidCharacters);

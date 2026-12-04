@@ -45,6 +45,20 @@ namespace GenOnlineService.Api
 			m_accounts = accounts;
 		}
 
+		[EndpointSummary("Changes the display name of the caller.")]
+		[ProducesResponseType(StatusCodes.Status204NoContent)]
+		[ApiRequestBody(typeof(UpdateMeRequest))]
+		[HttpPatch("~/api/v1/me")]
+		public async Task<IActionResult> UpdateMe()
+		{
+			(UpdateMeRequest? body, Failure? malformed) = await ReadBodyAsync<UpdateMeRequest>();
+			if (malformed != null)
+			{
+				return ApiResults.Fail(malformed.Value);
+			}
+			return ApiResults.NoContent(await m_names.RenameSelfAsync(Me, body?.Name));
+		}
+
 		[EndpointSummary("Lists the matchmaking playlists; If-None-Match with the ETag answers 304.")]
 		[ProducesResponseType<PlaylistsResponse>(StatusCodes.Status200OK)]
 		[ProducesResponseType(StatusCodes.Status304NotModified)]

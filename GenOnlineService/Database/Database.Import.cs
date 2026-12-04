@@ -1146,9 +1146,33 @@ namespace Database
 
 			string name = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
 			UsernameCleaning kind = string.Equals(name, raw, StringComparison.Ordinal) ? UsernameCleaning.Unchanged : UsernameCleaning.Trimmed;
+			if (!Fits(name))
+			{
+				// whole text elements only, so a surrogate pair or a combining mark is never cut in half
+				var elements = new List<string>();
+				TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(name);
+				while (enumerator.MoveNext())
+				{
+					elements.Add(enumerator.GetTextElement());
+				}
+				while (elements.Count > 0 && !Fits(string.Concat(elements)))
+				{
+					elements.RemoveAt(elements.Count - 1);
+				}
+				name = string.Concat(elements).TrimEnd();
+				kind = UsernameCleaning.Shortened;
+			}
 
 			return name.Length == 0 ? (null, UsernameCleaning.Replaced) : (name, kind);
 		}
+
+		private static bool Fits(string name) =>
+			name.Length <= User.UsernameMaxLength
+			&& NameNormalizer.Normalize(name).Length <= User.UsernameMaxLength
+			&& GenOnlineService.Names.NameKey.Of(name).Length <= GenOnlineService.Names.NameKey.MaxLength;
+
+		// A tag must be free for the normalized name and for the look-alike key, the two unique indexes with name_tag
+		private static string[] Keys(string name) => ["n:" + NameNormalizer.Normalize(name), "k:" + GenOnlineService.Names.NameKey.Of(name)];
 
 		// The names claim tag 1 in the given order; a name that cannot have it takes the lowest free tag, in user id order.
 		// A user missing from the answer found every tag taken.
@@ -1169,6 +1193,20 @@ namespace Database
 						used[key] = taken;
 					}
 					taken.Add(tag);
+				}
+			}
+
+			foreach ((long id, string name) in inOrder)
+			{
+				string[] keys = Keys(name);
+				if (Free(keys, DisplayNames.MinTag))
+				{
+					Take(keys, DisplayNames.MinTag);
+					tags[id] = DisplayNames.MinTag;
+				}
+				else
+				{
+					later.Add((id, keys));
 				}
 			}
 

@@ -47,12 +47,23 @@ public class LocalApiPermissionTests
 	public void AnyLocalApiPermissionImpliesTheFeatureAndNoOtherPermissionDoes()
 	{
 		RoleCatalog catalog = With(Permissions.LocalApiQuery);
+
+		Assert.Equal(new[] { ClientFeatures.LocalApi }, ClientFeatures.For(s_noConfig, catalog, ["helper"]));
+		Assert.Empty(ClientFeatures.For(s_noConfig, With(Permissions.ModerationKick), ["helper"]));
+		Assert.Empty(ClientFeatures.For(s_noConfig, catalog, ["caster"]));
+		Assert.Equal(new[] { ClientFeatures.LocalApi }, ClientFeatures.For(ClientFeatures.Defaults, With(), ["caster"]));
 	}
 
 	[Fact]
 	public void ChangesReportsAUserWhoseRoleGainedALocalApiPermission()
 	{
 		Dictionary<long, HashSet<string>> roles = new() { [7] = new HashSet<string> { "helper" }, [8] = new HashSet<string> { "helper" } };
+
+		var changes = ClientFeatures.Changes(s_noConfig, With(), roles, With(Permissions.LocalApiMatch), roles);
+
+		Assert.Equal(new long[] { 7, 8 }, changes.Select(c => c.UserID));
+		Assert.Equal(new[] { ClientFeatures.LocalApi }, changes[0].Features);
+		Assert.Empty(ClientFeatures.Changes(s_noConfig, With(Permissions.LocalApiMatch), roles, With(Permissions.LocalApiMatch, Permissions.LocalApiStats), roles));
 	}
 
 	[Fact]

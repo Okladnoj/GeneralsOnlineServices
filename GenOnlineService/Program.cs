@@ -999,6 +999,9 @@ namespace GenOnlineService
 
 			g_Config = builder.Configuration;
 
+			// display name tags derive from this secret; outside Development a missing one stops the service here
+			Names.NameTags.Configure(builder.Configuration, builder.Environment);
+
 			// Process the original client IP, request scheme, and host only when
 			// one or more trusted reverse proxies are configured.
 			bool useForwardedHeaders = TryConfigureForwardedHeaders(builder.Services, builder.Configuration);
@@ -1080,6 +1083,8 @@ namespace GenOnlineService
 			}
 
 			builder.Services.AddHostedService<ExternalLeaderboardPublicationWorker>();
+			builder.Services.AddSingleton<ILobbyIdSource, DatabaseLobbyIdSource>();
+			builder.Services.AddSingleton(sp => new LobbyIdAllocator(sp.GetRequiredService<ILobbyIdSource>()));
 			builder.Services.AddSingleton<LobbyManager>();
 			builder.Services.AddSingleton<EpicSanctionsClient>();
 
@@ -1266,6 +1271,13 @@ namespace GenOnlineService
 
 			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build
 			S3CredentialManager.Initialize();
+
+			if (!ClientFeatures.Configure(builder.Configuration))
+			{
+				Console.Error.WriteLine("[ERROR] Features:roles has invalid feature names, see the log above.");
+				Environment.ExitCode = 1;
+				return;
+			}
 
 			if (!AntiCheatDataRules.Configure(builder.Configuration))
 			{

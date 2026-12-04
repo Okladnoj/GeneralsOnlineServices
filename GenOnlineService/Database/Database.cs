@@ -120,6 +120,7 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<ChatGroupMember> ChatGroupMembers => Set<ChatGroupMember>();
 
 	public DbSet<ConnectionReport> ConnectionReports => Set<ConnectionReport>();
+	public DbSet<LobbyIdCounter> LobbyIdCounters => Set<LobbyIdCounter>();
 	public DbSet<GameSessionRow> GameSessions => Set<GameSessionRow>();
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
@@ -162,6 +163,13 @@ public abstract partial class AppDbContext : DbContext
 	// A new user or a changed name gets its key here, so sign-up, rename, upstream copy and import never write a stale one
 	private void WriteNameKeys()
 	{
+		foreach (EntityEntry<User> entry in ChangeTracker.Entries<User>())
+		{
+			if (entry.State == EntityState.Added || entry.State == EntityState.Modified && entry.Property(u => u.Username).IsModified)
+			{
+				entry.Entity.NameKey = NameKey.Of(entry.Entity.Username);
+			}
+		}
 	}
 
 	protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -228,6 +236,7 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ChatGroupConfiguration());
 		modelBuilder.ApplyConfiguration(new ChatGroupMemberConfiguration());
 		modelBuilder.ApplyConfiguration(new ConnectionReportConfiguration());
+		modelBuilder.ApplyConfiguration(new LobbyIdCounterConfiguration());
 		modelBuilder.ApplyConfiguration(new GameSessionRowConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerPreferenceConfiguration());

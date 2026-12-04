@@ -931,6 +931,24 @@ namespace GenOnlineService
 
 		internal object? PeerTransportsConnection => m_peerTransports.Connection;
 
+		internal bool SetPeerTransports(object connection, IEnumerable<string?>? transports)
+		{
+			string[] list = GenOnlineService.Realtime.ConnectionOrder.PluginTransports(transports);
+			while (true)
+			{
+				PeerTransportsOf current = m_peerTransports;
+				if (!ReferenceEquals(current.Connection, connection))
+				{
+					return false;
+				}
+
+				if (ReferenceEquals(Interlocked.CompareExchange(ref m_peerTransports, current with { Transports = list }, current), current))
+				{
+					return true;
+				}
+			}
+		}
+
 		// The last accepted ping beacon report, never stored or handed over, so another copy estimates from GeoIP until the next report
 		internal volatile IReadOnlyDictionary<string, int>? RegionRtts;
 		private long m_regionReportAtMs = long.MinValue;

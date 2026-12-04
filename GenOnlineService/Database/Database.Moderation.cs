@@ -59,6 +59,8 @@ public static class AuditTargetKinds
 public static class ModerationActions
 {
 	public const string Ban = "ban";
+	public const string Rename = "rename";
+	public const string NameReset = "name_reset";
 	public const string RoleCreate = "role_create";
 	public const string RoleUpdate = "role_update";
 	public const string RoleDelete = "role_delete";
