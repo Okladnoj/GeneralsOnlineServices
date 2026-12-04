@@ -74,6 +74,7 @@ namespace GenOnlineService.Realtime
 		public const string GroupInviteLimit = "group.invite_limit";
 		public const string GroupInviteMissing = "group.invite_missing";
 		public const string ClanAlreadyMember = "clan.already_member";
+		public const string ClanInviteNotFriends = "clan.invite_not_friends";
 		public const string ClanAccountTooNew = "clan.account_too_new";
 		public const string ClanTagInvalid = "clan.tag_invalid";
 		public const string ClanTagTaken = "clan.tag_taken";

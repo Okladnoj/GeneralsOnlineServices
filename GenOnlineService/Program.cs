@@ -921,6 +921,12 @@ namespace GenOnlineService
 				return;
 			}
 
+			if (args.Length > 0 && args[0].Equals("messages", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunMessages(args);
+				return;
+			}
+
 			if (args.Length > 0 && args[0].Equals("connections", StringComparison.OrdinalIgnoreCase))
 			{
 				Environment.ExitCode = await ModerationCli.RunConnections(args);
@@ -1510,6 +1516,83 @@ namespace GenOnlineService
 					app.Logger.LogWarning(ex, "Match history catch up failed");
 				}
 			});
+
+			{
+				GenOnlineService.Service.SelfRestartingTimer.Start(TimeSpan.FromHours(1).TotalMilliseconds, stopping, app.Logger, "Retention purge timer failed", async () =>
+				{
+					await RunObservedBackgroundJobAsync("retention_purge", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						try
+						{
+							var (devices, sessionEvents) = await Database.Retention.Purge(db, DateTime.UtcNow);
+							if (devices > 0 || sessionEvents > 0)
+							{
+								app.Logger.LogInformation("Retention purge removed {DeviceCount} devices and {SessionEventCount} session events", devices, sessionEvents);
+							}
+						}
+						catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+						{
+							app.Logger.LogError(ex, "Device and session event retention purge failed");
+						}
+
+						// Runs on its own so a device purge failure never skips it
+						try
+						{
+							var chat = await Database.Chat.PurgeExpired(db, DateTime.UtcNow);
+							if (chat.Messages > 0 || chat.ReadMarkers > 0 || chat.Reports > 0 || chat.ConnectionReports > 0)
+							{
+								app.Logger.LogInformation("Retention purge removed {ChatMessageCount} chat messages, {ChatReadMarkerCount} read markers, {ChatReportCount} resolved reports and {ConnectionReportCount} connection reports", chat.Messages, chat.ReadMarkers, chat.Reports, chat.ConnectionReports);
+							}
+						}
+						catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+						{
+							app.Logger.LogError(ex, "Chat retention purge failed");
+						}
+
+						try
+						{
+							var (sanctions, auditLog) = await Database.Moderation.PurgeExpired(db, DateTime.UtcNow);
+							if (sanctions > 0 || auditLog > 0)
+							{
+								app.Logger.LogInformation("Retention purge removed {SanctionCount} sanctions and {AuditLogCount} staff log rows", sanctions, auditLog);
+							}
+						}
+						catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+						{
+							app.Logger.LogError(ex, "Sanction and staff log retention purge failed");
+						}
+
+						try
+						{
+							int holds = await GenOnlineService.Identity.IdentifierHashes.PurgeEndedHolds(db, DateTime.UtcNow);
+							if (holds > 0)
+							{
+								app.Logger.LogInformation("Retention purge removed {HoldCount} identifier hashes of erased accounts whose ban ended", holds);
+							}
+						}
+						catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+						{
+							app.Logger.LogError(ex, "Ban hold identifier hash purge failed");
+						}
+
+						try
+						{
+							int evidence = await Database.SanctionEvidenceStore.PurgeExpired(db, S3CredentialManager.Store, DateTime.UtcNow);
+							if (evidence > 0)
+							{
+								app.Logger.LogInformation("Retention purge removed {EvidenceCount} sanction evidence screenshots", evidence);
+							}
+						}
+						catch (Exception ex) when (!GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+						{
+							app.Logger.LogError(ex, "Sanction evidence retention purge failed");
+						}
+					}, stopping);
+				});
+			}
 
 			AppDomain.CurrentDomain.ProcessExit += (_, _) =>
 			{

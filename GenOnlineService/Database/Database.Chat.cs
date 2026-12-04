@@ -914,6 +914,30 @@ namespace Database
 			return parsed != null && parsed.AfterFilledAt == null;
 		}
 
+		// Open reports are never purged.
+		public static async Task<ChatPurgeCounts> PurgeExpired(AppDbContext db, DateTime utcNow, CancellationToken cancellationToken = default)
+		{
+			DateTime messageCutoff = utcNow - MessageRetention;
+			DateTime reportCutoff = utcNow - ResolvedReportRetention;
+
+			await FillReportsAfter(db, messageCutoff, utcNow, cancellationToken);
+
+			int messages = await db.ChatMessages.Where(m => m.CreatedAt < messageCutoff).ExecuteDeleteAsync(cancellationToken);
+
+			// A marker untouched for the retention period only points at purged messages
+			int markers = await db.ChatReadMarkers.Where(r => r.UpdatedAt < messageCutoff).ExecuteDeleteAsync(cancellationToken);
+
+			int reports = await db.PlayerReports
+				.Where(r => r.Status != PlayerReportStatuses.Open && r.ResolvedAt != null && r.ResolvedAt < reportCutoff)
+				.ExecuteDeleteAsync(cancellationToken);
+
+			int connectionReports = await ConnectionReports.PurgeExpired(db, utcNow, cancellationToken);
+
+			int invites = await GroupStore.PurgeExpiredInvites(db, utcNow, cancellationToken);
+
+			return new ChatPurgeCounts(messages, markers, reports, connectionReports, invites);
+		}
+
 		// Account deletion removes rows instead of anonymising: sent messages, read markers, resolved reports filed, group memberships and connection reports
 		// Open reports keep their evidence until resolved, then the normal purge removes them
 		// A group the user owned passes to its oldest officer or member, a group the user was alone in is deleted, and invites to and from the user go
@@ -928,8 +952,16 @@ namespace Database
 			removed += await db.ChatReadMarkers.Where(r => r.UserID == userId || r.Conversation == conversationWithUser).ExecuteDeleteAsync(cancellationToken);
 			removed += await db.PlayerReports.Where(r => r.ReporterID == userId && r.Status != PlayerReportStatuses.Open).ExecuteDeleteAsync(cancellationToken);
 			removed += await ConnectionReports.DeleteUserData(db, userId, cancellationToken);
+			removed += await db.ChatGroupInvites.Where(i => i.UserID == userId || i.InvitedBy == userId).ExecuteDeleteAsync(cancellationToken);
 
 			List<long> groups = await db.ChatGroupMembers.AsNoTracking().Where(m => m.UserID == userId).Select(m => m.GroupID).ToListAsync(cancellationToken);
+			foreach (long groupId in groups)
+			{
+				if ((await LeaveGroupCore(db, groupId, userId, cancellationToken)).WasMember)
+				{
+					removed++;
+				}
+			}
 
 			if (transaction != null)
 			{
@@ -972,6 +1004,43 @@ namespace Database
 			return new GroupInfo(group, members, members.ToDictionary(id => id, id => id == ownerId ? GroupRank.Owner : GroupRank.Member));
 		}
 
+		public static async Task<GroupInfo?> GetGroup(AppDbContext db, long groupId, CancellationToken cancellationToken = default)
+		{
+			ChatGroup? group = await db.ChatGroups.AsNoTracking().FirstOrDefaultAsync(g => g.ID == groupId, cancellationToken);
+			if (group == null)
+			{
+				return null;
+			}
+
+			var members = await db.ChatGroupMembers.AsNoTracking().Where(m => m.GroupID == groupId).OrderBy(m => m.ID).Select(m => new { m.UserID, m.Rank }).ToListAsync(cancellationToken);
+			List<string> roles = await db.ChatGroupRoles.AsNoTracking().Where(r => r.GroupID == groupId).OrderBy(r => r.Role).Select(r => r.Role).ToListAsync(cancellationToken);
+			return new GroupInfo(group, members.Select(m => m.UserID).ToList(), members.ToDictionary(m => m.UserID, m => m.Rank), roles);
+		}
+
+		// The groups the user is a member of, then the staff groups whose linked roles the user holds
+		public static async Task<List<GroupInfo>> GetGroupsOf(AppDbContext db, long userId, IReadOnlyCollection<string>? userRoles = null, CancellationToken cancellationToken = default)
+		{
+			List<long> groupIds = await db.ChatGroupMembers.AsNoTracking().Where(m => m.UserID == userId).OrderBy(m => m.ID).Select(m => m.GroupID).ToListAsync(cancellationToken);
+			if (userRoles is { Count: > 0 })
+			{
+				string[] roles = userRoles.ToArray();
+				List<long> viaRoles = await db.ChatGroupRoles.AsNoTracking().Where(r => roles.Contains(r.Role)).Select(r => r.GroupID).Distinct().OrderBy(id => id).ToListAsync(cancellationToken);
+				groupIds.AddRange(viaRoles.Where(id => !groupIds.Contains(id)));
+			}
+			if (groupIds.Count == 0)
+			{
+				return new List<GroupInfo>();
+			}
+
+			Dictionary<long, ChatGroup> groups = await db.ChatGroups.AsNoTracking().Where(g => groupIds.Contains(g.ID)).ToDictionaryAsync(g => g.ID, cancellationToken);
+			var members = await db.ChatGroupMembers.AsNoTracking().Where(m => groupIds.Contains(m.GroupID)).OrderBy(m => m.ID).Select(m => new { m.GroupID, m.UserID, m.Rank }).ToListAsync(cancellationToken);
+			ILookup<long, string> rolesByGroup = (await db.ChatGroupRoles.AsNoTracking().Where(r => groupIds.Contains(r.GroupID)).OrderBy(r => r.Role).Select(r => new { r.GroupID, r.Role }).ToListAsync(cancellationToken))
+				.ToLookup(r => r.GroupID, r => r.Role);
+			ILookup<long, (long UserID, GroupRank Rank)> byGroup = members.ToLookup(m => m.GroupID, m => (m.UserID, m.Rank));
+
+			return groupIds.Where(groups.ContainsKey).Select(id => new GroupInfo(groups[id], byGroup[id].Select(m => m.UserID).ToList(), byGroup[id].ToDictionary(m => m.UserID, m => m.Rank), rolesByGroup[id].ToList())).ToList();
+		}
+
 		// Explicit members only, the role holders of a staff group are checked by the caller
 		public static async Task<bool> IsGroupMember(AppDbContext db, long groupId, long userId, CancellationToken cancellationToken = default)
 		{
@@ -1005,6 +1074,53 @@ namespace Database
 			}
 
 			return await db.ChatGroups.Where(g => g.ID == groupId).ExecuteUpdateAsync(s => s.SetProperty(g => g.Name, name), cancellationToken) > 0;
+		}
+
+		// Passes ownership on and deletes the group when nobody is left. A staff group is never deleted and never changes owner, its audience is its roles too.
+		public static async Task<GroupLeaveResult> LeaveGroup(AppDbContext db, long groupId, long userId, CancellationToken cancellationToken = default)
+		{
+			await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+			GroupLeaveResult result = await LeaveGroupCore(db, groupId, userId, cancellationToken);
+			await transaction.CommitAsync(cancellationToken);
+			return result;
+		}
+
+		private static async Task<GroupLeaveResult> LeaveGroupCore(AppDbContext db, long groupId, long userId, CancellationToken cancellationToken)
+		{
+			// one change of the members and owner of the group at a time across service copies
+			await GroupStore.LockGroup(db, groupId, cancellationToken);
+			int removed = await db.ChatGroupMembers.Where(m => m.GroupID == groupId && m.UserID == userId).ExecuteDeleteAsync(cancellationToken);
+			if (removed == 0)
+			{
+				return new GroupLeaveResult(false, await GetGroup(db, groupId, cancellationToken));
+			}
+
+			// a member who left keeps no read position, the history is theirs again only when added back
+			string key = GroupConversationKey(groupId);
+			await db.ChatReadMarkers.Where(r => r.UserID == userId && r.Conversation == key).ExecuteDeleteAsync(cancellationToken);
+
+			GroupKind kind = await db.ChatGroups.AsNoTracking().Where(g => g.ID == groupId).Select(g => g.Kind).FirstOrDefaultAsync(cancellationToken);
+			if (kind == GroupKind.Staff)
+			{
+				return new GroupLeaveResult(true, await GetGroup(db, groupId, cancellationToken));
+			}
+
+			var remaining = await db.ChatGroupMembers.AsNoTracking().Where(m => m.GroupID == groupId).OrderBy(m => m.ID).Select(m => new { m.ID, m.UserID, m.Rank }).ToListAsync(cancellationToken);
+			if (remaining.Count == 0)
+			{
+				// the stored messages stay until the normal retention purge, the invites and linked roles go with the group row
+				await db.ChatGroups.Where(g => g.ID == groupId).ExecuteDeleteAsync(cancellationToken);
+				return new GroupLeaveResult(true, null);
+			}
+
+			if (!remaining.Any(m => m.Rank == GroupRank.Owner))
+			{
+				// the oldest officer, else the oldest member
+				long newOwner = GenOnlineService.Realtime.GroupRules.NextOwner(remaining.Select(m => (m.UserID, m.Rank, m.ID))) ?? remaining[0].UserID;
+				await db.ChatGroupMembers.Where(m => m.GroupID == groupId && m.UserID == newOwner).ExecuteUpdateAsync(s => s.SetProperty(m => m.Rank, GroupRank.Owner), cancellationToken);
+				await db.ChatGroups.Where(g => g.ID == groupId).ExecuteUpdateAsync(s => s.SetProperty(g => g.OwnerID, newOwner), cancellationToken);
+			}
+			return new GroupLeaveResult(true, await GetGroup(db, groupId, cancellationToken));
 		}
 
 		public static async Task<List<GroupConversation>> GetGroupConversations(AppDbContext db, long userId, IReadOnlyCollection<long> groupIds, IReadOnlyCollection<long>? excludeSenderIds = null, CancellationToken cancellationToken = default)

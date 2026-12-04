@@ -17,6 +17,7 @@
 */
 
 using System.Collections.Concurrent;
+using Microsoft.EntityFrameworkCore;
 
 namespace GenOnlineService.Realtime
 {
@@ -38,5 +39,39 @@ namespace GenOnlineService.Realtime
 				s_byUser[userID] = clan;
 			}
 		}
+
+		// Users of the rows are set and every other user is dropped. Returns the users whose clan or tag differs from before.
+		public static IReadOnlyList<long> Replace(IEnumerable<Database.GroupStore.ClanMembership> rows)
+		{
+			Dictionary<long, ClanRef> next = rows.ToDictionary(r => r.UserID, r => new ClanRef { Id = r.GroupID, Tag = r.Tag });
+			List<long> changed = new();
+			foreach (long userID in s_byUser.Keys.Where(id => !next.ContainsKey(id)).ToList())
+			{
+				s_byUser.TryRemove(userID, out _);
+				changed.Add(userID);
+			}
+			foreach ((long userID, ClanRef clan) in next)
+			{
+				if (!s_byUser.TryGetValue(userID, out ClanRef? old) || old != clan)
+				{
+					changed.Add(userID);
+				}
+				s_byUser[userID] = clan;
+			}
+			return changed;
+		}
+
+		// A change made on another service copy shows here at the reload, so the players of this copy hear the member update then.
+		// A change made on this copy is already in the directory and is not announced twice.
+		public static async Task Reload(AppDbContext db)
+		{
+			foreach (long userID in Replace(await Database.GroupStore.LoadClanMemberships(db)))
+			{
+				RealtimeNames.RefreshMember(userID);
+			}
+		}
+
+		// Members of one clan known to this copy
+		public static IReadOnlyList<long> MembersOf(long clanID) => s_byUser.Where(p => p.Value.Id == clanID).Select(p => p.Key).ToList();
 	}
 }

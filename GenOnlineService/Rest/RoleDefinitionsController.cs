@@ -279,6 +279,9 @@ namespace GenOnlineService.Rest
 			}
 
 			await Database.StoredRoles.DeleteAsync(db, existing, actor, DateTime.UtcNow);
+
+			// the staff groups the role was linked to lose it, the reload then takes its holders out of their audience
+			await Database.GroupStore.UnlinkRole(db, existing.Name);
 			await StaffRoles.Reload(db);
 			return NoContent();
 		}

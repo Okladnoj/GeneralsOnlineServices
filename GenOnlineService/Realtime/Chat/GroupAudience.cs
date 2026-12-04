@@ -16,12 +16,32 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.EntityFrameworkCore;
 
 namespace GenOnlineService.Realtime
 {
 	// Who a group's chat reaches: the explicit members, and for a staff group also every holder of a linked role
 	public static class GroupAudience
 	{
+		public static IReadOnlySet<long> HoldersOf(IReadOnlyDictionary<long, HashSet<string>> rolesByUser, IReadOnlyCollection<string> linkedRoles)
+		{
+			if (linkedRoles.Count == 0)
+			{
+				return new HashSet<long>();
+			}
+			return rolesByUser.Where(p => p.Value.Overlaps(linkedRoles)).Select(p => p.Key).ToHashSet();
+		}
+
+		public static IReadOnlyList<long> Of(IEnumerable<long> explicitMembers, IReadOnlyDictionary<long, HashSet<string>> rolesByUser, IReadOnlyCollection<string> linkedRoles)
+		{
+			return explicitMembers.Concat(HoldersOf(rolesByUser, linkedRoles)).Distinct().ToList();
+		}
+
+		// Only staff groups have linked roles, so the others reach their members
+		public static IReadOnlyList<long> Of(Database.GroupInfo group)
+		{
+			return group.Group.Kind == GroupKind.Staff ? Of(group.MemberIDs, StaffRoles.RolesByUser, group.LinkedRoles) : group.MemberIDs;
+		}
 
 		public static bool Contains(Database.GroupInfo group, long userId, IReadOnlyCollection<string> userRoles)
 		{
@@ -29,5 +49,17 @@ namespace GenOnlineService.Realtime
 		}
 
 		public static bool Contains(Database.GroupInfo group, long userId) => Contains(group, userId, StaffRoles.RolesOf(userId));
+
+		// The check behind sending, reading history and marking read: an explicit member, or a holder of a role linked to the staff group
+		public static async Task<bool> IsAudienceAsync(AppDbContext db, long groupId, long userId)
+		{
+			if (await Database.Chat.IsGroupMember(db, groupId, userId))
+			{
+				return true;
+			}
+
+			string[] roles = StaffRoles.RolesOf(userId).ToArray();
+			return roles.Length > 0 && await db.ChatGroupRoles.AnyAsync(r => r.GroupID == groupId && roles.Contains(r.Role));
+		}
 	}
 }

@@ -74,12 +74,65 @@ namespace GenOnlineService.Realtime
 			{
 				return Result.Invalid("user_ids");
 			}
+			if (await KindOfAsync(dbFactory, groupID) == GroupKind.Staff)
+			{
+				return await StaffGroupActions.AddMembersAsync(dbFactory, caller, groupID, request);
+			}
 
 			Database.GroupInfo group;
 			Int64[] added;
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				Database.GroupInfo? current = await Database.Chat.GetGroup(db, groupID);
+				if (current == null || !current.MemberIDs.Contains(me))
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+
+				// clan members come in through an invite they accept
+				if (current.Group.Kind != GroupKind.Chat)
+				{
+					return Result.Invalid("kind");
+				}
+				if (current.Group.OwnerID != me)
+				{
+					return Result.Fail(ErrorCodes.GroupNotOwner);
+				}
+
+				added = requested.Where(id => !current.MemberIDs.Contains(id)).ToArray();
+				if (added.Length == 0)
+				{
+					return Result.Success();
+				}
+				int limit = GroupRules.MemberLimitOf(current.Group);
+				if (current.MemberIDs.Count + added.Length > limit)
+				{
+					return Result.Fail(ErrorCodes.GroupFull, new { Max = limit });
+				}
+
+				Failure? refused = await CheckInviteesAsync(db, me, added);
+				if (refused != null)
+				{
+					return refused.Value;
+				}
+
+				await Database.Chat.AddGroupMembers(db, groupID, added);
+				group = await Database.Chat.GetGroup(db, groupID) ?? current;
+				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			// new members get the whole group and read its stored history through GetHistory
+			Group wire = RealtimeHub.ToWireGroup(group, names);
+			await RealtimeOut.Users(added).GroupCreate(new GroupEvent { Group = wire });
+			await RealtimeOut.Users(group.MemberIDs.Where(id => !added.Contains(id))).GroupUpdate(new GroupEvent { Group = wire });
 			return Result.Success();
 		}
 
@@ -97,6 +150,52 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				Database.GroupInfo? current = await Database.Chat.GetGroup(db, groupID);
+				if (current == null)
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+				kind = current.Group.Kind;
+
+				Failure? refused = CheckKick(current, caller, userID);
+				if (refused != null)
+				{
+					return refused.Value;
+				}
+
+				if (kind == GroupKind.Clan)
+				{
+					invitees = await Database.GroupStore.InviteTargets(db, groupID);
+				}
+				remaining = (await Database.Chat.LeaveGroup(db, groupID, userID)).Remaining;
+				names = remaining == null ? new Dictionary<long, (string Name, int Tag)>() : await RealtimeHub.NamesAsync(db, remaining.MemberIDs);
+
+				if (kind != GroupKind.Chat)
+				{
+					await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupMemberRemove, groupID, new { user_id = userID, reason = "removed" });
+					if (remaining == null)
+					{
+						await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupDisband, groupID, new { reason = "last_member_removed" });
+					}
+				}
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			if (kind == GroupKind.Clan)
+			{
+				RealtimeNames.PublishClan(userID, null);
+			}
+			await AnnounceDepartureAsync(groupID, userID, GroupRemovedReason.Removed, remaining, names);
+			if (remaining == null)
+			{
+				await RealtimeOut.Users(invitees).GroupInviteRemove(new GroupInviteRemoveEvent { GroupId = groupID, Reason = GroupInviteRemovedReason.Revoked });
+			}
 			return Result.Success();
 		}
 
@@ -153,12 +252,62 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				kind = await db.ChatGroups.AsNoTracking().Where(g => g.ID == groupID).Select(g => g.Kind).FirstOrDefaultAsync();
+
+				if (kind == GroupKind.Clan)
+				{
+					invitees = await Database.GroupStore.InviteTargets(db, groupID);
+				}
+
+				// the oldest officer or member left becomes owner, the last member to leave deletes the group
+				result = await Database.Chat.LeaveGroup(db, groupID, me);
+				if (!result.WasMember)
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+				names = result.Remaining == null ? new Dictionary<long, (string Name, int Tag)>() : await RealtimeHub.NamesAsync(db, result.Remaining.MemberIDs);
+
+				if (kind != GroupKind.Chat)
+				{
+					await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupMemberRemove, groupID, new { user_id = me, reason = "left" });
+					if (result.Remaining == null)
+					{
+						await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupDisband, groupID, new { reason = "last_member_left" });
+					}
+				}
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			if (kind == GroupKind.Clan)
+			{
+				RealtimeNames.PublishClan(me, null);
+			}
+			await AnnounceDepartureAsync(groupID, me, GroupRemovedReason.Left, result.Remaining, names);
+			if (result.Remaining == null)
+			{
+				await RealtimeOut.Users(invitees).GroupInviteRemove(new GroupInviteRemoveEvent { GroupId = groupID, Reason = GroupInviteRemovedReason.Revoked });
+			}
 			return Result.Success();
 		}
 
 		// The one who went hears GroupRemoved unless a linked role still keeps them in a staff group, everyone left hears the update
 		private static async Task AnnounceDepartureAsync(Int64 groupID, Int64 userID, GroupRemovedReason reason, Database.GroupInfo? remaining, IReadOnlyDictionary<long, (string Name, int Tag)> names)
 		{
+			IReadOnlyList<long> audience = remaining == null ? [] : GroupAudience.Of(remaining);
+			if (!audience.Contains(userID))
+			{
+				await RealtimeOut.User(userID).GroupRemoved(new GroupRemovedEvent { GroupId = groupID, Reason = reason });
+			}
+			if (remaining != null)
+			{
+				await RealtimeOut.Users(audience).GroupUpdate(new GroupEvent { Group = RealtimeHub.ToWireGroup(remaining, names) });
+			}
 		}
 
 		private static async Task<GroupKind> KindOfAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 groupID)

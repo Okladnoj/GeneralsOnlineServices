@@ -85,7 +85,46 @@ namespace GenOnlineService.Realtime
 			HashSet<long> blocked;
 			List<Database.GroupInfo> groups;
 			List<Database.GroupConversation> groupConversations;
+			List<Database.GroupStore.OpenInvite> invites;
 			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				blocked = await BlockedEitherWayAsync(db, me);
+				direct = await ListedDirectConversationsAsync(db, me, blocked);
+				friendsSince = await Database.Social.GetFriendsSince(db, me);
+				groups = await Database.Chat.GetGroupsOf(db, me, StaffRoles.RolesOf(me));
+				groupConversations = await Database.Chat.GetGroupConversations(db, me, groups.Select(g => g.Group.ID).ToArray(), blocked);
+				invites = await Database.GroupStore.GetInvitesOf(db, me, DateTime.UtcNow);
+
+				IEnumerable<long> people = direct.Select(c => c.OtherUserID)
+					.Concat(friendsSince.Keys)
+					.Concat(groups.SelectMany(g => g.MemberIDs))
+					.Concat(invites.Select(i => i.Invite.InvitedBy))
+					.Concat(groupConversations.Where(c => c.Last != null).Select(c => c.Last!.SenderID));
+				names = await NamesAsync(db, people);
+			}
+
+			// users without a row no longer exist and are left out
+			List<(DateTime Activity, ConversationInfo Info)> entries = direct
+				.Where(c => names.ContainsKey(c.OtherUserID))
+				.Select(c => (c.Last.CreatedAt, ToWireDirect(c, me, names)))
+				.ToList();
+			entries.AddRange(EmptyFriendConversations(friendsSince, direct.Select(c => c.OtherUserID).ToHashSet(), blocked, names));
+
+			Dictionary<long, Database.GroupInfo> groupsByID = groups.ToDictionary(g => g.Group.ID);
+			foreach (Database.GroupConversation c in groupConversations)
+			{
+				DateTime activity = c.Last?.CreatedAt ?? groupsByID[c.GroupID].Group.CreatedAt;
+				entries.Add((activity, new ConversationInfo { ChannelId = Database.Chat.GroupConversationKey(c.GroupID), Unread = c.Unread, Last = c.Last == null ? null : ToWire(c.Last, me, names) }));
+			}
+
+			ConversationInfo[] list = entries.OrderByDescending(e => e.Activity).Select(e => e.Info).ToArray();
+			await Clients.Caller.Conversations(new ConversationsEvent
+			{
+				Conversations = list,
+				Groups = groups.Select(g => ToWireGroup(g, names)).ToArray(),
+				Invites = invites.Select(i => ClanActions.ToWireInvite(i.Invite, i.Group, names)).ToArray()
+			});
 		}
 
 		// A friend without a listed conversation gets an empty one dated by the start of the friendship, so every friend appears in Conversations

@@ -49,8 +49,79 @@ namespace GenOnlineService.Realtime
 
 			ChatMessage row;
 			List<long> groupMembers = new();
+			await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+			{
+				// staff delete their own messages and those of lower ranked users only, checked before any change
+				ChatMessage? existing = await Database.Chat.GetMessage(db, messageID);
+				if (existing == null)
+				{
+					return Result.NotFound("message");
+				}
+				if (existing.SenderID != me && !StaffRoles.CanModerate(me, existing.SenderID))
+				{
+					return Result.Fail(ErrorCodes.ModerationTargetOutranks);
+				}
+
+				Database.ChatTombstone tombstone = await Database.Chat.TombstoneMessage(db, messageID);
+				if (tombstone.Message == null)
+				{
+					return Result.NotFound("message");
+				}
+				if (tombstone.AlreadyDeleted)
+				{
+					return Result.Success();
+				}
+				row = tombstone.Message;
+
+				// ids only, the audit row never holds the chat text
+				object details = new { kind = row.Kind, sender_id = row.SenderID, channel_id = row.ChannelID, lobby_id = row.LobbyID, match_id = row.MatchID, recipient_id = row.RecipientID, group_id = row.GroupID };
+				await Database.Moderation.LogAction(db, SanctionActions.ApiActorOf(me), ModerationActions.MessageDelete, AuditTargetKinds.Message, messageID, reason, details);
+
+				if (row.Kind == ChatMessageKinds.Group)
+				{
+					Database.GroupInfo? group = await Database.Chat.GetGroup(db, row.GroupID ?? -1);
+					groupMembers = group == null ? new List<long>() : GroupAudience.Of(group).ToList();
+				}
+			}
 
 			string id = messageID.ToString(CultureInfo.InvariantCulture);
+			switch (row.Kind)
+			{
+				case ChatMessageKinds.Channel:
+				{
+					string channel = Database.Chat.ChannelConversationKey(row.ChannelID ?? -1);
+					await RealtimeOut.Group(RealtimeGroups.Channel(row.ChannelID ?? -1)).MessageDelete(new MessageRefEvent { ChannelId = channel, MessageId = id });
+					break;
+				}
+				case ChatMessageKinds.Lobby:
+				{
+					Int64 lobbyID = row.LobbyID ?? -1;
+					await RealtimeOut.Lobby(lobbyID).MessageDelete(new MessageRefEvent { ChannelId = RealtimeGroups.Lobby(lobbyID), MessageId = id });
+					break;
+				}
+				case ChatMessageKinds.Match:
+				{
+					// the lobby group only reaches players while the lobby exists, the match line has no other audience
+					if (row.LobbyID is Int64 matchLobby)
+					{
+						await RealtimeOut.Lobby(matchLobby).MessageDelete(new MessageRefEvent { ChannelId = Database.Chat.MatchConversationKey(row.MatchID ?? -1), MessageId = id });
+					}
+					break;
+				}
+				case ChatMessageKinds.Group:
+				{
+					// the current audience, a member who left lost the history with the group
+					await RealtimeOut.Users(groupMembers).MessageDelete(new MessageRefEvent { ChannelId = Database.Chat.GroupConversationKey(row.GroupID ?? -1), MessageId = id });
+					break;
+				}
+				default:
+				{
+					Int64 recipient = row.RecipientID ?? -1;
+					await RealtimeOut.User(row.SenderID).MessageDelete(new MessageRefEvent { ChannelId = Database.Chat.DirectConversationKey(recipient), MessageId = id });
+					await RealtimeOut.User(recipient).MessageDelete(new MessageRefEvent { ChannelId = Database.Chat.DirectConversationKey(row.SenderID), MessageId = id });
+					break;
+				}
+			}
 			return Result.Success();
 		}
 
@@ -64,6 +135,16 @@ namespace GenOnlineService.Realtime
 			if (request.MessageId != null && request.UserId != null)
 			{
 				return Result.Invalid("user_id");
+			}
+
+			if (request.UserId is long player)
+			{
+				string category = request.Category ?? PlayerReportCategories.Other;
+				if (!PlayerReportCategories.All.Contains(category))
+				{
+					return Result.Invalid("category");
+				}
+				return await ReportPlayerAsync(dbFactory, me, player, request.Reason, category, request.MatchId, request.LobbyId);
 			}
 
 			// a message report is about the message: it is chat, and the message names its own lobby and match
@@ -89,9 +170,65 @@ namespace GenOnlineService.Realtime
 			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
 			ChatMessage? row = await Database.Chat.GetMessage(db, messageID);
 
+			// a message the caller never received answers like an unknown one, so reports cannot probe for messages
+			bool received = row != null && (row.Kind == ChatMessageKinds.Group
+				? row.SenderID != me && await GroupAudience.IsAudienceAsync(db, row.GroupID ?? -1, me)
+				: ReceivedBy(row, me));
+			if (row == null || !received || ((await RealtimeHub.BlockedEitherWayAsync(db, me)).Contains(row.SenderID) && !(row.Kind == ChatMessageKinds.Direct && RealtimeHub.IsStaffConversation(me, row.SenderID))))
+			{
+				return Result.NotFound("message");
+			}
+
 			string? reason = String.IsNullOrEmpty(request.Reason) ? null : request.Reason;
 			(Database.ReportResult result, long reportID) = await Database.Chat.CreateReport(db, row, me, reason);
 			return result == Database.ReportResult.Duplicate ? Result.Fail(ErrorCodes.ReportDuplicate) : Result.Success(new CreateReportResponse { ReportId = reportID });
+		}
+
+		private static async Task<Result<CreateReportResponse>> ReportPlayerAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 player, string? reason, string category, long? matchID, long? lobbyID)
+		{
+			if (player <= 0 || player == me)
+			{
+				return Result.Invalid("user_id");
+			}
+			// a lobby counts while the service still knows who was in it (lobby chat's audience), so a report cannot name any lobby
+			if (lobbyID != null && (lobbyID <= 0 || !LobbyChatAudience.WasMember(lobbyID.Value, me) || !LobbyChatAudience.WasMember(lobbyID.Value, player)))
+			{
+				return Result.Invalid("lobby_id");
+			}
+
+			if (!ReportRateLimiter.TryConsume(me, out long retryAfterMs))
+			{
+				return Result.Fail(ErrorCodes.RateLimited, new { RetryAfterMs = retryAfterMs });
+			}
+
+			await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, player))
+			{
+				return Result.NotFound("user");
+			}
+			if (matchID != null && !await BothPlayedAsync(db, matchID.Value, me, player))
+			{
+				return Result.Invalid("match_id");
+			}
+
+			SemaphoreSlim gate = s_reportLocks[(int)((UInt64)HashCode.Combine(me, player) % (UInt64)s_reportLocks.Length)];
+			await gate.WaitAsync();
+			try
+			{
+				if (await Database.Chat.HasOpenPlayerReport(db, me, player))
+				{
+					return Result.Fail(ErrorCodes.ReportDuplicate);
+				}
+
+				List<ChatMessage> evidence = await EvidenceAsync(db, me, player);
+				List<ChatMessage> matchLines = matchID == null ? [] : VisibleMatchLines(await Database.Chat.GetMatchMessagesBy(db, matchID.Value, player, EvidenceCandidates), me, matchID.Value);
+				long reportID = await Database.Chat.CreatePlayerReport(db, me, player, String.IsNullOrEmpty(reason) ? null : reason, evidence, category, matchID, lobbyID, matchLines);
+				return Result.Success(new CreateReportResponse { ReportId = reportID });
+			}
+			finally
+			{
+				gate.Release();
+			}
 		}
 
 		private static async Task<bool> BothPlayedAsync(AppDbContext db, long matchID, long me, long player)
@@ -107,6 +244,24 @@ namespace GenOnlineService.Realtime
 			}
 			HashSet<long> players = Rest.MatchResponse.UserIdsOf(entry).ToHashSet();
 			return players.Contains(me) && players.Contains(player);
+		}
+
+		// Up to 10 of the player's latest messages the reporter could see, oldest first. Channel and lobby messages follow ReceivedBy, group messages
+		// need the reporter in the group, a block either way hides both; direct messages are those the player sent to the reporter.
+		private static async Task<List<ChatMessage>> EvidenceAsync(AppDbContext db, Int64 me, Int64 player)
+		{
+			bool blocked = (await RealtimeHub.BlockedEitherWayAsync(db, me)).Contains(player);
+			HashSet<long> groups = (await Database.Chat.GetGroupsOf(db, me, StaffRoles.RolesOf(me))).Select(g => g.Group.ID).ToHashSet();
+			List<ChatMessage> recent = await Database.Chat.GetRecentMessagesBy(db, player, EvidenceCandidates);
+
+			List<ChatMessage> seen = recent.Where(m => m.Kind switch
+			{
+				ChatMessageKinds.Direct => m.RecipientID == me,
+				ChatMessageKinds.Group => !blocked && groups.Contains(m.GroupID ?? -1),
+				_ => !blocked && ReceivedBy(m, me)
+			}).Take(EvidenceMessages).ToList();
+			seen.Reverse();
+			return seen;
 		}
 
 		// Up to 10 lines of one match that the reporter saw in game, those to everyone or addressed to the reporter, oldest first

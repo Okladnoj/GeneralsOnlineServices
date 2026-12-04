@@ -24,6 +24,20 @@ public class NameProfileTests
 	[MemberData(nameof(Vectors))]
 	public void TheVectorsAreAcceptedOrRefusedAsListed(string text, string kind, bool accepted, string label)
 	{
+		if (kind == "name")
+		{
+			Failure? failure = ProfileActions.CheckNameRules(text);
+			Assert.True(accepted == (failure == null), $"{label}: {failure?.Code}");
+			if (!accepted)
+			{
+				Assert.Equal(ErrorCodes.NameInvalidCharacters, failure!.Value.Code);
+			}
+		}
+		else
+		{
+			Assert.True(accepted == GroupRules.IsTagFormat(text), label);
+			Assert.True(accepted || GroupRules.CheckTag(text, new HashSet<string>(), true, _ => null)?.Code == ErrorCodes.ClanTagInvalid, label);
+		}
 	}
 
 	[Fact]
@@ -47,6 +61,9 @@ public class NameProfileTests
 		Assert.Equal(ErrorCodes.NameLength, ProfileActions.CheckNameRules("Bo")?.Code);
 		Assert.Equal(ErrorCodes.NameLength, ProfileActions.CheckNameRules(new string('a', 17))?.Code);
 		Assert.Null(ProfileActions.CheckNameRules(new string('a', 16)));
+		Assert.False(GroupRules.IsTagFormat("A"));
+		Assert.False(GroupRules.IsTagFormat("ABCDEF"));
+		Assert.True(GroupRules.IsTagFormat("AB"));
 	}
 
 	[Fact]

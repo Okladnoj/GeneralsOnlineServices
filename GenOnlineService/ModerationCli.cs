@@ -472,6 +472,38 @@ namespace GenOnlineService
 			throw new CliException(ReportsUsage);
 		});
 
+		public static Task<int> RunMessages(string[] args) => Run(async () =>
+		{
+			Arguments parsed = Parse(args, MessagesUsage, "--reason", "--by");
+			string verb = parsed.Positional.FirstOrDefault()?.ToLowerInvariant() ?? String.Empty;
+
+			if (verb == "show" && parsed.Positional.Count == 2)
+			{
+				Int64 messageID = ParseID(parsed.Positional[1], "message");
+				string reason = ParseReason(parsed, required: true);
+				ModerationActor actor = ParseReader(parsed);
+
+				await using AppDbContext db = await OpenDatabase();
+				await RequireUser(db, actor.UserID!.Value);
+				ChatMessage message = await Database.Chat.GetMessage(db, messageID) ?? throw new CliException($"Message {messageID} does not exist.");
+
+				// the audit row is written first and a failed write stops the lookup
+				await Database.Moderation.AddAuditEntry(db, actor, ModerationActions.MessageLookup, AuditTargetKinds.Message, messageID, reason, new { kind = message.Kind });
+				Console.WriteLine(Describe(message));
+				return 0;
+			}
+
+			if (verb == "purge" && parsed.Positional.Count == 1)
+			{
+				await using AppDbContext db = await OpenDatabase();
+				ChatPurgeCounts counts = await Database.Chat.PurgeExpired(db, DateTime.UtcNow);
+				Console.WriteLine($"Purged {counts.Messages} message(s), {counts.ReadMarkers} read marker(s), {counts.Reports} closed report(s) and {counts.ConnectionReports} connection report(s).");
+				return 0;
+			}
+
+			throw new CliException(MessagesUsage);
+		});
+
 		// Connection reports name who played whom, so every read is audited like a chat lookup
 		public static Task<int> RunConnections(string[] args) => Run(async () =>
 		{

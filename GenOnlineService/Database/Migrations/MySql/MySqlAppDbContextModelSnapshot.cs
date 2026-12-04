@@ -659,6 +659,39 @@ namespace GenOnlineService.Migrations.MySql
                     b.ToTable("chat_groups", (string)null);
                 });
 
+            modelBuilder.Entity("ChatGroupInvite", b =>
+                {
+                    b.Property<long>("GroupID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("group_id");
+
+                    b.Property<long>("UserID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("expires_at");
+
+                    b.Property<long>("InvitedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("invited_by");
+
+                    b.HasKey("GroupID", "UserID");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_chat_group_invites_expires_at");
+
+                    b.HasIndex("UserID")
+                        .HasDatabaseName("ix_chat_group_invites_user_id");
+
+                    b.ToTable("chat_group_invites", (string)null);
+                });
+
             modelBuilder.Entity("ChatGroupMember", b =>
                 {
                     b.Property<long>("ID")
@@ -704,6 +737,25 @@ namespace GenOnlineService.Migrations.MySql
                         .HasDatabaseName("ux_chat_group_members_user_clan_slot");
 
                     b.ToTable("chat_group_members", (string)null);
+                });
+
+            modelBuilder.Entity("ChatGroupRole", b =>
+                {
+                    b.Property<long>("GroupID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("group_id");
+
+                    b.Property<string>("Role")
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)")
+                        .HasColumnName("role");
+
+                    b.HasKey("GroupID", "Role");
+
+                    b.HasIndex("Role")
+                        .HasDatabaseName("ix_chat_group_roles_role");
+
+                    b.ToTable("chat_group_roles", (string)null);
                 });
 
             modelBuilder.Entity("ChatMessage", b =>
@@ -3654,6 +3706,24 @@ namespace GenOnlineService.Migrations.MySql
                         .WithMany()
                         .HasForeignKey("OwnerUserID")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("ChatGroupInvite", b =>
+                {
+                    b.HasOne("ChatGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("ChatGroupRole", b =>
+                {
+                    b.HasOne("ChatGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Client", b =>
