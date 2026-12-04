@@ -28,8 +28,47 @@ namespace GenOnlineService.Realtime
 			{
 				return denied;
 			}
+			SharedUserData? user = WebSocketManager.GetSharedDataForUser(UserID);
+			if (user == null)
+			{
+				return Result.NotFound("user");
+			}
+			if (!EacReports.Limiter.TryConsume(user, out long retryAfterMs))
+			{
+				return Result.Fail(ErrorCodes.RateLimited, new { RetryAfterMs = retryAfterMs });
+			}
 			DateTime now = DateTime.UtcNow;
+			if (EacReports.Validate(request, UserID, now, out EacEventReport? report) is Failure invalid)
+			{
+				return invalid;
+			}
+
+			Lobby? lobby = CurrentLobby();
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (await EacReports.CheckScope(db, report!, lobby?.LobbyID ?? -1, lobby?.GetMemberFromUserID(report!.TargetUserId) != null, (Int64)(lobby?.MatchID ?? 0), now) is Failure outside)
+			{
+				return outside;
+			}
+
+			await Database.AntiCheat.RecordEacEvent(db, report!);
+			switch (lobby == null ? EacLobbyRemoval.None : EacReports.RemovalOf(report!, lobby.AnticheatID, lobby.Owner, lobby.MatchID != 0))
+			{
+				case EacLobbyRemoval.KickTarget:
+					await m_lobbyManager.KickAsync(new KickLobbyMemberCommand(lobby!.LobbyID, UserID, report!.TargetUserId, Ban: true));
+					break;
+				case EacLobbyRemoval.ReporterLeaves:
+					if (await m_lobbyManager.LeaveAsync(new LeaveLobbyCommand(lobby!.LobbyID, UserID, SessionType)))
+					{
+						await Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Lobby(lobby.LobbyID));
+					}
+					break;
+			}
+			string productUserId = WebSocketManager.GetMiddlewareIDForUser(report!.TargetUserId);
+			if (productUserId.Length > 0)
+			{
+				// the report never waits for Epic
+				_ = m_sanctions.CheckAsync(report.TargetUserId, productUserId);
+			}
 			return Result.Success();
 		}
 	}

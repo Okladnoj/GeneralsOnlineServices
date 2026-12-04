@@ -34,6 +34,17 @@ namespace GenOnlineService.Realtime
 			HashSet<Int64> wholeUsers = SocialState.Snapshot(userID, c => c.Friends).ToHashSet();
 			wholeUsers.Add(userID);
 			HashSet<string> groups = new(wholeUsers.Select(RealtimeGroups.User), StringComparer.Ordinal);
+
+			// channel and lobby members are known from this copy's sessions only, each through its own session group
+			foreach (UserSession session in RealtimeAudience.AllSessions())
+			{
+				bool sees = channels.Contains(session.networkRoomID)
+					|| (session.GetSessionType() == EUserSessionType.GameClient && lobbies.Contains(session.currentLobbyID));
+				if (sees && !wholeUsers.Contains(session.m_UserID) && RealtimeAudience.ConnectionOf(session) != null)
+				{
+					groups.Add(RealtimeGroups.UserSession(session.m_UserID, session.GetSessionType()));
+				}
+			}
 			return groups.ToArray();
 		}
 

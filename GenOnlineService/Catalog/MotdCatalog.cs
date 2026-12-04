@@ -92,6 +92,21 @@ namespace GenOnlineService.Catalog
 
 		private static void Publish(string? template)
 		{
+			try
+			{
+				MotdUpdateEvent update = Build(template, WebSocketManager.GetNumberOfUsersOnline());
+				foreach (UserSession session in RealtimeAudience.AllSessions())
+				{
+					if (RealtimeAudience.ConnectionOf(session) != null)
+					{
+						RealtimeOut.Fire(RealtimeOut.Session(session).MotdUpdate(update));
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "MotdUpdate failed");
+			}
 		}
 	}
 }

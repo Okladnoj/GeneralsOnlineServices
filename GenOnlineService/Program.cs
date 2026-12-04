@@ -866,6 +866,30 @@ namespace GenOnlineService
 				ActivityKind.Internal,
 				new KeyValuePair<string, object?>("job.name", jobName));
 
+			try
+			{
+				await operation();
+			}
+			catch (UpstreamUnavailableException ex)
+			{
+				succeeded = false;
+				AppMetrics.RecordException(activity, ex);
+				logger.LogWarning("Background job {JobName} could not reach its upstream: {Reason}", jobName, ex.Message);
+			}
+			catch (Exception ex)
+			{
+				succeeded = false;
+				AppMetrics.RecordException(activity, ex);
+				if (GenOnlineService.Service.SelfRestartingTimer.IsShutdownFault(ex, stopping))
+				{
+					logger.LogDebug(ex, "Background job {JobName} failed", jobName);
+				}
+				else
+				{
+					logger.LogError(ex, "Background job {JobName} failed", jobName);
+				}
+			}
+
 			AppMetrics.RecordBackgroundJob(jobName, succeeded);
 		}
 
@@ -930,6 +954,12 @@ namespace GenOnlineService
 			if (args.Length > 0 && args[0].Equals("connections", StringComparison.OrdinalIgnoreCase))
 			{
 				Environment.ExitCode = await ModerationCli.RunConnections(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("realtime", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunRealtime(args);
 				return;
 			}
 
@@ -1118,7 +1148,33 @@ namespace GenOnlineService
 			builder.Services.AddSingleton<GenOnlineService.Rest.ILinkedAccountProvider>(sp => new GenOnlineService.Rest.EosLinkedAccountProvider(sp.GetRequiredService<LobbyManager>(), sp.GetRequiredService<EpicSanctionsClient>()));
 
 			GenOnlineService.Realtime.RealtimeBackplaneSettings realtimeBackplane = GenOnlineService.Realtime.RealtimeBackplaneSettings.Read(builder.Configuration);
+
+			// Realtime:failover holds the lease. The host waits the handover budget plus 10 s on shutdown:
+			// handover_limit_s, three lease periods for the bounded statements and waits, the switch delay, ten lease periods for the queue move
+			// and the forced lobby moves, and 5 s for the last batch (168.5 s with the defaults). A handover cancelled during the shutdown and started again can exceed it, the host then aborts what is left.
+			GenOnlineService.Failover.FailoverSettings failoverSettings = GenOnlineService.Failover.FailoverSettings.Read(builder.Configuration);
+			if (failoverSettings.Enabled)
+			{
+				builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromMilliseconds(failoverSettings.HandoverBudgetMs + 10_000));
+			}
+			Microsoft.AspNetCore.SignalR.ISignalRServerBuilder signalR = builder.Services.AddSignalR(options =>
+			{
+				options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+				options.ClientTimeoutInterval = TimeSpan.FromSeconds(30);
+				options.MaximumReceiveMessageSize = 64 * 1024;
+				options.EnableDetailedErrors = false;
+				Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter(options, new GenOnlineService.Realtime.RealtimeAdmittedFilter());
+				if (failoverSettings.Enabled)
+				{
+					Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter(options, new GenOnlineService.Failover.RealtimeFenceFilter());
+				}
+			}).AddJsonProtocol(options => GenOnlineService.Realtime.RealtimeJson.Configure(options.PayloadSerializerOptions));
+			if (realtimeBackplane.UsesRedis)
+			{
+				signalR.AddStackExchangeRedis(realtimeBackplane.ConfigureSignalR);
+			}
 			builder.Services.AddSingleton<Microsoft.AspNetCore.SignalR.IUserIdProvider, GenOnlineService.Realtime.RealtimeUserIdProvider>();
+			builder.Services.AddSingleton<Microsoft.AspNetCore.SignalR.HubLifetimeManager<GenOnlineService.Realtime.RealtimeHub>>(services => new RealtimeLifetimeManager(realtimeBackplane.CreateLifetimeManager(services), realtimeBackplane.UsesRedis ? GenOnlineService.Realtime.RealtimeFanout.Groups : null, realtimeBackplane.UsesRedis ? GenOnlineService.Realtime.RealtimeFanout.Outboxes : null));
 
 			CorsPolicy corsPolicy = BuildCorsPolicy(builder.Configuration);
 
@@ -1298,11 +1354,55 @@ namespace GenOnlineService
 			PingBeacons.Load(app.Configuration, AppLog.For(typeof(PingBeacons)));
 			GenOnlineService.Realtime.RealtimeOut.Initialize(app.Services.GetRequiredService<Microsoft.AspNetCore.SignalR.IHubContext<GenOnlineService.Realtime.RealtimeHub, GenOnlineService.Realtime.IRealtimeClient>>());
 			await GenOnlineService.Realtime.RealtimeControl.StartAsync(realtimeBackplane);
+			app.Logger.LogInformation("Service copy {CopyId} starting", GenOnlineService.Failover.CopyIdentity.ID);
 			if (app.Services.GetRequiredService<EpicSanctionsClient>().Config == null)
 			{
 				app.Logger.LogInformation("The Epic sanctions check is off because Epic:client_id, Epic:client_secret or Middleware:deployment_id is missing");
 			}
 			GenOnlineService.Failover.FailoverCoordinator? failover = null;
+			if (failoverSettings.Enabled)
+			{
+				GenOnlineService.Failover.RealtimeConnectionDrain drain = new();
+				failover = new GenOnlineService.Failover.FailoverCoordinator(failoverSettings, GenOnlineService.Failover.CopyIdentity.ID,
+					new GenOnlineService.Failover.DatabaseLeaseStore(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>()), drain);
+				GenOnlineService.Failover.RealtimeFailover.Install(failover);
+				if (failoverSettings.PodDeletionCost)
+				{
+					failover.DeletionCost = GenOnlineService.Failover.KubernetesPodDeletionCost.FromEnvironment();
+					if (failover.DeletionCost == null)
+					{
+						app.Logger.LogWarning("Realtime:failover:pod_deletion_cost is on, but the copy runs outside a Kubernetes pod (no API address, POD_NAME or service account), so no deletion cost is set");
+					}
+				}
+				if (!realtimeBackplane.UsesRedis)
+				{
+					app.Logger.LogWarning("Realtime:failover is on without the Redis backplane: during a handover chat between the two copies does not cross, and lobbies and the queue do not survive a failover.");
+				}
+				else
+				{
+					GenOnlineService.Failover.LiveStateSettings liveStateSettings = GenOnlineService.Failover.LiveStateSettings.Read(builder.Configuration);
+					GenOnlineService.Failover.RedisLiveStateStore liveStore = new(() => GenOnlineService.Realtime.RealtimeRedis.ConnectAsync(realtimeBackplane), realtimeBackplane.ChannelPrefix, liveStateSettings.StreamMaxLength);
+					GenOnlineService.Failover.FailoverCoordinator coordinator = failover;
+					GenOnlineService.Failover.LiveStateWriter liveWriter = new(liveStore, GenOnlineService.Failover.CopyIdentity.ID, () => coordinator.OwnsState);
+					GenOnlineService.Failover.LiveStateFollower liveFollower = new(liveStore, GenOnlineService.Failover.CopyIdentity.ID,
+						() => coordinator.Role is GenOnlineService.Failover.FailoverRole.Standby or GenOnlineService.Failover.FailoverRole.Target, liveStateSettings.PollIntervalMs, failoverSettings.LeaseMs);
+					GenOnlineService.Failover.RealtimeLiveState.Install(liveWriter, liveFollower, liveStateSettings.RefreshMs, liveStateSettings.RewriteMs);
+					LobbyManager liveLobbies = app.Services.GetRequiredService<LobbyManager>();
+					GenOnlineService.Failover.LiveStateHandover handover = new(liveWriter, liveStore, liveLobbies, drain, failoverSettings.LeaseMs * 2);
+					liveWriter.Rejected += handover.OnRejected;
+					liveFollower.Owned += handover.OnOwned;
+					failover.Activating = handover.OnActivating;
+					failover.Fencing = handover.OnFencing;
+					failover.Mover = handover;
+					LobbyManager.MovingLeave = handover.OnMovingLeave;
+					failover.StandbyReady = () => liveFollower.InSync;
+					GenOnlineService.Failover.RealtimeFailover.InstallSwitcher(drain);
+
+					_ = Task.Run(() => liveWriter.RunAsync(CancellationToken.None));
+					_ = Task.Run(() => liveFollower.RunAsync(CancellationToken.None));
+					app.Logger.LogInformation("Realtime live state on: lobbies and the queue go to Redis, a standby announces itself only while in sync");
+				}
+			}
 
 			// These log through AppLog, which only has a logger factory once ServiceLocator.Services is set, so they run after Build
 			S3CredentialManager.Initialize();
@@ -1401,6 +1501,7 @@ namespace GenOnlineService
 			app.UseCors();
 			app.Use(GenOnlineService.Rest.RestSetup.StatusBodies);
 			app.UseHostSplit(accountsSettings.Hosts);
+			GenOnlineService.Failover.RealtimeFailover.UseRealtimeStandbyGate(app);
 			app.UseRealtimeQueryToken();
 			app.UseAuthentication();
 			app.UseRealtimeRegistrationGate();
@@ -1603,6 +1704,18 @@ namespace GenOnlineService
 			{
 				await AccountsSetup.SeedClients(app.Services, accountsSettings);
 				await ClientRegistry.SweepDisabledClients(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>());
+			}
+
+			if (failover != null)
+			{
+				// the stopping callback blocks the shutdown until the handover ends, the server still serves the connections meanwhile
+				CancellationTokenSource leaseLoopStop = new();
+				_ = Task.Run(() => failover.RunAsync(app.Lifetime.StopApplication, leaseLoopStop.Token));
+				app.Lifetime.ApplicationStopping.Register(() =>
+				{
+					failover.ShutdownAsync().GetAwaiter().GetResult();
+					leaseLoopStop.Cancel();
+				});
 			}
 
 			app.Run();

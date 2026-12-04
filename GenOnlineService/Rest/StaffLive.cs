@@ -27,5 +27,15 @@ namespace GenOnlineService.Rest
 		public long? ExpiresInMs { get; init; }
 		public string? Standby { get; init; }
 		public bool HandoverRequested { get; init; }
+
+		// now is the database time; a standby counts while its own lease runs
+		public static StaffRealtimeLease Of(RealtimeLease lease, DateTime now) => new StaffRealtimeLease
+		{
+			Holder = lease.Holder.Length == 0 ? null : lease.Holder,
+			Epoch = lease.Epoch,
+			ExpiresInMs = lease.ExpiresAt > now ? (long)Math.Round((lease.ExpiresAt - now).TotalMilliseconds, MidpointRounding.AwayFromZero) : null,
+			Standby = lease.Standby != null && lease.StandbyExpiresAt > now ? lease.Standby : null,
+			HandoverRequested = lease.HandoverRequestedAt != null
+		};
 	}
 }

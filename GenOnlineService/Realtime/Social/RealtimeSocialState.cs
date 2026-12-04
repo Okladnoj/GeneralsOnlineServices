@@ -25,6 +25,8 @@ namespace GenOnlineService.Realtime
 	{
 		public static IEnumerable<UserSession> AllSessions() => WebSocketManager.GetUserDataCache().Values.SelectMany(byUser => byUser.Values);
 
+		public static string? ConnectionOf(UserSession session) => WebSocketManager.GetWebSocketForSession(session)?.ConnectionId;
+
 		// True when either user blocked the other, read from the online users only
 		public static bool BlockedEitherWay(Int64 userA, Int64 userB)
 		{

@@ -124,6 +124,7 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<ConnectionReport> ConnectionReports => Set<ConnectionReport>();
 	public DbSet<LobbyIdCounter> LobbyIdCounters => Set<LobbyIdCounter>();
 	public DbSet<MatchIdWorker> MatchIdWorkers => Set<MatchIdWorker>();
+	public DbSet<RealtimeLease> RealtimeLeases => Set<RealtimeLease>();
 	public DbSet<GameSessionRow> GameSessions => Set<GameSessionRow>();
 
 	public DbSet<PlayerRating> PlayerRatings => Set<PlayerRating>();
@@ -214,9 +215,6 @@ public abstract partial class AppDbContext : DbContext
 		base.OnModelCreating(modelBuilder);
 
 		modelBuilder.ApplyConfiguration(new UserConfiguration());
-		modelBuilder.ApplyConfiguration(new LeaderboardDailyConfiguration());
-		modelBuilder.ApplyConfiguration(new LeaderboardMonthlyConfiguration());
-		modelBuilder.ApplyConfiguration(new LeaderboardYearlyConfiguration());
 		if (this is MySqlAppDbContext)
 		{
 			// the look-alike key compares exactly, as on PostgreSQL, where the default MySQL collations ignore case and accents
@@ -254,6 +252,7 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ConnectionReportConfiguration());
 		modelBuilder.ApplyConfiguration(new LobbyIdCounterConfiguration());
 		modelBuilder.ApplyConfiguration(new MatchIdWorkerConfiguration());
+		modelBuilder.ApplyConfiguration(new RealtimeLeaseConfiguration());
 		modelBuilder.ApplyConfiguration(new GameSessionRowConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerRatingConfiguration());
 		modelBuilder.ApplyConfiguration(new PlayerStatConfiguration());

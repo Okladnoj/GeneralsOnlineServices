@@ -189,6 +189,21 @@ public class PlayerStatsFromMatchesTests
 		Assert.Null(game);
 	}
 
+	private static Lobby FinishedLobby(long matchId) => Lobby.FromLive(new LobbyLive
+	{
+		Id = 10,
+		Owner = 10,
+		Name = "lobby",
+		State = (int)ELobbyState.INGAME,
+		MatchId = (ulong)matchId,
+		Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+		{
+			SlotIndex = index,
+			SlotState = (int)EPlayerType.SLOT_OPEN,
+			UserId = -1
+		}).ToList()
+	});
+
 	private static void SeedUnfinished(AppDbContext db, long matchId, string? game = ClientGames.ZeroHour, bool firstWins = true, ELobbyType lobbyType = ELobbyType.QuickMatch)
 	{
 		Match match = new Match { Id = matchId, Name = "m", MapName = "map", RosterType = "1v1", TrackStats = true, LobbyType = lobbyType, StartedAt = MatchSeed.Origin, Game = game };
@@ -208,6 +223,7 @@ public class PlayerStatsFromMatchesTests
 	private static async Task Finish(ProbeDatabase probe, long matchId)
 	{
 		await using AppDbContext db = probe.Open();
+		await Database.MatchHistory.FinalizeAndScheduleExternalPublication(db, FinishedLobby(matchId));
 	}
 
 	[ProbeTheory]

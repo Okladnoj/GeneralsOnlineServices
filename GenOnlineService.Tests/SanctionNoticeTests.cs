@@ -21,6 +21,31 @@ namespace GenOnlineService.Tests
 			return Task.CompletedTask;
 		}
 
+		private static Lobby NewLobby(long id, ulong matchID)
+		{
+			EPlayerType[] states = { EPlayerType.SLOT_PLAYER, EPlayerType.SLOT_PLAYER, EPlayerType.SLOT_OPEN, EPlayerType.SLOT_OPEN, EPlayerType.SLOT_OPEN, EPlayerType.SLOT_OPEN, EPlayerType.SLOT_OPEN, EPlayerType.SLOT_OPEN };
+			return Lobby.FromLive(new LobbyLive
+			{
+				Id = id,
+				Owner = Host,
+				State = (int)ELobbyState.GAME_SETUP,
+				Type = (int)ELobbyType.CustomGame,
+				StartPhase = "none",
+				MatchId = matchID,
+				Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+				{
+					SlotIndex = index,
+					SlotState = (int)states[index],
+					UserId = index < 2 ? index + 1 : -1,
+					Side = 10 + index,
+					Color = index,
+					Team = index,
+					StartPosition = index,
+					JoinSequence = index < 2 ? index + 1 : 0
+				}).ToList()
+			});
+		}
+
 		[Fact]
 		public void EachKindOfContextParses()
 		{
@@ -121,6 +146,9 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task ALineGoesToTheLobbyTheStaffMemberIsIn()
 		{
+			Lobby[] lobbies = [NewLobby(10, 0), NewLobby(11, 0)];
+
+			Assert.True(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Lobby, 10), Host, "line", lobbies, Record));
 
 			(string group, Message message) = Assert.Single(m_sent);
 			Assert.Equal("lobby:10", group);
@@ -132,6 +160,10 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task NothingGoesToALobbyTheStaffMemberIsNotIn()
 		{
+			Lobby[] lobbies = [NewLobby(10, 0)];
+
+			Assert.False(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Lobby, 10), Outsider, "line", lobbies, Record));
+			Assert.False(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Lobby, 12), Host, "line", lobbies, Record));
 			Assert.Empty(m_sent);
 		}
 
@@ -172,6 +204,9 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task AMatchLineGoesToTheLobbyOfThatMatchUnderTheMatchConversation()
 		{
+			Lobby[] lobbies = [NewLobby(10, 76), NewLobby(11, 77)];
+
+			Assert.True(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Match, 77), Host, "line", lobbies, Record));
 
 			(string group, Message message) = Assert.Single(m_sent);
 			Assert.Equal("lobby:11", group);
@@ -182,6 +217,10 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task NothingGoesToAMatchTheStaffMemberIsNotIn()
 		{
+			Lobby[] lobbies = [NewLobby(10, 77)];
+
+			Assert.False(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Match, 77), Outsider, "line", lobbies, Record));
+			Assert.False(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Match, 78), Host, "line", lobbies, Record));
 			Assert.Empty(m_sent);
 		}
 	}

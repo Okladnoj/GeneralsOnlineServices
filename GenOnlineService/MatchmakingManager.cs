@@ -165,21 +165,6 @@ public class Playlist
 	public bool AllowArmySelection { get; private set; }
 	public UInt16 GracePeriodAtMinPlayersMSec { get; private set; }
 	public List<PlaylistMap> Maps { get; private set; }
-
-	public Playlist(UInt16 a_PlaylistID, string a_strName,
-		int a_MinPlayers, int a_DesiredPlayers, int a_MinSelectedMaps, bool a_bAllowTeams, int a_TeamSize, bool a_bAllowArmySelection, UInt16 a_gracePeriodAtMinPlayersMSec, List<PlaylistMap> allowedMaps)
-	{
-		PlaylistID = a_PlaylistID;
-		Name = a_strName;
-		MinPlayers = a_MinPlayers;
-		MinSelectedMaps = a_MinSelectedMaps;
-		DesiredPlayers = a_DesiredPlayers;
-		AllowTeams = a_bAllowTeams;
-		TeamSize = a_TeamSize;
-		AllowArmySelection = a_bAllowArmySelection;
-		GracePeriodAtMinPlayersMSec = a_gracePeriodAtMinPlayersMSec;
-		Maps = allowedMaps;
-	}
 	public bool BotOpponent { get; private set; }
 
 	public Playlist(UInt16 a_PlaylistID, string a_strName,
@@ -274,20 +259,6 @@ static partial class MatchmakingManager
 			playerSession.MatchmakingMapIndicies = new ConcurrentList<int>(lstAllMaps);
 		}
 		return true;
-	}
-
-	private static async Task SendMatchmakingMessage(UserSession cache, string message)
-	{
-		UserSession? sess = GenOnlineService.WebSocketManager.GetSessionFromUser(cache.m_UserID, cache.GetSessionType());
-		if (sess != null)
-		{
-			WebSocketMessage_MatchmakingMessage msg = new WebSocketMessage_MatchmakingMessage();
-			msg.msg_id = (int)EWebSocketMessageID.MATCHMAKING_MESSAGE;
-			msg.message = message;
-			byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(msg));
-
-			sess.QueueWebsocketSend(bytesJSON);
-		}
 	}
 
 	internal static class StatusCodes
@@ -441,122 +412,6 @@ static partial class MatchmakingManager
 			return null;
 		}
 
-		public void DetermineMap(out string strMapName, out string strMapPath)
-		{
-			// If they are in this bucket, they had SOME map overlap with the bucket creator, now we need to find the common ground between everyone
-
-			// TODO_QUICKMATCH: what if we cant find a suitable map?
-
-			// first condense the map list doesn to a list that has mutually agreed upon maps/preferences from all participants
-			//var mapSetFromBucketCreator = new HashSet<int>(lstMapIndices);
-
-			var perPlayerMapSet = new List<HashSet<int>>();
-			var finalMapSet = new HashSet<int>(lstMapIndices.ToList()); // we need to check intersection against this, so pre-populate it with the original bucket creation list, because that's the "biggest set" in theory
-
-			// TODO_QUICKMATCH: Optimize this, it's inefficient
-
-			foreach (MatchmakingBucketMember member in m_lstMembers)
-			{
-				UserSession? memberSession = member.GetAssociatedSession();
-				if (memberSession != null)
-				{
-					perPlayerMapSet.Add(new HashSet<int>(memberSession.MatchmakingMapIndicies.ToList()));
-				}
-			}
-
-			// Find shared values across all of perPlayerMapSet
-			if (perPlayerMapSet.Count > 0)
-			{
-				for (int i = 0; i < perPlayerMapSet.Count; i++)
-				{
-					finalMapSet.IntersectWith(perPlayerMapSet[i]);
-				}
-			}
-
-			// remove any maps that aren't big enough (mainly applies to FFA's where maps may be 6 players but bucket could be 8 players)
-			// NOTE: iterate a real copy, we are mutating finalMapSet below
-			var copyMapSetForIter = new HashSet<int>(finalMapSet);
-			foreach (int mapIndex in copyMapSetForIter)
-			{
-				if (MatchmakingManager.g_Playlists.TryGetValue(PlaylistID, out Playlist? playlist))
-				{
-					if (mapIndex >= 0 && mapIndex < playlist.Maps.Count)
-					{
-						if (playlist.Maps[mapIndex].MaxPlayers < CurrentMemberCount())
-						{
-							finalMapSet.Remove(mapIndex);
-						}
-					}
-				}
-			}
-
-			// Randomly select a map from the map list
-			if (finalMapSet.Count > 0)
-			{
-				// Get the playlist for this bucket
-				if (MatchmakingManager.g_Playlists.TryGetValue(PlaylistID, out Playlist? playlist))
-				{
-					var finalMapIndices = finalMapSet.ToList();
-					int selectedIndex = Random.Shared.Next(finalMapIndices.Count);
-					int mapIndex = finalMapIndices[selectedIndex];
-
-					// Defensive: ensure index is valid for playlist.Maps
-					if (mapIndex >= 0 && mapIndex < playlist.Maps.Count)
-					{
-						strMapName = playlist.Maps[mapIndex].Name;
-						strMapPath = playlist.Maps[mapIndex].Path;
-						return;
-					}
-				}
-			}
-			else
-			{
-				// pick a sensible default (biggest map in playlist), probably not what the players asked for, but we cant play on no map
-				Console.WriteLine("WARNING: No mutually agreed upon map found for matchmaking bucket, falling back to largest map in playlist");
-
-				if (MatchmakingManager.g_Playlists.TryGetValue(PlaylistID, out Playlist? playlist))
-				{
-					int biggestCountSeen = 0;
-					PlaylistMap? mapToUse = null;
-					foreach (var map in playlist.Maps)
-					{
-						if (map.MaxPlayers > biggestCountSeen)
-						{
-							biggestCountSeen = map.MaxPlayers;
-							mapToUse = map;
-						}
-					}
-
-					// TODO_QUICKMATCH: What if it's still null? don't think we can get into that state since we must have some kind of map in the playlist
-					if (mapToUse != null)
-					{
-						strMapName = mapToUse.Name;
-						strMapPath = mapToUse.Path;
-						return;
-					}
-				}
-			}
-
-			// TODO_QUICKMATCH: What happens if you widen when already in a bucket? tell the user htey cant? you would need everyone to expand, or just expand for everyone?
-
-			// Fallback: use first map from bucket creator's list if available
-			if (lstMapIndices.Count > 0 && MatchmakingManager.g_Playlists.TryGetValue(PlaylistID, out Playlist? fallbackPlaylist))
-			{
-				int fallbackIndex = lstMapIndices[0];
-				if (fallbackIndex >= 0 && fallbackIndex < fallbackPlaylist.Maps.Count)
-				{
-					strMapName = fallbackPlaylist.Maps[fallbackIndex].Name;
-					strMapPath = fallbackPlaylist.Maps[fallbackIndex].Path;
-					return;
-				}
-			}
-
-			// If no map found, set to empty
-			strMapName = string.Empty;
-			strMapPath = string.Empty;
-
-		}
-
 		internal static bool IsBot(UserSession session) => StaffRoles.HasPermission(session.m_UserID, Permissions.BotsRun);
 
 		// Two buckets or a bucket and a joiner pair only when no kind of player would appear twice
@@ -632,6 +487,62 @@ static partial class MatchmakingManager
 		private async Task CreateFormationLobbyAsync(Playlist playlist, Formation formation)
 		{
 			var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
+			try
+			{
+				using var scope = ServiceLocator.Services.CreateScope();
+				var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+				await using var db = await factory.CreateDbContextAsync();
+
+				// the stored blocks decide before the match forms, so a block another copy made and this one missed never pairs the two
+				var blocks = await RealtimeBlocks.BlocksAmongAsync(db, formation.Players.Select(player => player.m_UserID).ToArray());
+				if (blocks is { Count: > 0 })
+				{
+					foreach (long blocker in blocks.Select(block => block.UserId).Distinct())
+						await RealtimeBlocks.ReloadAsync(blocker);
+					s_log.LogInformation("QuickMatch formation of bucket {BucketId} dropped for {Count} stored blocks among its players", m_BucketID, blocks.Count);
+					await AbortQuickMatchAutoStartAsync(MatchRequeueReason.SetupFailed);
+					return;
+				}
+
+				foreach (var player in formation.Players)
+				{
+					await Database.Leaderboards.CreateUserEntriesIfNotExists(db, ClientGames.RatedOf(Build.Game), player.m_UserID);
+					await SendStatus(player, StatusCodes.Creating, new { Players = formation.Players.Length, Map = formation.Map.Name });
+				}
+				var host = formation.Players[0];
+				var hostData = GenOnlineService.WebSocketManager.GetSharedDataForUser(host.m_UserID);
+				if (hostData == null) throw new InvalidOperationException("QuickMatch host session disappeared.");
+				if (!IsFormationCurrent()) throw new InvalidOperationException("QuickMatch formation changed.");
+				MapRef quickMap = GenOnlineService.Playlists.PlaylistMapRefs.Of(formation.Map);
+				m_LobbyID = await lobbyManager.CreateLobby(db, host, hostData.m_strDisplayName, "Quickmatch Lobby", quickMap.Name, quickMap.Path,
+					quickMap.Official, formation.Players.Length, 12345, false, !playlist.BotOpponent, 10000, false, false, String.Empty, -5, false, Constants.g_DefaultCameraMaxHeight,
+					Build, ELobbyType.QuickMatch);
+				var lobby = lobbyManager.GetLobby(m_LobbyID) ?? throw new InvalidOperationException("QuickMatch lobby creation failed.");
+				lobby.SetQuickMatchPlaylist(playlist.PlaylistID, playlist.AllowArmySelection, playlist.BotOpponent);
+				foreach (var player in formation.Players) lobby.MatchedUserIDs.Add(player.m_UserID);
+				var found = new MatchFoundEvent
+				{
+					LobbyId = m_LobbyID,
+					Map = new MapRef { Name = lobby.MapName, Path = lobby.MapPathWire, Official = lobby.IsMapOfficial },
+					Players = formation.Players.Length
+				};
+				lock (m_StateLock)
+				{
+					if (!IsFormationCurrent()) throw new InvalidOperationException("QuickMatch formation changed.");
+					m_bWaitingOnLobbyJoins = true;
+					m_timeStartedWaitingOnLobbyJoins = Environment.TickCount64;
+					foreach (var player in formation.Players) RealtimeOut.Fire(RealtimeOut.UserGame(player.m_UserID).MatchFound(found));
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "QuickMatch formation failed for bucket {BucketId}", m_BucketID);
+				await AbortQuickMatchAutoStartAsync(MatchRequeueReason.SetupFailed);
+			}
+			finally
+			{
+				lock (m_StateLock) m_bCreatingLobby = false;
+			}
 		}
 
 		public bool DoMapSelectionsIntersect(ConcurrentList<int> lstRhs)
@@ -977,11 +888,6 @@ static partial class MatchmakingManager
 		Int64 m_timeStartedWaitingOnLobbyJoins = -1;
 
 		// how long we give everyone to actually connect to the QuickMatch lobby before we give up on the stragglers
-		private const Int64 c_LobbyJoinTimeoutMSec = 45000;
-		private const int c_GameStartCountdownMSec = 5000;
-		private const int c_SetupClientTimeoutMarginMSec = 2000;
-
-		// how long we give everyone to actually connect to the QuickMatch lobby before we give up on the stragglers
 		private const Int64 LobbyJoinTimeoutMs = 45000;
 		private const int GameStartCountdownMs = 5000;
 		private const int SetupClientTimeoutMarginMs = 2000;
@@ -1026,7 +932,7 @@ static partial class MatchmakingManager
 
 		private async Task TriggerFullMeshConnectivityChecks(Lobby lobby)
 		{
-			await lobby.StartFullMeshConnectivityCheck();
+			m_MeshCheckID = await lobby.StartMeshCheckAsync();
 			lock (m_StateLock)
 			{
 				// Publish the state transition before any notification work. If a send fails, the
@@ -1046,78 +952,15 @@ static partial class MatchmakingManager
 			}
 		}
 
-		private async Task AbortQuickMatchAutoStart(string reason)
-		{
-			List<UserSession> sessionsToRequeue = new();
-			lock (m_StateLock)
-			{
-				if (m_bAbortInProgress || m_bStartCommitted)
-				{
-					return;
-				}
-
-				m_bAbortInProgress = true;
-				m_bPendingDeletion = true;
-
-				foreach (MatchmakingBucketMember member in m_lstMembers)
-				{
-					UserSession? memberSession = member.GetAssociatedSession();
-					if (memberSession != null)
-					{
-						sessionsToRequeue.Add(memberSession);
-					}
-				}
-
-				m_StartTime = -1;
-				m_bWaitingOnLobbyJoins = false;
-				m_bHasStartedCountdown = false;
-				m_bWaitingOnMeshConnectivityChecks = false;
-			}
-
-			LobbyManager lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-			Lobby? quickMatchLobby = lobbyManager.GetLobby(m_LobbyID);
-			if (quickMatchLobby != null)
-			{
-				foreach (UserSession memberSession in sessionsToRequeue)
-				{
-					LobbyMember? lobbyMember = quickMatchLobby.GetMemberFromUserID(memberSession.m_UserID);
-					if (lobbyMember != null)
-					{
-						// TODO: Remove this fallback once all supported clients handle MATCHMAKING_ACTION_REQUEUE.
-						// Legacy clients do not understand the requeue action, but they can still tear down
-						// peer and anti-cheat connections before joining the next temporary lobby.
-						quickMatchLobby.SendPeerTeardownToDepartingMember(lobbyMember);
-						await quickMatchLobby.RemoveMember(lobbyMember);
-					}
-				}
-
-				await lobbyManager.DeleteLobby(quickMatchLobby);
-			}
-
-			WebSocketMessage_Simple requeueAction = new WebSocketMessage_Simple();
-			requeueAction.msg_id = (int)EWebSocketMessageID.MATCHMAKING_ACTION_REQUEUE;
-			byte[] requeueActionJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(requeueAction));
-
-			foreach (UserSession memberSession in sessionsToRequeue)
-			{
-				if (await TryRequeueRegisteredPlayer(memberSession, requeueActionJSON))
-				{
-					await SendMatchmakingMessage(memberSession, reason);
-					await SendMatchmakingMessage(memberSession, "Re-queueing you into matchmaking...");
-				}
-			}
-
-			m_lstMembers.Clear();
-			m_LobbyID = -1;
-
-			MatchmakingManager.DestroyBucket(this);
-		}
-
 		private async Task AbortQuickMatchAutoStartAsync(MatchRequeueReason reason, bool dropNonJoiners = false)
 		{
 			LobbyManager lobbies = ServiceLocator.Services.GetRequiredService<LobbyManager>();
 			Lobby? held = m_LobbyID == -1 ? null : lobbies.GetLobby(m_LobbyID);
 			if (held != null && !await held.TryReserveForStartAsync())
+			{
+				return;
+			}
+			if (held == null && FrozenOrReleasedByHandover(lobbies))
 			{
 				return;
 			}
@@ -1233,6 +1076,11 @@ static partial class MatchmakingManager
 
 			var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
 
+			if (FrozenOrReleasedByHandover(lobbyManager))
+			{
+				return;
+			}
+
 			// drop any members whose session has gone away, otherwise they are counted forever and the bucket can
 			// never reach the "everyone is in the lobby" condition
 			if (PruneDeadMembers())
@@ -1241,7 +1089,7 @@ static partial class MatchmakingManager
 			}
 
 			// TODO_QUICKMATCH: What if the playlist is null? is this even possible since we validated before creating the bucket
-			if (g_Playlists.TryGetValue(PlaylistID, out Playlist? playlist))
+			if (Playlists.TryGetValue(PlaylistID, out Playlist? playlist))
 			{
 				// nobody left? clean ourselves up rather than lingering as a ghost bucket
 				if (CurrentMemberCount() == 0 && !bWaitingOnLobbyJoins && !bHasStartedCountdown)
@@ -1252,7 +1100,7 @@ static partial class MatchmakingManager
 
 				if (bAutoStartInvalidated)
 				{
-					await AbortQuickMatchAutoStart("QuickMatch auto-start was aborted because a player left during match setup.");
+					await AbortQuickMatchAutoStartAsync(MatchRequeueReason.PlayerLeft);
 					return;
 				}
 
@@ -1261,56 +1109,69 @@ static partial class MatchmakingManager
 					Lobby? lobbyDuringMeshCheck = lobbyManager.GetLobby(m_LobbyID);
 					if (lobbyDuringMeshCheck == null)
 					{
-						await AbortQuickMatchAutoStart("QuickMatch auto-start was aborted because the temporary lobby no longer exists.");
+						if (FrozenOrReleasedByHandover(lobbyManager))
+						{
+							return;
+						}
+						await AbortQuickMatchAutoStartAsync(MatchRequeueReason.LobbyGone);
 						return;
 					}
 
 					await lobbyDuringMeshCheck.ProcessPendingFullMeshConnectivityChecks();
 
-					if (!lobbyDuringMeshCheck.PendingFullMeshConnectivityChecks)
+					if (await lobbyDuringMeshCheck.GetValidatedMeshCheckResultAsync(m_MeshCheckID) is bool meshComplete)
 					{
-						bool bStartCountdown;
-						bool bAbortStart;
-						bool bInvalidatedAtDecision;
-						lock (m_StateLock)
+						// a forced move that won the lobby gate during the await freezes the setup, the move then carries it on
+						if (!await lobbyDuringMeshCheck.TryReserveForStartAsync())
 						{
-							bInvalidatedAtDecision = m_bAutoStartInvalidated;
-							if (m_bStartCommitted || m_bAbortInProgress || m_bPendingDeletion)
+							return;
+						}
+						try
+						{
+							bool bStartCountdown;
+							bool bAbortStart;
+							bool bInvalidatedAtDecision;
+							lock (m_StateLock)
 							{
-								bStartCountdown = false;
-								bAbortStart = false;
-							}
-							else
-							{
-								m_bWaitingOnMeshConnectivityChecks = false;
-								bStartCountdown = !bInvalidatedAtDecision && lobbyDuringMeshCheck.LastFullMeshConnectivityCheckOutcome == true;
-								bAbortStart = !bStartCountdown;
-								if (bStartCountdown)
+								bInvalidatedAtDecision = m_bAutoStartInvalidated;
+								if (m_bStartCommitted || m_bAbortInProgress || m_bPendingDeletion)
 								{
-									m_StartTime = Environment.TickCount64 + c_GameStartCountdownMSec;
-									m_bHasStartedCountdown = true;
+									bStartCountdown = false;
+									bAbortStart = false;
+								}
+								else
+								{
+									m_bWaitingOnMeshConnectivityChecks = false;
+									bStartCountdown = IsFormationCurrent(lobbyDuringMeshCheck) && meshComplete;
+									bAbortStart = !bStartCountdown;
+									if (bStartCountdown)
+									{
+										m_StartTime = Environment.TickCount64 + GameStartCountdownMs;
+										m_bHasStartedCountdown = true;
+									}
 								}
 							}
-						}
 
-						if (bStartCountdown)
-						{
-							QueueSetupProgress(c_GameStartCountdownMSec + c_SetupClientTimeoutMarginMSec, c_GameStartCountdownMSec);
-							foreach (MatchmakingBucketMember member in m_lstMembers)
+							if (bStartCountdown)
 							{
-								UserSession? memberSession = member.GetAssociatedSession();
-								if (memberSession != null)
+								QueueSetupProgress(GameStartCountdownMs + SetupClientTimeoutMarginMs, GameStartCountdownMs);
+								foreach (MatchmakingBucketMember member in m_lstMembers)
 								{
-									await SendMatchmakingMessage(memberSession, $"Starting game in {c_GameStartCountdownMSec / 1000} seconds.");
+									UserSession? memberSession = member.GetAssociatedSession();
+									if (memberSession != null)
+									{
+										await SendStatus(memberSession, StatusCodes.Starting, new { Seconds = GameStartCountdownMs / 1000 });
+									}
 								}
 							}
+							else if (bAbortStart)
+							{
+								await AbortQuickMatchAutoStartAsync(bInvalidatedAtDecision ? MatchRequeueReason.PlayerLeft : MatchRequeueReason.MeshIncomplete);
+							}
 						}
-						else if (bAbortStart)
+						finally
 						{
-							string reason = bInvalidatedAtDecision
-								? "QuickMatch auto-start was aborted because a player left during match setup."
-								: "QuickMatch auto-start was aborted because not all players were fully mesh-connected.";
-							await AbortQuickMatchAutoStart(reason);
+							lobbyDuringMeshCheck.ReleaseStartReservation();
 						}
 					}
 
@@ -1327,40 +1188,57 @@ static partial class MatchmakingManager
 					Lobby? lobbyAfterCountdown = lobbyManager.GetLobby(m_LobbyID);
 					if (lobbyAfterCountdown == null)
 					{
-						await AbortQuickMatchAutoStart("QuickMatch auto-start was aborted because the temporary lobby no longer exists.");
+						if (FrozenOrReleasedByHandover(lobbyManager))
+						{
+							return;
+						}
+						await AbortQuickMatchAutoStartAsync(MatchRequeueReason.LobbyGone);
 						return;
 					}
 
-					bool bStartGame;
-					bool bAbortStart;
-					lock (m_StateLock)
+					bool meshStillValid = await lobbyAfterCountdown.GetValidatedMeshCheckResultAsync(m_MeshCheckID) == true;
+					if (!await lobbyAfterCountdown.TryReserveForStartAsync())
 					{
-						if (m_bStartCommitted || m_bAbortInProgress || m_bPendingDeletion)
+						return;
+					}
+					try
+					{
+						bool bStartGame;
+						bool bAbortStart;
+						lock (m_StateLock)
 						{
-							bStartGame = false;
-							bAbortStart = false;
-						}
-						else
-						{
-							m_bHasStartedCountdown = false;
-							m_StartTime = -1;
-							bStartGame = !m_bAutoStartInvalidated;
-							bAbortStart = !bStartGame;
-							if (bStartGame)
+							if (m_bStartCommitted || m_bAbortInProgress || m_bPendingDeletion)
 							{
-								m_bStartCommitted = true;
-								m_bPendingDeletion = true;
+								bStartGame = false;
+								bAbortStart = false;
+							}
+							else
+							{
+								m_bHasStartedCountdown = false;
+								m_StartTime = -1;
+								bStartGame = meshStillValid && IsFormationCurrent(lobbyAfterCountdown);
+								bAbortStart = !bStartGame;
+								if (bStartGame)
+								{
+									m_bStartCommitted = true;
+									m_bPendingDeletion = true;
+								}
 							}
 						}
-					}
 
-					if (bStartGame)
-					{
-						await StartGameAfterSuccessfulMeshCheck(lobbyAfterCountdown);
+						if (bStartGame)
+						{
+							await StartGameAfterSuccessfulMeshCheck(lobbyAfterCountdown);
+						}
+						else if (bAbortStart)
+						{
+							await AbortQuickMatchAutoStartAsync(MatchRequeueReason.PlayerLeft);
+						}
+
 					}
-					else if (bAbortStart)
+					finally
 					{
-						await AbortQuickMatchAutoStart("QuickMatch auto-start was aborted because a player left during match setup.");
+						lobbyAfterCountdown.ReleaseStartReservation();
 					}
 
 					return;
@@ -1386,8 +1264,7 @@ static partial class MatchmakingManager
 								UserSession? memberSession = member.GetAssociatedSession();
 								if (memberSession != null)
 								{
-									await SendMatchmakingMessage(memberSession,
-										String.Format("Matchmaker has reached the minimum number of players required. Starting in {0} seconds (more players can still join in the mean time)", playlist.GracePeriodAtMinPlayersMSec / 1000));
+									await SendStatus(memberSession, StatusCodes.GraceCountdown, new { Seconds = playlist.GracePeriodAtMinPlayersMSec / 1000 });
 								}
 							}
 						}
@@ -1402,7 +1279,7 @@ static partial class MatchmakingManager
 								UserSession? memberSession = member.GetAssociatedSession();
 								if (memberSession != null)
 								{
-									await SendMatchmakingMessage(memberSession, "One or more players have left which resulted in the matchmaker dropping below the minimum players required to start - the countdown to start has been cancelled");
+									await SendStatus(memberSession, StatusCodes.GraceCancelled);
 								}
 							}
 						}
@@ -1419,95 +1296,15 @@ static partial class MatchmakingManager
 							UserSession? memberSession = member.GetAssociatedSession();
 							if (memberSession != null)
 							{
-								await SendMatchmakingMessage(memberSession, "Expanding search criteria to find more players...");
+								await SendStatus(memberSession, StatusCodes.Expanding);
 							}
 						}
                     }
 
                     // did we hit the timer OR have enough players to start?
                     bool bMinPlayersCountdownExpired = m_bReachedMinPlayers && (Environment.TickCount64 - m_timeReachedMinPlayers) > playlist.GracePeriodAtMinPlayersMSec;
-					if (bMinPlayersCountdownExpired || CurrentMemberCount() >= DesiredPlayers)
-					{
-						// reset min player countdown
-						m_bReachedMinPlayers = false;
-						m_timeReachedMinPlayers = -1;
-
-						lock (m_StateLock)
-						{
-							m_bWaitingOnLobbyJoins = true;
-							m_timeStartedWaitingOnLobbyJoins = Environment.TickCount64;
-						}
-
-						// tell everyone
-						UserSession? dummyHostUser = null;
-						foreach (MatchmakingBucketMember member in m_lstMembers)
-						{
-							UserSession? memberSession = member.GetAssociatedSession();
-							if (memberSession != null)
-							{
-								// create lb data if necessary
-								using var scope = ServiceLocator.Services.CreateScope();
-								var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-								await using var db = await factory.CreateDbContextAsync();
-
-								await Database.Leaderboards.CreateUserEntriesIfNotExists(db, memberSession.m_UserID);
-
-								if (dummyHostUser == null)
-								{
-									dummyHostUser = memberSession;
-								}
-								await SendMatchmakingMessage(memberSession, "Creating a QuickMatch lobby for everyone...");
-							}
-						}
-
-						// should have a user by now
-						if (dummyHostUser != null)
-						{
-							SharedUserData? dummyHostUserData = GenOnlineService.WebSocketManager.GetSharedDataForUser(dummyHostUser.m_UserID);
-
-							if (dummyHostUserData != null)
-							{
-								// make a lobby
-								DetermineMap(out string strMapName, out string strMapPath);
-
-								using var scope = ServiceLocator.Services.CreateScope();
-								var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-								await using var db = await factory.CreateDbContextAsync();
-
-								m_LobbyID = await lobbyManager.CreateLobby(db, dummyHostUser, dummyHostUserData.m_strDisplayName, "Quickmatch Lobby", strMapName, strMapPath + ".map",
-										true, playlist.DesiredPlayers, "", 12345, false, true, 10000, false, String.Empty, -5, false, Constants.g_DefaultCameraMaxHeight, dummyHostUser.ExeCRC, dummyHostUser.IniCRC, ELobbyType.QuickMatch,
-										dummyHostUser.AnticheatID);
-
-								Lobby? quickMatchLobby = lobbyManager.GetLobby(m_LobbyID);
-								if (quickMatchLobby != null)
-								{
-									foreach (MatchmakingBucketMember member in m_lstMembers)
-									{
-										UserSession? memberSession = member.GetAssociatedSession();
-										if (memberSession != null)
-										{
-											quickMatchLobby.MatchedUserIDs.Add(memberSession.m_UserID);
-										}
-									}
-								}
-
-								// tell both to join our lobby
-								WebSocketMessage_MatchmakerJoinLobby joinAction = new WebSocketMessage_MatchmakerJoinLobby();
-								joinAction.msg_id = (int)EWebSocketMessageID.MATCHMAKING_ACTION_JOIN_PREARRANGED_LOBBY;
-								joinAction.lobby_id = m_LobbyID;
-								byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(joinAction));
-
-								foreach (MatchmakingBucketMember member in m_lstMembers)
-								{
-									UserSession? memberSession = member.GetAssociatedSession();
-									if (memberSession != null)
-									{
-										memberSession.QueueWebsocketSend(bytesJSON);
-									}
-								}
-							}
-						}
-					}
+					var formation = TryBeginFormation(playlist, bMinPlayersCountdownExpired);
+					if (formation != null) await CreateFormationLobbyAsync(playlist, formation);
 				}
 				else
 				{
@@ -1551,15 +1348,16 @@ static partial class MatchmakingManager
 						if (lobby == null)
 						{
 							// the lobby went away underneath us (deleted/failed) - don't leave everyone stuck waiting forever
-							Console.WriteLine("Matchmaking bucket lost its QuickMatch lobby {0} while waiting on joins, abandoning bucket", m_LobbyID);
+							s_log.LogWarning("Matchmaking bucket lost QuickMatch lobby {LobbyId} while waiting on joins; abandoning bucket", m_LobbyID);
 
 							foreach (MatchmakingBucketMember member in m_lstMembers)
 							{
 								UserSession? memberSession = member.GetAssociatedSession();
 								if (memberSession != null)
 								{
+									MatchmakingManager.RecordQueueExit(memberSession, "setup_failed");
 									memberSession.IsRegisteredForMatchmaking = false;
-									await SendMatchmakingMessage(memberSession, "The QuickMatch lobby could not be created. Please try matchmaking again.");
+									await SendLeft(memberSession, "setup_failed");
 								}
 							}
 
@@ -1571,50 +1369,16 @@ static partial class MatchmakingManager
 
 						// has someone failed to connect? drop them so the rest of the players aren't stuck here forever
 						bool bJoinTimeoutExpired = m_timeStartedWaitingOnLobbyJoins != -1
-							&& (Environment.TickCount64 - m_timeStartedWaitingOnLobbyJoins) > c_LobbyJoinTimeoutMSec;
+							&& (Environment.TickCount64 - m_timeStartedWaitingOnLobbyJoins) > LobbyJoinTimeoutMs;
 
-						if (bJoinTimeoutExpired && lobby.NumCurrentPlayers != CurrentMemberCount())
+						if (bJoinTimeoutExpired && !IsFormationCurrent(lobby))
 						{
-							foreach (MatchmakingBucketMember member in m_lstMembers)
-							{
-								UserSession? memberSession = member.GetAssociatedSession();
-								if (memberSession == null || lobby.GetMemberFromUserID(memberSession.m_UserID) == null)
-								{
-									if (memberSession != null)
-									{
-										Console.WriteLine("User {0} failed to join QuickMatch lobby {1} in time, dropping from bucket", memberSession.m_UserID, m_LobbyID);
-										memberSession.IsRegisteredForMatchmaking = false;
-										await SendMatchmakingMessage(memberSession, "You failed to join the QuickMatch lobby in time and have been removed from matchmaking.");
-									}
-
-									m_lstMembers.Remove(member);
-								}
-							}
-
-							// not enough players survived? tear the whole thing down and let people re-queue
-							if (CurrentMemberCount() < MinPlayers)
-							{
-								foreach (MatchmakingBucketMember member in m_lstMembers)
-								{
-									UserSession? memberSession = member.GetAssociatedSession();
-									if (memberSession != null)
-									{
-										memberSession.IsRegisteredForMatchmaking = false;
-										await SendMatchmakingMessage(memberSession, "Not enough players joined the QuickMatch lobby. Please try matchmaking again.");
-									}
-								}
-
-								m_bWaitingOnLobbyJoins = false;
-								m_timeStartedWaitingOnLobbyJoins = -1;
-
-								await lobbyManager.DeleteLobby(lobby);
-								MatchmakingManager.DestroyBucket(this);
-								return;
-							}
+							await AbortQuickMatchAutoStartAsync(MatchRequeueReason.JoinTimeout, dropNonJoiners: true);
+							return;
 						}
 
 						{
-							if (lobby.NumCurrentPlayers == CurrentMemberCount()) // everyone is in, lets start for real
+							if (IsFormationCurrent(lobby))
 							{
 								m_timeStartedWaitingOnLobbyJoins = -1;
 
@@ -1662,116 +1426,6 @@ static partial class MatchmakingManager
 	}
 	// Using ConcurrentBag instead of ConcurrentList for lock-free bucket management
 	private static ConcurrentDictionary<UInt16, ConcurrentBag<MatchmakingBucket>> m_dictMatchmakingBuckets = new();
-
-	// TODO_QUICKMATCH: Read from db or file
-	private static Dictionary<UInt16, Playlist> g_Playlists = new()
-	{
-		{ 0, new Playlist(0, "1v1 (Random Armies)", 2, 2, 8, false, -1, false, 0, new List<PlaylistMap>()
-			{
-				new PlaylistMap("[RANK] AKAs Magic ZH v1", "[RANK] AKAs Magic ZH v1", true, 2),
-				new PlaylistMap("[RANK] Arctic Arena ZH v1", "[RANK] Arctic Arena ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Arctic Lagoon ZH v2 (2)", "[RANK] Arctic Lagoon ZH v2", true, 2),
-// 			    new PlaylistMap("[RANK] Barren Badlands Balanced ZH v2 (2)", "[RANK] Barren Badlands Balanced ZH v2", true, 2),
-// 			    new PlaylistMap("[RANK] Black Hell ZH v1", "[RANK] Black Hell ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Blossoming Valley ZH v1 (2)", "[RANK] Blossoming Valley ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Blue Hole ZH v1", "[RANK] Blue Hole ZH v1", true, 2),
-//				new PlaylistMap("[RANK] Canyon of the Dead ZH v2 (2)", "[RANK] Canyon of the Dead ZH v2", true, 2),
-// 			    new PlaylistMap("[RANK] Dammed Scorpion ZH v1", "[RANK] Dammed Scorpion ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Desolated District ZH v1 (2)", "[RANK] Desolated District ZH v1", true, 2),
-				new PlaylistMap("[RANK] Drallim Desert ZH v2", "[RANK] Drallim Desert ZH v2", true, 2),
-// 			    new PlaylistMap("[RANK] Egyptian Oasis ZH v1 (2)", "[RANK] Egyptian Oasis ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Farmlands of the Fallen ZH v1", "[RANK] Farmlands of the Fallen ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Hanamura Temple ZH v1 (2)", "[RANK] Hanamura Temple ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Imminent Victory ZH v2 (2)", "[RANK] Imminent Victory ZH v2", true, 2),
-// 			    new PlaylistMap("[RANK] Liquid Gold ZH v2 (2)", "[RANK] Liquid Gold ZH v2", true, 2),
-				new PlaylistMap("[RANK] Mountain Mayhem v2 (2)", "[RANK] Mountain Mayhem v2", true, 2),
-				new PlaylistMap("[RANK] Natural Threats ZH v4 (2)", "[RANK] Natural Threats ZH v4", true, 2),
-// 			    new PlaylistMap("[RANK] Sakura Forest II ZH v1", "[RANK] Sakura Forest II ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] Sand Scorpion (2)", "[RANK] Sand Scorpion", true, 2),
-// 			    new PlaylistMap("[RANK] Snowy Drought ZH v5 (2)", "[RANK] Snowy Drought ZH v5", true, 2),
-// 			    new PlaylistMap("[RANK] Sovereignty ZH v1", "[RANK] Sovereignty ZH v1", true, 2),
-				new PlaylistMap("[RANK] TD NoBugsCars ZH v1 (2)", "[RANK] TD NoBugsCars ZH v1", true, 2),
-				new PlaylistMap("[RANK] Vendetta ZH v1 (2)", "[RANK] Vendetta ZH v1", true, 2),
-// 			    new PlaylistMap("[RANK] ZH Carrier is Over v2 (2)", "[RANK] ZH Carrier is Over v2", true, 2),
-				new PlaylistMap("Arabia v2 (2)", "Arabia v2", true, 2),
-// 			    new PlaylistMap("Battle Plan ZH v3", "Battle Plan ZH v3", true, 2),
- 			    new PlaylistMap("Canyon Frost ZH v1", "Canyon Frost ZH v1", true, 2),
-				new PlaylistMap("Forest of Camelot ZH v4 (2)", "Forest of Camelot ZH v4", true, 2),
-				new PlaylistMap("Koujou Okawa v3", "Koujou Okawa v3", true, 2),
-				new PlaylistMap("Mirmulnir v4 (2)", "Mirmulnir v4", true, 2),
-				new PlaylistMap("Oxygen 1", "Oxygen 1", true, 2),
-// 			    new PlaylistMap("SandForest Domination v5 (2)", "SandForest Domination v5", true, 2),
-// 			    new PlaylistMap("Seasonal Conflict Summer V2 (2)", "Seasonal Conflict Summer V2", true, 2),
-// 			    new PlaylistMap("Shivas Paradise v4", "Shivas Paradise v4", true, 2),
-				new PlaylistMap("Terraform v2 (2)", "Terraform v2", true, 2),
-// 			    new PlaylistMap("Thermopylae v5", "Thermopylae v5", true, 2),
-// 			    new PlaylistMap("Tiny Tactics ZH v2", "Tiny Tactics ZH v2", true, 2),
-				new PlaylistMap("Toxic Lake v5 (2)", "Toxic Lake v5", true, 2),
-				new PlaylistMap("Tremble v2 (2)", "Tremble v2", true, 2),
-// 			    new PlaylistMap("yota nation arena v3", "yota nation arena v3", true, 2),
-			}
-		) },
-
-		/* PRE-WS list:
-		 * { 0, new Playlist(0, "1v1 (Random Armies)", 2, 2, 1, false, -1, false, 0, new List<PlaylistMap>()
-			{
-				new PlaylistMap("[RANK] Snowy Drought ZH v5 (2)", "[RANK] Snowy Drought ZH v5", true, 2),
-				new PlaylistMap("[RANK] Natural Threats ZH v4 (2)", "[RANK] Natural Threats ZH v4", true, 2),
-				new PlaylistMap("[RANK] Arctic Lagoon ZH v2 (2)", "[RANK] Arctic Lagoon ZH v2", true, 2),
-				new PlaylistMap("[RANK] ZH Carrier is Over v2 (2)", "[RANK] ZH Carrier is Over v2", true, 2),
-				new PlaylistMap("[RANK] Vendetta ZH v1 (2)", "[RANK] Vendetta ZH v1", true, 2),
-				new PlaylistMap("[RANK] TD NoBugsCars ZH v1 (2)", "[RANK] TD NoBugsCars ZH v1", true, 2),
-				new PlaylistMap("[RANK] Sand Scorpion (2)", "[RANK] Sand Scorpion", true, 2),
-				new PlaylistMap("[RANK] Mountain Mayhem v2 (2)", "[RANK] Mountain Mayhem v2", true, 2),
-				new PlaylistMap("[RANK] Liquid Gold ZH v2 (2)", "[RANK] Liquid Gold ZH v2", true, 2),
-				new PlaylistMap("[RANK] Imminent Victory ZH v2 (2)", "[RANK] Imminent Victory ZH v2", true, 2),
-				new PlaylistMap("[RANK] Egyptian Oasis ZH v1 (2)", "[RANK] Egyptian Oasis ZH v1", true, 2),
-				new PlaylistMap("[RANK] Desolated District ZH v1 (2)", "[RANK] Desolated District ZH v1", true, 2),
-				new PlaylistMap("[RANK] Canyon of the Dead ZH v2 (2)", "[RANK] Canyon of the Dead ZH v2", true, 2),
-				new PlaylistMap("[RANK] Blossoming Valley ZH v1 (2)", "[RANK] Blossoming Valley ZH v1", true, 2),
-				//new PlaylistMap("[RANK] Battle Plan ZH v1 (2)", "[RANK] Battle Plan ZH v1", true, 2), // NOTE: Disabled. OldA say it is bugged according to map creator.
-				new PlaylistMap("[RANK] Barren Badlands Balanced ZH v2 (2)", "[RANK] Barren Badlands Balanced ZH v2", true, 2),
-
-				// new maps added in 12_05_25 update
-				new PlaylistMap("Battle Plan ZH v3", "Battle Plan ZH v3", true, 2),
-                new PlaylistMap("Canyon Frost ZH v1", "Canyon Frost ZH v1", true, 2),
-                new PlaylistMap("Koujou Okawa v3", "Koujou Okawa v3", true, 2),
-                new PlaylistMap("Oxygen 1", "Oxygen 1", true, 2),
-                new PlaylistMap("Shivas Paradise v4", "Shivas Paradise v4", true, 2),
-                new PlaylistMap("Thermopylae v5", "Thermopylae v5", true, 2),
-                new PlaylistMap("Tiny Tactics ZH v2", "Tiny Tactics ZH v2", true, 2),
-                new PlaylistMap("yota nation arena v3", "yota nation arena v3", true, 2),
-                new PlaylistMap("[RANK] AKAs Magic ZH v1", "[RANK] AKAs Magic ZH v1", true, 2),
-                new PlaylistMap("[RANK] Arctic Arena ZH v1", "[RANK] Arctic Arena ZH v1", true, 2),
-                new PlaylistMap("[RANK] Black Hell ZH v1", "[RANK] Black Hell ZH v1", true, 2),
-                new PlaylistMap("[RANK] Blue Hole ZH v1", "[RANK] Blue Hole ZH v1", true, 2),
-                new PlaylistMap("[RANK] Dammed Scorpion ZH v1", "[RANK] Dammed Scorpion ZH v1", true, 2),
-                new PlaylistMap("[RANK] Drallim Desert ZH v2", "[RANK] Drallim Desert ZH v2", true, 2),
-                new PlaylistMap("[RANK] Farmlands of the Fallen ZH v1", "[RANK] Farmlands of the Fallen ZH v1", true, 2),
-                new PlaylistMap("[RANK] Sakura Forest II ZH v1", "[RANK] Sakura Forest II ZH v1", true, 2),
-                new PlaylistMap("[RANK] Sovereignty ZH v1", "[RANK] Sovereignty ZH v1", true, 2),
-
-				// new maps added in 4_28_26 EAC update (for WS / from GR)
-				new PlaylistMap("Arabia v2 (2)", "Arabia v2", true, 2),
-				new PlaylistMap("SandForest Domination v5 (2)", "SandForest Domination v5", true, 2),
-				new PlaylistMap("Toxic Lake v4 (2)", "Toxic Lake v4", true, 2),
-				new PlaylistMap("Tremble v2 (2)", "Tremble v2", true, 2),
-				new PlaylistMap("[RANK] Hanamura Temple ZH v1 (2)", "[RANK] Hanamura Temple ZH v1", true, 2),
-			}
-		) },
-		*/
-
-		{ 1, new Playlist(1, "6-8P FFA (Random Armies)", 6, 8, 1, false, -1, false, 30000, new List<PlaylistMap>()
-			{
-				new PlaylistMap("Beijing Uprise v4 (6)", "Beijing Uprise v4", true, 6),
-				new PlaylistMap("Defcon6 (6)", "Defcon6", false, 6),
-				new PlaylistMap("Taiga Terror (6)", "Taiga Terror", true, 6),
-				new PlaylistMap("Swamp Assault v3 [WBC2021] (7)", "Swamp Assault v3 [WBC2021]", true, 7),
-				new PlaylistMap("[RANK] Muddy Madness ZH v1 (8)", "[RANK] Muddy Madness ZH v1", true, 8),
-				new PlaylistMap("[RANK] Wastelands Dust ZH v1 (8)", "[RANK] Wastelands Dust ZH v1", true, 8)
-			}
-		) }
-	};
 
 	// The playlists staff set up, read from the catalog snapshot
 	private static IReadOnlyDictionary<UInt16, Playlist> Playlists => GenOnlineService.Playlists.PlaylistCatalog.Current.Playlists;
@@ -2097,31 +1751,6 @@ static partial class MatchmakingManager
 			{
 				lstSessions.Remove(wrSession);
 			}
-		}
-	}
-
-	private static async Task<bool> TryRequeueRegisteredPlayer(UserSession session, byte[] requeueActionJSON)
-	{
-		await session.MatchmakingStateLock.WaitAsync();
-		try
-		{
-			if (!session.IsRegisteredForMatchmaking)
-			{
-				return false;
-			}
-
-			if (!IsPendingSession(session))
-			{
-				lstSessions.Add(new WeakReference<UserSession>(session));
-			}
-
-			session.UpdateSessionLobbyID(-1);
-			session.QueueWebsocketSend(requeueActionJSON);
-			return true;
-		}
-		finally
-		{
-			session.MatchmakingStateLock.Release();
 		}
 	}
 

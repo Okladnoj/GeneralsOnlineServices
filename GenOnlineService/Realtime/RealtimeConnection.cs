@@ -126,10 +126,36 @@ namespace GenOnlineService
 		internal static int WriteLocal(LocalChatGroups groups, ConnectionOutboxes outboxes, string group, string methodName, object? argument, IReadOnlyCollection<long> skipped,
 			Func<HubConnectionContext, SerializedHubMessage, ValueTask>? write = null)
 		{
+			string[] recipients = groups.Recipients(group, skipped);
+			if (recipients.Length == 0)
+			{
+				return 0;
+			}
 
 			Func<HubConnectionContext, SerializedHubMessage, ValueTask> send = write ?? (static (connection, message) => connection.WriteAsync(message));
 			SerializedHubMessage message = new SerializedHubMessage(new InvocationMessage(methodName, new object?[] { argument }));
 			int queued = 0;
+			foreach (string connectionID in recipients)
+			{
+				if (!s_connections.TryGetValue(connectionID, out HubConnectionContext? connection))
+				{
+					// a group call that raced the disconnect left the entry behind
+					groups.RemoveConnection(connectionID);
+					outboxes.Remove(connectionID);
+					continue;
+				}
+
+				if (outboxes.Enqueue(connectionID, () => send(connection, message), connection.Abort))
+				{
+					queued++;
+				}
+
+				// a disconnect between the lookup and the enqueue leaves no outbox behind
+				if (!s_connections.ContainsKey(connectionID))
+				{
+					outboxes.Remove(connectionID);
+				}
+			}
 			return queued;
 		}
 

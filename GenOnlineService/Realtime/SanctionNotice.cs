@@ -155,9 +155,28 @@ namespace GenOnlineService.Realtime
 
 		private static bool IsMember(Lobby lobby, long userID) => lobby.GetMemberFromUserID(userID) is LobbyMember member && member.IsHuman();
 
+		internal static Task Deliver(string group, Message message) => RealtimeFanout.IsShared
+			? RealtimeFanout.SendAsync(group, message, [])
+			: RealtimeOut.Group(group).MessageCreate(message);
+
 		// A failed line never fails the sanction
 		public static async Task PostAsync(IDbContextFactory<AppDbContext> dbFactory, LobbyManager? lobbyManager, SanctionPlace place, long staff, long target, SanctionType type, long? durationS)
 		{
+			try
+			{
+				Dictionary<long, (string Name, int Tag)> names;
+				await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+				{
+					names = await RealtimeHub.NamesAsync(db, [staff, target]);
+				}
+
+				string line = Line(names.TryGetValue(staff, out var staffName) ? staffName.Name : $"user {staff}", names.TryGetValue(target, out var targetName) ? targetName.Name : $"user {target}", type, durationS);
+				await AnnounceAsync(place, staff, line, lobbyManager?.GetLobbies() ?? [], Deliver);
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "The public line of a sanction of user {Target} failed", target);
+			}
 		}
 	}
 }

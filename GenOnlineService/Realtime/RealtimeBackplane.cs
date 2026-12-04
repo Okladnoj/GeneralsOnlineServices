@@ -154,6 +154,7 @@ namespace GenOnlineService.Realtime
 	{
 		private static readonly ILogger s_log = AppLog.For(typeof(RealtimeControl));
 		private static readonly JsonSerializerOptions s_json = RealtimeJson.Create();
+		private static readonly string s_copyID = GenOnlineService.Failover.CopyIdentity.ID;
 		private static readonly RedisChannel s_closeChannel = RedisChannel.Literal("realtime.close");
 		private static readonly RedisChannel s_ackChannel = RedisChannel.Literal("realtime.close.ack");
 		private static readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> s_pendingAcks = new(StringComparer.Ordinal);
@@ -192,7 +193,54 @@ namespace GenOnlineService.Realtime
 				}
 			});
 
+			await RealtimeFanout.StartAsync(subscriber);
+			await RealtimeBlocks.StartAsync(subscriber);
+
 			Volatile.Write(ref s_subscriber, subscriber);
+			s_log.LogInformation("Realtime backplane redis started on copy {CopyId}", s_copyID);
+		}
+
+		// Closes the matching sessions here first, keeping the single copy order, then on every other copy; true when a copy had one
+		public static async Task<bool> RequestClose(CloseRequest request, bool confirmRemote = false)
+		{
+			bool closedHere = await CloseLocalAsync(request) > 0;
+
+			ISubscriber? subscriber = Volatile.Read(ref s_subscriber);
+			if (subscriber == null)
+			{
+				return closedHere;
+			}
+
+			// only a request nobody here matched waits for another copy to confirm
+			bool wait = confirmRemote && !closedHere;
+			CloseRequest published = request with { Origin = s_copyID, WantsAck = wait };
+			TaskCompletionSource<bool>? ack = null;
+			if (wait)
+			{
+				ack = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+				s_pendingAcks[published.Id] = ack;
+			}
+
+			try
+			{
+				await subscriber.PublishAsync(s_closeChannel, JsonSerializer.Serialize(published, s_json));
+				if (ack == null)
+				{
+					return closedHere;
+				}
+
+				Task done = await Task.WhenAny(ack.Task, Task.Delay(s_ackTimeout));
+				return done == ack.Task;
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "Publishing a close request for user {UserId} failed, only this copy closed its sessions", request.UserId);
+				return closedHere;
+			}
+			finally
+			{
+				s_pendingAcks.TryRemove(published.Id, out _);
+			}
 		}
 
 		private static Task<int> CloseLocalAsync(CloseRequest request)
@@ -205,6 +253,25 @@ namespace GenOnlineService.Realtime
 		// Requests arrive in publish order and run one at a time
 		private static async Task HandleRequestAsync(RedisValue payload)
 		{
+			try
+			{
+				CloseRequest? request = JsonSerializer.Deserialize<CloseRequest>(payload.ToString(), s_json);
+				if (request == null || request.Origin == s_copyID)
+				{
+					return;
+				}
+
+				int closed = await CloseLocalAsync(request);
+				ISubscriber? subscriber = Volatile.Read(ref s_subscriber);
+				if (closed > 0 && request.WantsAck && subscriber != null)
+				{
+					await subscriber.PublishAsync(s_ackChannel, request.Id);
+				}
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "Handling a close request from another copy failed");
+			}
 		}
 	}
 }

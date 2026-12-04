@@ -91,6 +91,18 @@ namespace GenOnlineService.Realtime
 					dirty.Add(lobbyID);
 				}
 			}
+
+			foreach (Watcher watcher in s_watchers.Values)
+			{
+				// a watcher ends with its connection, the hub only learns of it here
+				if (RealtimeLobbies.ConnectionOf(watcher.Session) != watcher.ConnectionID)
+				{
+					s_watchers.TryRemove(new KeyValuePair<string, Watcher>(watcher.ConnectionID, watcher));
+					continue;
+				}
+
+				Publish(lobbyManager, watcher, dirty);
+			}
 		}
 
 		// The rows of every list the viewer watches are sent again, as their latency estimate changed

@@ -66,6 +66,16 @@ namespace GenOnlineService.Identity
 			{
 				s_ended.TryRemove(entry);
 			}
+
+			try
+			{
+				await GameSessions.RemoveSignInAsync(authorizationID);
+				await Realtime.RealtimeControl.RequestClose(Realtime.CloseRequest.ForSignIn(authorizationID, CloseCodes.AuthRevoked));
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "Closing the realtime connections of sign-in {AuthorizationId} failed", authorizationID);
+			}
 		}
 	}
 

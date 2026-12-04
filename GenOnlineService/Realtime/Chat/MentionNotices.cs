@@ -65,6 +65,18 @@ namespace GenOnlineService.Realtime
 		public static MentionPresence PresenceOf(long userID, long channelID)
 		{
 			MentionPresence presence = MentionPresence.Offline;
+			foreach (var byUser in WebSocketManager.GetUserDataCache().Values)
+			{
+				if (!byUser.TryGetValue(userID, out UserSession? session) || RealtimeAudience.ConnectionOf(session) == null)
+				{
+					continue;
+				}
+				if (session.networkRoomID == channelID)
+				{
+					return MentionPresence.InChannel;
+				}
+				presence = MentionPresence.Outside;
+			}
 			return presence;
 		}
 	}

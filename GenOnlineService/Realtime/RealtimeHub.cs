@@ -115,6 +115,18 @@ namespace GenOnlineService.Realtime
 			Context.Items[ConnectionItem] = connection;
 			UserSession session = connection.OwnerSession;
 
+			// a logout that ran while this connection was opening found no session to close, so the sign-in is checked again once installed
+			if (!await IsSignInStillValidAsync(user, userID, sessionType))
+			{
+				// only this connection closes, a newer sign-in that already took the session over keeps it
+				await connection.CloseAsync(CloseCodes.AuthRevoked, allowReconnect: false);
+				if (ReferenceEquals(WebSocketManager.GetWebSocketForSession(session), connection))
+				{
+					await WebSocketManager.DeleteSession(userID, sessionType, connection, true, session);
+				}
+				return;
+			}
+
 			// both groups are joined right before Ready, so no event reaches the client ahead of it
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.UserSession(userID, sessionType));
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.User(userID));
@@ -202,8 +214,34 @@ namespace GenOnlineService.Realtime
 			transport.Abort();
 		}
 
+		// The caller's connection; missing only when a method arrives on a connection that failed to open
+		private RealtimeConnection Connection
+		{
+			get
+			{
+				if (Context.Items.TryGetValue(ConnectionItem, out object? item) && item is RealtimeConnection connection
+					&& !connection.OwnerSession.IsRetired
+					&& ReferenceEquals(WebSocketManager.GetWebSocketForSession(connection.OwnerSession), connection))
+				{
+					return connection;
+				}
+
+				// a connection that lost its session is being closed, its calls are refused
+				Context.Abort();
+				throw new HubException("connection has no session");
+			}
+		}
+
+		private UserSession Session => Connection.OwnerSession;
+		private Int64 UserID => Connection.m_UserID;
+		private EUserSessionType SessionType => Connection.m_SessionType;
+
 		private Failure? RequireAccess(ESessionAccessType access)
 		{
+			if (SessionHelpers.SessionTypeHasAccessTo(SessionType, access))
+			{
+				return null;
+			}
 
 			string capability = access switch
 			{
@@ -219,6 +257,8 @@ namespace GenOnlineService.Realtime
 			AuthorizationResult result = await m_authorization.AuthorizeAsync(Context.User!, PermissionPolicies.For(permission));
 			return result.Succeeded ? null : Result.Forbidden(permission);
 		}
+
+		private Database.ModerationActor Actor() => SanctionActions.ActorOf(UserID);
 
 		private partial Task SendFriendsSnapshotAsync(UserSession session);
 		private partial Task RestoreChannelAsync(UserSession session);

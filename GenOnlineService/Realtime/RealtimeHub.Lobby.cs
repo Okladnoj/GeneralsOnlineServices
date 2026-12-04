@@ -77,11 +77,33 @@ namespace GenOnlineService.Realtime
 			await SendLobbyHistoryAsync(lobby);
 		}
 
+		public async Task<Result<WatchLobbyListData>> WatchLobbyList(Empty request)
+		{
+			if (RequireAccess(ESessionAccessType.ServerListReadOnly) is Failure denied)
+			{
+				return denied;
+			}
+
+			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.LobbyList);
+			IReadOnlyList<LobbySummary> lobbies = LobbyListPublisher.Watch(m_lobbyManager, Context.ConnectionId, Session);
+			return Result.Success(new WatchLobbyListData { Lobbies = lobbies });
+		}
+
 		public Task<Result<Empty>> ReportRegionLatency(ReportRegionLatencyRequest request)
 		{
 			if (RequireAccess(ESessionAccessType.ServerListReadOnly) is Failure denied)
 			{
 				return Task.FromResult<Result<Empty>>(denied);
+			}
+			if (RegionLatency.Report(Session, request, GenOnlineService.PingBeacons.Current, Environment.TickCount64) is Failure refused)
+			{
+				return Task.FromResult<Result<Empty>>(refused);
+			}
+
+			LobbyListPublisher.Refresh(m_lobbyManager, Session);
+			if (Session.currentLobbyID != -1)
+			{
+				LobbyListPublisher.MarkDirty(Session.currentLobbyID);
 			}
 			return Task.FromResult(Result.Success());
 		}
@@ -104,6 +126,8 @@ namespace GenOnlineService.Realtime
 			? Result.Fail(GenOnlineService.Rest.RestCodes.ServiceUnavailable, new { What = GenOnlineService.Failover.RealtimeFailover.StandbyWhat })
 			: null;
 
+		private Failure? RefuseOnMovingLobby(Int64? lobbyID = null) => MovingRefusal(m_lobbyManager.GetLobby(lobbyID ?? Session.currentLobbyID));
+
 		// While this copy hands over, new lobbies and queue entries belong on the new copy: the caller is refused as a standby refuses and switched there
 		private Failure? RefuseWhileHandingOver()
 		{
@@ -111,6 +135,7 @@ namespace GenOnlineService.Realtime
 			{
 				return null;
 			}
+			GenOnlineService.Failover.RealtimeFailover.SwitchSoon(Session);
 			return Result.Fail(GenOnlineService.Rest.RestCodes.ServiceUnavailable, new { What = GenOnlineService.Failover.RealtimeFailover.StandbyWhat });
 		}
 
@@ -133,11 +158,103 @@ namespace GenOnlineService.Realtime
 
 		public async Task<Result<Empty>> LeaveLobby(Empty request)
 		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
 			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
 			{
 				return denied;
 			}
+
+			Int64 lobbyID = Session.currentLobbyID;
+			if (lobbyID == -1 || !await m_lobbyManager.LeaveAsync(new LeaveLobbyCommand(lobbyID, UserID, SessionType)))
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			await Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Lobby(lobbyID));
 			return Result.Success();
+		}
+
+		public Task<Result<Empty>> UpdateLobby(UpdateLobbyRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			if (request.Map != null)
+			{
+				if (!IsValidText(request.Map.Name, MapNameMaxLength)) return Invalid("map.name");
+				if (!IsValidText(request.Map.Path, MapPathMaxLength)) return Invalid("map.path");
+				if (request.Map.MaxPlayers < 1 || request.Map.MaxPlayers > Lobby.ExtendedSlotCount) return Invalid("map.max_players");
+			}
+			if (request.Settings?.StartingCash < 0) return Invalid("settings.starting_cash");
+			if (CameraHeightFailure(request.Settings?.MaxCameraHeight) is Failure badHeight) return Task.FromResult<Result<Empty>>(badHeight);
+			if (request.Visibility is LobbyVisibility visibility && !Enum.IsDefined(visibility)) return Invalid("visibility");
+
+			string detail = RealtimeLobbies.DescribeEdit(request);
+			return ChangeLobbyAsync(nameof(UpdateLobby), detail, hostOnly: true, resetsReady: ChangesGameTerms(request), async (lobby, member) =>
+			{
+				if (RealtimeLobbies.RefuseQuickMatchSettings(lobby, request) is Failure locked)
+				{
+					await ReportIllegalRequestAsync(lobby, nameof(UpdateLobby), detail);
+					return locked;
+				}
+				if (request.Map != null && MapSlotFailure(request.Map.MaxPlayers, lobby.SlotCount) is Failure bigMap) return bigMap;
+				if (request.Map != null || request.Settings?.StartingCash != null || request.Settings?.LimitSuperweapons != null)
+				{
+					await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+					if (request.Map != null)
+					{
+						await lobby.UpdateMap(db, request.Map.Name, request.Map.Path, request.Map.Official, request.Map.MaxPlayers);
+					}
+					if (request.Settings?.StartingCash is int cash)
+					{
+						await lobby.UpdateStartingCash(db, (UInt32)cash);
+					}
+					if (request.Settings?.LimitSuperweapons is bool limit)
+					{
+						await lobby.UpdateLimitSuperweapons(db, limit);
+					}
+				}
+				if (request.Settings?.MaxCameraHeight is int cameraHeight)
+				{
+					lobby.UpdateMaxCameraHeight((UInt16)cameraHeight);
+				}
+				// track_stats and the anticheat stay as the lobby was created
+				if (request.Settings?.VanillaTeams != null || request.Settings?.AllowObservers != null)
+				{
+					Dictionary<Int64, UserLobbyPreferences> favourites = new();
+					await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+					{
+						foreach (LobbyMember human in lobby.Members.Where(m => m.IsHuman()))
+						{
+							if (await global::Database.Users.GetUserLobbyPreferences(db, human.UserID) is UserLobbyPreferences preferences)
+							{
+								favourites[human.UserID] = preferences;
+							}
+						}
+					}
+					if (request.Settings?.VanillaTeams is bool vanillaTeams)
+					{
+						lobby.UpdateVanillaTeams(vanillaTeams, favourites);
+					}
+					if (request.Settings?.AllowObservers is bool allowObservers)
+					{
+						lobby.UpdateAllowObservers(allowObservers, favourites);
+					}
+				}
+				if (request.Visibility is LobbyVisibility newVisibility)
+				{
+					lobby.UpdateJoinability(newVisibility == LobbyVisibility.Friends ? ELobbyJoinability.FriendsOnly : ELobbyJoinability.Public);
+				}
+				if (request.Name != null)
+				{
+					lobby.UpdateName(request.Name.Trim());
+				}
+				return null;
+			});
 		}
 
 		// a rename and the access settings are no game terms, so they keep the ready flags and a pending start
@@ -145,22 +262,466 @@ namespace GenOnlineService.Realtime
 			|| request.Settings?.StartingCash != null || request.Settings?.LimitSuperweapons != null || request.Settings?.MaxCameraHeight != null
 			|| request.Settings?.VanillaTeams != null || request.Settings?.AllowObservers != null;
 
+		public Task<Result<Empty>> SetLobbyPassword(SetLobbyPasswordRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			if (request.Password != null && !IsValidText(request.Password, LobbyPasswordMaxLength)) return Invalid("password");
+
+			// a password is no game term, so it keeps the ready flags and a pending start
+			string detail = request.Password == null ? "remove password" : "set password";
+			return ChangeLobbyAsync(nameof(SetLobbyPassword), detail, hostOnly: true, resetsReady: false, async (lobby, member) =>
+			{
+				if (RealtimeLobbies.RefuseQuickMatchPassword(lobby) is Failure locked)
+				{
+					await ReportIllegalRequestAsync(lobby, nameof(SetLobbyPassword), detail);
+					return locked;
+				}
+				if (request.Password == null)
+				{
+					lobby.RemovePassword();
+				}
+				else
+				{
+					lobby.AddPassword(request.Password);
+				}
+				lobby.DirtyRetransmit();
+				return null;
+			});
+		}
+
+		public Task<Result<Empty>> UpdateMySlot(UpdateMySlotRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			if (SlotFieldFailure(request.Side, request.Color, request.Team, request.StartPosition, "", SlotCountNow()) is Failure badSlot) return Task.FromResult<Result<Empty>>(badSlot);
+
+			bool changes = request.Side != null || request.Color != null || request.StartPosition != null || request.Team.HasValue;
+			string detail = RealtimeLobbies.DescribeEdit(request);
+			return ChangeLobbyAsync(nameof(UpdateMySlot), detail, hostOnly: false, resetsReady: changes, async (lobby, member) =>
+			{
+				if ((RealtimeLobbies.RefuseArmySelection(lobby, [request.Side]) ?? RealtimeLobbies.RefuseBotArmy(lobby, UserID, request.Side)) is Failure locked)
+				{
+					await ReportIllegalRequestAsync(lobby, nameof(UpdateMySlot), detail);
+					return locked;
+				}
+				// the observer seat follows the host's setting, as in the original game
+				if (request.Side == ClientFeatures.ObserverSide && !lobby.AllowObservers)
+				{
+					return Result.Invalid("side");
+				}
+				// a colour another player or AI holds is refused, so it never becomes the favourite either
+				if (request.Color is int wanted && Lobby.IsColorTaken(wanted, lobby.Members.Where(m => m != member && (m.IsHuman() || m.IsAI())).Select(m => m.Color)))
+				{
+					return Result.Invalid("color");
+				}
+				if (request.Side != null || request.Color != null)
+				{
+					await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+					if (request.Side is int side)
+					{
+						await member.UpdateSide(db, side);
+					}
+					if (request.Color is int color)
+					{
+						await member.UpdateColor(db, color);
+					}
+				}
+				if (request.StartPosition is int startPosition)
+				{
+					member.UpdateStartPos(startPosition);
+				}
+				if (request.Team.HasValue)
+				{
+					member.UpdateTeam(request.Team.Value ?? -1);
+				}
+				return null;
+			});
+		}
+
+		public Task<Result<Empty>> SetHasMap(SetHasMapRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			return ChangeLobbyAsync(nameof(SetHasMap), "map ownership", hostOnly: false, resetsReady: false, (lobby, member) =>
+			{
+				member.UpdateHasMap(request.HasMap);
+				return Task.FromResult<Failure?>(null);
+			});
+		}
+
+		public Task<Result<Empty>> SetReady(SetReadyRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			return ChangeLobbyAsync(nameof(SetReady), "ready flag", hostOnly: false, resetsReady: false, (lobby, member) =>
+			{
+				if (!member.TryChangeReady(request.Ready, lobby.Clock.GetUtcNow(), out long retryAfterMs))
+				{
+					return Task.FromResult<Failure?>(Result.Fail(ErrorCodes.RateLimited, new { RetryAfterMs = retryAfterMs }));
+				}
+				return Task.FromResult<Failure?>(null);
+			});
+		}
+
 		public const int MapSuggestionNameMax = 64;
 
-		public async Task<Result<Empty>> InviteToLobby(UserRequest request)
+		// A suggestion is an action line of the lobby chat, posted through SendMessage so mutes, filters and the chat limit apply too.
+		// The service holds the suggestion limit, a client only mirrors it.
+		public async Task<Result<SendMessageData>> SuggestMap(SuggestMapRequest request)
 		{
 			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
 			{
 				return denied;
 			}
+			string name = (request.Name ?? String.Empty).Trim();
+			if (name.Length == 0 || name.Length > MapSuggestionNameMax)
+			{
+				return Result.Invalid("name");
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+			Int64 userID = UserID;
+			Failure? refused = await lobby.RunExclusiveAsync<Failure?>(() =>
+			{
+				LobbyMember? member = lobby.GetMemberFromUserID(userID);
+				if (member == null)
+				{
+					return Task.FromResult<Failure?>(Result.Fail(ErrorCodes.LobbyNotMember));
+				}
+				if (!member.MapSuggestions.TryTake(lobby.Clock.GetUtcNow(), out long retryAfterMs))
+				{
+					return Task.FromResult<Failure?>(Result.Fail(ErrorCodes.RateLimited, new { RetryAfterMs = retryAfterMs }));
+				}
+				return Task.FromResult<Failure?>(null);
+			});
+			if (refused is Failure failed)
+			{
+				return failed;
+			}
+
+			return await SendMessage(new SendMessageRequest { ChannelId = "lobby:" + lobby.LobbyID, Type = MessageType.Action, Content = "suggests " + name });
+		}
+
+		public Task<Result<Empty>> SetSlotState(SetSlotStateRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			if (request.Index < 0 || request.Index >= SlotCountNow()) return Invalid("index");
+			if (!Enum.IsDefined(request.State) || request.State == SlotState.Player) return Invalid("state");
+
+			return ChangeLobbyAsync(nameof(SetSlotState), "slot " + request.Index + " to " + request.State, hostOnly: true, resetsReady: true, (lobby, member) =>
+			{
+				// human slots are left alone, kicking is how a host removes a player
+				LobbyMember? target = lobby.GetMemberFromSlot(request.Index);
+				if (target == null || target.IsHuman())
+				{
+					return Task.FromResult<Failure?>(Result.Fail(ErrorCodes.LobbySlotOccupied, new { Index = request.Index }));
+				}
+				target.SetPlayerSlotState(RealtimeLobbies.PlayerTypeOf(request.State));
+				return Task.FromResult<Failure?>(null);
+			});
+		}
+
+		public Task<Result<Empty>> UpdateSlots(UpdateSlotsRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			if (request.Slots == null) return Invalid("slots");
+			foreach (SlotPatch patch in request.Slots)
+			{
+				if (patch == null || patch.Index < 0 || patch.Index >= SlotCountNow()) return Invalid("slots.index");
+				if (SlotFieldFailure(patch.Side, patch.Color, patch.Team, patch.StartPosition, "slots.", SlotCountNow()) is Failure badSlot) return Task.FromResult<Result<Empty>>(badSlot);
+			}
+
+			string detail = RealtimeLobbies.DescribeEdit(request);
+			return ChangeLobbyAsync(nameof(UpdateSlots), detail, hostOnly: true, resetsReady: request.Slots.Count > 0, async (lobby, member) =>
+			{
+				// sides and observer seats are checked for every slot first, so a refused patch changes nothing
+				if (RealtimeLobbies.RefuseArmySelection(lobby, request.Slots.Select(patch => patch.Side)) is Failure locked)
+				{
+					await ReportIllegalRequestAsync(lobby, nameof(UpdateSlots), detail);
+					return locked;
+				}
+				foreach (SlotPatch patch in request.Slots.Where(p => p.Side == ClientFeatures.ObserverSide))
+				{
+					LobbyMember? target = lobby.GetMemberFromSlot(patch.Index);
+					if (!lobby.AllowObservers || (target != null && target.IsAI()))
+					{
+						return Result.Invalid("slots.side");
+					}
+				}
+				foreach (SlotPatch patch in request.Slots.Where(p => p.Color >= 0))
+				{
+					LobbyMember? target = lobby.GetMemberFromSlot(patch.Index);
+					if (Lobby.IsColorTaken(patch.Color!.Value, lobby.Members.Where(m => m != target && (m.IsHuman() || m.IsAI())).Select(m => m.Color)))
+					{
+						return Result.Invalid("slots.color");
+					}
+				}
+				foreach (SlotPatch patch in request.Slots)
+				{
+					LobbyMember? target = lobby.GetMemberFromSlot(patch.Index);
+					if (target == null || (!target.IsHuman() && !target.IsAI()))
+					{
+						continue;
+					}
+					if (patch.Side is int side) target.SetSide(side);
+					if (patch.Color is int color) target.SetColor(color);
+					if (patch.StartPosition is int startPosition) target.UpdateStartPos(startPosition);
+					if (patch.Team.HasValue) target.UpdateTeam(patch.Team.Value ?? -1);
+				}
+				return null;
+			});
+		}
+
+		public Task<Result<Empty>> KickFromLobby(UserRequest request) => RemoveFromLobby(request, ban: false);
+
+		public Task<Result<Empty>> BanFromLobby(UserRequest request) => RemoveFromLobby(request, ban: true);
+
+		private async Task<Result<Empty>> RemoveFromLobby(UserRequest request, bool ban)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			if (request.UserId == UserID)
+			{
+				return Result.Invalid("user_id");
+			}
+
+			Int64 lobbyID = Session.currentLobbyID;
+			if (lobbyID == -1 || m_lobbyManager.GetLobby(lobbyID) == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			LobbyMembershipStatus status = await m_lobbyManager.KickAsync(new KickLobbyMemberCommand(lobbyID, UserID, request.UserId, ban));
+			return status switch
+			{
+				LobbyMembershipStatus.Success => Result.Success(),
+				LobbyMembershipStatus.ActorNotMember => Result.Fail(ErrorCodes.LobbyNotMember),
+				LobbyMembershipStatus.ActorNotHost => Result.Fail(ErrorCodes.LobbyNotHost),
+				_ => Result.NotFound("user"),
+			};
+		}
+
+		public async Task<Result<Empty>> TransferLobbyHost(UserRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			if (request.UserId == UserID)
+			{
+				return Result.Invalid("user_id");
+			}
+
+			Int64 lobbyID = Session.currentLobbyID;
+			if (lobbyID == -1 || m_lobbyManager.GetLobby(lobbyID) == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			return TransferHostResult(await m_lobbyManager.TransferHostAsync(new TransferLobbyHostCommand(lobbyID, UserID, request.UserId)));
+		}
+
+		internal static Result<Empty> TransferHostResult(LobbyMembershipStatus status) => status switch
+		{
+			LobbyMembershipStatus.Success => Result.Success(),
+			LobbyMembershipStatus.ActorNotMember => Result.Fail(ErrorCodes.LobbyNotMember),
+			LobbyMembershipStatus.ActorNotHost => Result.Fail(ErrorCodes.LobbyNotHost),
+			LobbyMembershipStatus.NotInSetup => Result.Fail(ErrorCodes.LobbyNotInSetup),
+			_ => Result.NotFound("user"),
+		};
+
+		public async Task<Result<Empty>> InviteToLobby(UserRequest request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+			if (request.UserId == UserID)
+			{
+				return Result.Invalid("user_id");
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
 
 			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				if (await GroupActions.CheckInviteesAsync(db, UserID, [request.UserId]) is Failure refused)
+				{
+					return refused;
+				}
+				names = await NamesAsync(db, [UserID]);
+			}
 			// an invisible friend gets no invite and looks offline, as to every friend
 			if (GameSessions.Get(request.UserId, EUserSessionType.GameClient) == null || RealtimePresence.StatusOf(request.UserId) == PresenceStatus.Invisible)
 			{
 				return Result.Fail(ErrorCodes.LobbyInviteOffline);
 			}
+
+			string? error = await lobby.InviteAsync(UserID, request.UserId);
+			if (error != null)
+			{
+				return Result.Fail(error);
+			}
+
+			LobbyInviteEntry invite = lobby.Invites[request.UserId];
+			await RealtimeOut.UserGame(request.UserId).LobbyInvite(new LobbyInviteEvent
+			{
+				InviteId = invite.Id,
+				FromUserId = UserID,
+				FromName = names.TryGetValue(UserID, out var from) ? from.Name : "",
+				LobbyId = lobby.LobbyID,
+				LobbyName = lobby.Name,
+				MapName = lobby.MapName,
+				Players = lobby.NumCurrentPlayers,
+				MaxPlayers = lobby.MaxPlayers,
+				Anticheat = RealtimeLobbies.AnticheatOf(lobby.AnticheatID),
+				ExpiresAt = invite.Expires
+			});
 			return Result.Success();
+		}
+
+		public Task<Result<Empty>> ForceReady(Empty request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return Task.FromResult<Result<Empty>>(moving);
+			}
+			return ChangeLobbyAsync(nameof(ForceReady), "force ready", hostOnly: true, resetsReady: false, (lobby, member) =>
+			{
+				lobby.ForceReady();
+				return Task.FromResult<Failure?>(null);
+			});
+		}
+
+		public async Task<Result<Empty>> StartGame(Empty request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			// the matchmaker starts quick match lobbies
+			if (lobby.LobbyType == ELobbyType.QuickMatch)
+			{
+				await ReportIllegalRequestAsync(lobby, nameof(StartGame), "start");
+				return Result.Fail(ErrorCodes.LobbyAlreadyStarted);
+			}
+
+			// the mesh check and countdown run after this answer, a failed mesh check arrives as CountdownCancelled
+			(Lobby.EStartResult started, IReadOnlyList<Int64> missing) = await lobby.BeginStartAsync(UserID);
+			if (started is Lobby.EStartResult.NotHost or Lobby.EStartResult.AlreadyStarted)
+			{
+				await ReportIllegalRequestAsync(lobby, nameof(StartGame), "start");
+			}
+			return started switch
+			{
+				Lobby.EStartResult.Begun => Result.Success(),
+				Lobby.EStartResult.NotReady => Result.Fail(ErrorCodes.LobbyNotReady, new { Missing = missing }),
+				Lobby.EStartResult.NotHost => Result.Fail(ErrorCodes.LobbyNotHost),
+				Lobby.EStartResult.NotMember => Result.Fail(ErrorCodes.LobbyNotMember),
+				_ => Result.Fail(ErrorCodes.LobbyAlreadyStarted),
+			};
+		}
+
+		public async Task<Result<Empty>> JoinQueue(JoinQueueRequest request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+			if (RefuseWhileHandingOver() is Failure handingOver)
+			{
+				return handingOver;
+			}
+
+			if (request.MapIndexes == null) return Result.Invalid("map_indexes");
+			if (request.PlaylistId < 0 || request.PlaylistId > UInt16.MaxValue || !MatchmakingManager.GetPlaylists().ContainsKey((UInt16)request.PlaylistId))
+			{
+				return Result.Fail(ErrorCodes.MatchmakingInvalidPlaylist, new { PlaylistId = request.PlaylistId });
+			}
+
+			GameSessionRegistration? build = GameSessions.Get(UserID, EUserSessionType.GameClient);
+			if (build == null)
+			{
+				return Result.Fail(ErrorCodes.SessionNotRegistered);
+			}
+			bool botRunner = StaffRoles.HasPermission(UserID, Permissions.BotsRun);
+			bool botPlaylist = MatchmakingManager.GetPlaylists()[(UInt16)request.PlaylistId].BotOpponent;
+			// a bot runner queues for bot matches only
+			if (botRunner && !botPlaylist)
+			{
+				return Result.Fail(ErrorCodes.MatchmakingInvalidPlaylist, new { PlaylistId = request.PlaylistId });
+			}
+			// The match lobby requires GenOnline anti-cheat, so a build without one is refused before it is matched.
+			if (!LobbyAnticheat.ExemptsBot(botPlaylist, botRunner) && LobbyAnticheat.CreateRefusal((EKnownAnticheatID)build.AnticheatID, false) is string anticheatRefusal)
+			{
+				return Result.Fail(anticheatRefusal);
+			}
+
+			UInt16 playlistID = (UInt16)request.PlaylistId;
+			MatchmakingManager.ERegisterResult registered = await MatchmakingManager.RegisterPlayer(Session, playlistID, request.MapIndexes,
+				GameBuild.Of(build));
+
+			return registered switch
+			{
+				MatchmakingManager.ERegisterResult.Accepted => Result.Success(),
+				MatchmakingManager.ERegisterResult.TooFewMaps => Result.Fail(ErrorCodes.MatchmakingTooFewMaps,
+					new { Min = MatchmakingManager.GetPlaylists().TryGetValue(playlistID, out global::Playlist? playlist) ? MatchmakingManager.MinSelectedMapsOf(playlist) : 1 }),
+				MatchmakingManager.ERegisterResult.AlreadyQueued => Result.Fail(ErrorCodes.MatchmakingAlreadyQueued),
+				MatchmakingManager.ERegisterResult.StatsUnavailable => Result.Fail(ErrorCodes.MatchmakingStatsUnavailable),
+				MatchmakingManager.ERegisterResult.SessionUnavailable => Result.NotFound("session"),
+				_ => Result.Fail(ErrorCodes.MatchmakingInvalidPlaylist, new { PlaylistId = request.PlaylistId }),
+			};
 		}
 
 		public async Task<Result<Empty>> LeaveQueue(Empty request)
@@ -169,7 +730,25 @@ namespace GenOnlineService.Realtime
 			{
 				return denied;
 			}
+
+			UserSession session = Session;
+			if (!session.IsRegisteredForMatchmaking)
+			{
+				return Result.Fail(ErrorCodes.MatchmakingNotQueued);
+			}
+
+			await MatchmakingManager.DeregisterPlayerAsync(session);
 			return Result.Success();
+		}
+
+		public Task<Result<Empty>> WidenSearch(Empty request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return Task.FromResult<Result<Empty>>(denied);
+			}
+
+			return Task.FromResult<Result<Empty>>(MatchmakingManager.PlayerWidenSearch(Session) ? Result.Success() : Result.Fail(ErrorCodes.MatchmakingNotQueued));
 		}
 
 		public async Task SetPeerTransports(SetPeerTransportsRequest request)
@@ -178,16 +757,89 @@ namespace GenOnlineService.Realtime
 			{
 				return;
 			}
+
+			// a call of a connection that was superseded after it passed the check above stores nothing
+			RealtimeConnection connection = Connection;
+			if (connection.OwnerSession.SetPeerTransports(connection, request.Transports))
+			{
+				await ResendSignallingIfDueAsync(connection.OwnerSession);
+			}
+		}
+
+		public Task RequestSignalling(RequestSignallingRequest request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) != null || !TryGetPeers(request.TargetUserId, out Lobby? lobby, out LobbyMember? source, out LobbyMember? target))
+			{
+				return Task.CompletedTask;
+			}
+
+			return lobby.RequestSignallingAsync(source.UserID, target.UserID, request.FailedAttempt, Clients.Caller);
+		}
+
+		// The transport the caller's link to the target won on, the next race of the pair lists it first
+		public Task ReportPeerTransport(ReportPeerTransportRequest request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) != null || !ConnectionOrder.IsTransportName(request.Transport)
+				|| !TryGetPeers(request.TargetUserId, out Lobby? lobby, out LobbyMember? source, out LobbyMember? target))
+			{
+				return Task.CompletedTask;
+			}
+
+			return lobby.ReportPeerTransportAsync(source.UserID, target.UserID, request.Transport);
 		}
 
 		// The links of the caller as it measures them, only while the lobby is in setup or countdown
 		public async Task ReportLinkHealth(ReportLinkHealthRequest request)
 		{
+			if (RequireAccess(ESessionAccessType.Gameplay) != null || CurrentLobby() is not Lobby lobby || lobby.GetMemberFromUserID(UserID) == null)
+			{
+				return;
+			}
+
+			await lobby.ReportLinkHealthAsync(UserID, request.Links);
 		}
 
 		public Task Signal(RelayRequest request)
 		{
+			if (RequireAccess(ESessionAccessType.Gameplay) == null && request.Payload != null && TryGetPeers(request.To, out _, out _, out LobbyMember? target))
+			{
+				RealtimeOut.Fire(RealtimeOut.UserGame(target.UserID).Signal(new RelayEvent { From = UserID, Payload = request.Payload }));
+			}
 			return Task.CompletedTask;
+		}
+
+		public async Task<Result<Empty>> BeginMeshCheck(Empty request)
+		{
+			if (RefuseOnMovingLobby() is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			// the matchmaker runs the mesh check of quick match lobbies
+			if (lobby.LobbyType == ELobbyType.QuickMatch || lobby.Owner != UserID)
+			{
+				await ReportIllegalRequestAsync(lobby, nameof(BeginMeshCheck), "mesh check");
+				return Result.Fail(ErrorCodes.LobbyNotHost);
+			}
+
+			if (lobby.State != ELobbyState.GAME_SETUP)
+			{
+				await ReportIllegalRequestAsync(lobby, nameof(BeginMeshCheck), "mesh check");
+				return Result.Fail(ErrorCodes.LobbyNotInSetup);
+			}
+
+			Int64 meshCheckID = await m_lobbyManager.StartMeshCheckAsync(Session, Connection);
+			return meshCheckID != 0 ? Result.Success() : Result.Fail(ErrorCodes.LobbyNotInSetup);
 		}
 
 		public async Task MeshCheckResponse(MeshCheckResponseRequest request)
@@ -196,10 +848,25 @@ namespace GenOnlineService.Realtime
 			{
 				return;
 			}
+
+			await m_lobbyManager.StoreMeshResponseAsync(Session, Connection, request);
 		}
 
 		public Task ProbeResponse(ProbeResponseRequest request)
 		{
+			if (RequireAccess(ESessionAccessType.Gameplay) == null && request.ProbeId != null)
+			{
+				CurrentLobby()?.CompleteProbe(UserID, request.ProbeId);
+			}
+			return Task.CompletedTask;
+		}
+
+		public Task ContentProbeResponse(ContentProbeResponseRequest request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) == null && request.ProbeId != null && request.Hash != null)
+			{
+				CurrentLobby()?.CompleteContentProbe(UserID, request.ProbeId, request.Hash);
+			}
 			return Task.CompletedTask;
 		}
 
@@ -209,9 +876,59 @@ namespace GenOnlineService.Realtime
 			{
 				return;
 			}
+
+			UserSession session = Session;
+			UInt64 mostRecentMatchID = session.GetLatestMatchID();
 			List<AcModuleReport> modulesToFlag = new();
 			HashSet<string> seenModules = new(StringComparer.Ordinal);
 			int droppedByCap = 0;
+
+			foreach (ModuleInfo module in request.Modules ?? Array.Empty<ModuleInfo>())
+			{
+				if (module?.Path == null)
+				{
+					continue;
+				}
+
+				string fullModulePath = module.Path.Replace('\\', '/').ToLowerInvariant();
+
+				// cleaned to the column limits first, so the dedupe key and the stored value agree
+				string moduleFilename = global::Database.AntiCheat.CleanModuleText(System.IO.Path.GetFileName(fullModulePath), global::Database.AntiCheat.ModuleNameMaxLength);
+				string modulePath = global::Database.AntiCheat.CleanModuleText(System.IO.Path.GetDirectoryName(fullModulePath), global::Database.AntiCheat.ModulePathMaxLength);
+				if (moduleFilename.Length == 0 || AntiCheatModuleAllowList.IsAllowed(moduleFilename, modulePath))
+				{
+					continue;
+				}
+
+				if (session.IsModuleFlagged(mostRecentMatchID, moduleFilename) || !seenModules.Add(moduleFilename))
+				{
+					continue;
+				}
+
+				if (modulesToFlag.Count >= MaxNewModulesPerScan)
+				{
+					++droppedByCap;
+					continue;
+				}
+
+				modulesToFlag.Add(new AcModuleReport(moduleFilename, modulePath, (int)Math.Clamp(module.Size, 0, Int32.MaxValue)));
+			}
+
+			if (droppedByCap > 0)
+			{
+				m_log.LogWarning("Module scan from user {UserId} exceeded the module cap, dropped {Dropped} new modules", UserID, droppedByCap);
+			}
+
+			if (modulesToFlag.Count > 0)
+			{
+				await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+				if (await global::Database.AntiCheat.FlagAccountForReview_Modules(db, UserID, mostRecentMatchID, modulesToFlag))
+				{
+					session.MarkModulesFlagged(mostRecentMatchID, modulesToFlag.Select(m => m.ModuleName));
+				}
+			}
+
+			CurrentLobby()?.CompleteModuleScan(UserID, request.ScanId);
 		}
 
 		// A report for a match the caller is not in is ignored
@@ -224,6 +941,12 @@ namespace GenOnlineService.Realtime
 			if (!TryParseMatchID(request.MatchId, out UInt64 matchID))
 			{
 				return Task.FromResult<Result<Empty>>(Result.Invalid("match_id"));
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby != null && lobby.MatchID == matchID)
+			{
+				lobby.MarkLoaded(UserID);
 			}
 			return Task.FromResult<Result<Empty>>(Result.Success());
 		}
@@ -240,9 +963,86 @@ namespace GenOnlineService.Realtime
 		// a map with more start positions than the lobby has slots is never offered in that lobby
 		internal static Failure? MapSlotFailure(int mapMaxPlayers, int slotCount) => mapMaxPlayers > slotCount ? Result.Invalid("map.max_players") : null;
 
+		// slot fields are checked against the lobby the caller sits in, a caller outside any lobby is refused later
+		private int SlotCountNow() => CurrentLobby()?.SlotCount ?? Lobby.DefaultSlotCount;
+
+		private Lobby? CurrentLobby()
+		{
+			Int64 lobbyID = Session.currentLobbyID;
+			return lobbyID == -1 ? null : m_lobbyManager.GetLobby(lobbyID);
+		}
+
+		private bool TryGetPeers(Int64 targetUserID, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Lobby? lobby,
+			[System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LobbyMember? source, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LobbyMember? target)
+		{
+			lobby = CurrentLobby();
+			source = lobby?.GetMemberFromUserID(UserID);
+			target = targetUserID == UserID ? null : lobby?.GetMemberFromUserID(targetUserID);
+			return lobby != null && source != null && target != null;
+		}
+
+		private async Task<Result<Empty>> ChangeLobbyAsync(string request, string detail, bool hostOnly, bool resetsReady, Func<Lobby, LobbyMember, Task<Failure?>> change)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			Lobby? lobby = CurrentLobby();
+			if (lobby == null)
+			{
+				return Result.Fail(ErrorCodes.LobbyNotMember);
+			}
+
+			Int64 userID = UserID;
+			Failure? failure = await lobby.RunExclusiveAsync<Failure?>(async () =>
+			{
+				LobbyMember? member = lobby.GetMemberFromUserID(userID);
+				if (member == null)
+				{
+					return Result.Fail(ErrorCodes.LobbyNotMember);
+				}
+				if (hostOnly && lobby.Owner != userID)
+				{
+					await ReportIllegalRequestAsync(lobby, request, detail);
+					return Result.Fail(ErrorCodes.LobbyNotHost);
+				}
+				if (lobby.State != ELobbyState.GAME_SETUP && lobby.State != ELobbyState.COUNTDOWN)
+				{
+					await ReportIllegalRequestAsync(lobby, request, detail);
+					return Result.Fail(ErrorCodes.LobbyAlreadyStarted);
+				}
+
+				Failure? changeFailure = await change(lobby, member);
+				if (changeFailure == null && resetsReady)
+				{
+					// a game term change clears ready flags and a pending start
+					lobby.ResetReadyStates();
+					lobby.CancelStartForSettingsChangeLocked();
+				}
+				return changeFailure;
+			});
+
+			return failure is Failure failed ? failed : Result.Success();
+		}
+
 		// Keeps a refused request the lobby state does not allow for staff review, once per player, lobby and request, without telling the caller
 		private async Task ReportIllegalRequestAsync(Lobby lobby, string request, string detail)
 		{
+			Int64 userID = UserID;
+			if (!lobby.TryMarkIllegalRequestReported(userID, request))
+			{
+				return;
+			}
+			try
+			{
+				await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+				await Database.AntiCheat.FlagAccountForReview_IllegalRequest(db, RealtimeLobbies.IllegalRequestOf(lobby, userID, request, detail, DateTime.UtcNow));
+			}
+			catch (Exception ex)
+			{
+				m_log.LogError(ex, "Keeping the refused {Request} of {UserID} in lobby {LobbyID} for review failed", request, userID, lobby.LobbyID);
+			}
 		}
 
 		private static Task<Result<Empty>> Invalid(string field) => Task.FromResult<Result<Empty>>(Result.Invalid(field));

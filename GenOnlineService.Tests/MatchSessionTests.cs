@@ -48,6 +48,23 @@ public class MatchSessionTests
 		return (await Users.UpdateLastLoginData(db, userID, address, "genonline_zerohour", "NL", false, EUserSessionType.GameClient, authorization))!.Value;
 	}
 
+	private static async Task<long> PlayMatch(AppDbContext db, long first, long second)
+	{
+		LobbyLive live = new()
+		{
+			Id = 10,
+			Owner = first,
+			Name = "lobby",
+			Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+			{
+				SlotIndex = index,
+				SlotState = (int)(index < 2 ? EPlayerType.SLOT_PLAYER : EPlayerType.SLOT_OPEN),
+				UserId = index == 0 ? first : index == 1 ? second : -1
+			}).ToList()
+		};
+		return (long)await MatchHistory.CreatePlaceholderMatchHistory(db, Lobby.FromLive(live), new MatchIdGenerator(new StubWorkerStore(), TimeProvider.System, "test"));
+	}
+
 	[ProbeTheory]
 	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
 	public async Task AGameClientStartEventCarriesTheMachineOfItsRegistration(string provider)
@@ -81,10 +98,19 @@ public class MatchSessionTests
 		await StartSession(db, second, "auth-2", "198.51.100.4", guid: Guid.Replace("3f25", "3f26"));
 		WebSocketManager.GetSessionFromUser(first, EUserSessionType.GameClient)!.SessionEventID = firstEvent;
 
+		long matchID = await PlayMatch(db, first, second);
+		Assert.NotEqual(0, matchID);
+		List<MatchPlayer> players = await db.MatchPlayers.Where(p => p.MatchId == matchID).OrderBy(p => p.Slot).ToListAsync();
+		Assert.Equal(firstEvent, players[0].SessionEventId);
+		// a session that kept no start event leaves the link empty
+		Assert.Null(players[1].SessionEventId);
+
 		await db.SessionEvents.ExecuteUpdateAsync(s => s.SetProperty(e => e.CreatedAt, DateTime.UtcNow.AddDays(-91)));
 		await Retention.Purge(db, DateTime.UtcNow);
 		Assert.Empty(await db.SessionEvents.ToListAsync());
+		Assert.Equal(2, await db.MatchPlayers.CountAsync(p => p.MatchId == matchID));
 		Assert.All(await db.MatchPlayers.ToListAsync(), p => Assert.Null(p.SessionEventId));
+		Assert.Empty(await StaffInspection.GetMatchSessions(db, matchID));
 	}
 
 	[ProbeTheory]
@@ -100,6 +126,12 @@ public class MatchSessionTests
 		await StartSession(db, second, "auth-2", "198.51.100.4", guid: Guid.Replace("3f25", "3f26"));
 		WebSocketManager.GetSessionFromUser(first, EUserSessionType.GameClient)!.SessionEventID = firstEvent;
 		WebSocketManager.GetSessionFromUser(second, EUserSessionType.GameClient)!.SessionEventID = await db.SessionEvents.Where(e => e.UserID == second).Select(e => e.ID).SingleAsync();
+		long matchID = await PlayMatch(db, first, second);
+
+		Dictionary<long, MatchSession> sessions = await StaffInspection.GetMatchSessions(db, matchID);
+		Assert.Equal(new[] { DeviceKinds.MachineGuid, DeviceKinds.Mac, DeviceKinds.VolumeSerial }, sessions[first].Devices.Select(d => d.Kind));
+		Assert.Equal((Address, "NL"), (sessions[first].Ip, sessions[first].Country));
+		Assert.Equal("198.51.100.4", sessions[second].Ip);
 
 		// the device key of the first player finds the match with the first player only, the shared Mac with both
 		List<InspectedDevice> devices = await StaffInspection.GetDevices(db, first);
@@ -108,6 +140,7 @@ public class MatchSessionTests
 
 		// the player page lists the match on the machine it was played on
 		InspectedMachine machine = Assert.Single(await StaffInspection.GetMachines(db, first));
+		Assert.Equal(matchID, Assert.Single(machine.Matches).MatchID);
 	}
 
 	[Fact]

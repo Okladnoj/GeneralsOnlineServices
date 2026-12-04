@@ -44,33 +44,159 @@ namespace GenOnlineService.Realtime
 			}
 		}
 
+		public async Task<Result<HistoryData>> GetHistory(GetHistoryRequest request)
+		{
+			if (!TryParseChannel(request.ChannelId, out string kind, out Int64 targetID) || IsMirrorOnly(kind))
+			{
+				return Result.Invalid("channel_id");
+			}
+			if (request.Limit < 1 || request.Limit > Database.Chat.MaximumPageSize)
+			{
+				return Result.Invalid("limit");
+			}
+
+			Int64? before = null;
+			if (request.Before != null)
+			{
+				if (!TryParseMessageID(request.Before, out Int64 beforeID))
+				{
+					return Result.Invalid("before");
+				}
+				before = beforeID;
+			}
+
+			Int64 me = UserID;
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			HashSet<long> blocked = await BlockedEitherWayAsync(db, me);
+
+			Database.ChatPage page;
+			if (kind == "channel")
+			{
+				if (!RoomCatalog.Rooms.Any(room => room.ID == targetID))
+				{
+					return Result.NotFound("channel");
+				}
+				page = await Database.Chat.GetChannelHistory(db, targetID, before, request.Limit, blocked);
+			}
+			else if (kind == "lobby")
+			{
+				// current members only, and only the messages of this lobby since it was created
+				Lobby? lobby = m_lobbyManager.GetLobby(targetID);
+				if (lobby == null || lobby.GetMemberFromUserID(me) == null)
+				{
+					return Result.Fail(ErrorCodes.LobbyNotMember);
+				}
+				page = await Database.Chat.GetLobbyHistory(db, targetID, lobby.TimeCreated, before, request.Limit, blocked);
+			}
+			else if (kind == "group")
+			{
+				if (!await GroupAudience.IsAudienceAsync(db, targetID, me))
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+
+				// members who block each other stay in the group and never see each other's messages
+				page = await Database.Chat.GetGroupHistory(db, targetID, before, request.Limit, blocked);
+			}
+			else
+			{
+				if (targetID <= 0 || targetID == me)
+				{
+					return Result.Invalid("channel_id");
+				}
+
+				// a removed friend stays readable, a block hides the whole conversation like SendMessage refuses it, except with staff
+				if (blocked.Contains(targetID) && !IsStaffConversation(me, targetID))
+				{
+					return Result.Success(new HistoryData());
+				}
+				page = await Database.Chat.GetDirectHistory(db, me, targetID, before, request.Limit);
+			}
+
+			Dictionary<long, (string Name, int Tag)> names = await NamesAsync(db, page.Messages.Select(m => m.SenderID));
+			return Result.Success(new HistoryData { Messages = page.Messages.Select(m => ToWire(m, me, names)).ToArray(), HasMore = page.HasMore });
+		}
+
 		public async Task<Result<Empty>> MarkRead(MarkReadRequest request)
 		{
 			if (!TryParseChannel(request.ChannelId, out string kind, out Int64 targetID))
 			{
 				return Result.Invalid("channel_id");
 			}
+			Int64 me = UserID;
+			if ((kind != "dm" && kind != "group") || targetID <= 0 || (kind == "dm" && targetID == me))
+			{
+				return Result.NotFound("channel");
+			}
 
 			string conversation = kind == "dm" ? Database.Chat.DirectConversationKey(targetID) : Database.Chat.GroupConversationKey(targetID);
+
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				if (kind == "group" && !await GroupAudience.IsAudienceAsync(db, targetID, me))
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+
+				// an unchanged marker or an empty conversation is already read
+				if (!await Database.Chat.MarkConversationRead(db, me, conversation))
+				{
+					return Result.Success();
+				}
+			}
+
+			await Clients.OthersInGroup(RealtimeGroups.User(me)).ReadMarker(new ReadMarkerEvent { ChannelId = conversation });
 			return Result.Success();
 		}
 
 		private async Task SendChannelHistoryAsync(Int64 channelID)
 		{
+			Int64 me = UserID;
 			Database.ChatPage page;
 			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				HashSet<long> blocked = await BlockedEitherWayAsync(db, me);
+				page = await Database.Chat.GetChannelHistory(db, channelID, null, HistorySize, blocked);
+				names = await NamesAsync(db, page.Messages.Select(m => m.SenderID));
+			}
+
+			await SendHistoryEventsAsync(Database.Chat.ChannelConversationKey(channelID), page, names);
 		}
 
 		private async Task SendLobbyHistoryAsync(Lobby lobby)
 		{
+			Int64 me = UserID;
 			Database.ChatPage page;
 			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				HashSet<long> blocked = await BlockedEitherWayAsync(db, me);
+				page = await Database.Chat.GetLobbyHistory(db, lobby.LobbyID, lobby.TimeCreated, null, LobbyHistorySize, blocked);
+				names = await NamesAsync(db, page.Messages.Select(m => m.SenderID));
+			}
+
+			await SendHistoryEventsAsync(RealtimeGroups.Lobby(lobby.LobbyID), page, names);
 		}
 
 		private async Task SendHistoryEventsAsync(string channel, Database.ChatPage page, IReadOnlyDictionary<long, (string Name, int Tag)> names)
 		{
+			Int64 me = UserID;
 			List<Message> chunk = new();
 			int size = 0;
+			foreach (ChatMessage row in page.Messages)
+			{
+				Message message = ToWire(row, me, names);
+				int messageSize = JsonSerializer.SerializeToUtf8Bytes(message, s_wireJson).Length + 1;
+				if (chunk.Count > 0 && size + messageSize > HistoryEventBudget)
+				{
+					await Clients.Caller.ChannelHistory(new ChannelHistoryEvent { ChannelId = channel, Messages = chunk, HasMore = page.HasMore });
+					chunk = new List<Message>();
+					size = 0;
+				}
+				chunk.Add(message);
+				size += messageSize;
+			}
 
 			// every event of one replay carries the same has_more, it tells whether older messages exist before the replay
 			await Clients.Caller.ChannelHistory(new ChannelHistoryEvent { ChannelId = channel, Messages = chunk, HasMore = page.HasMore });

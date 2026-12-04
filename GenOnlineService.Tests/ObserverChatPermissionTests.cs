@@ -40,9 +40,27 @@ public class ObserverChatPermissionTests
 	// the probe tests load the role cache from databases where low user ids hold staff roles
 	private const long NonHolder = 9_000_000_001;
 
+	private static Lobby NewLobby() => Lobby.FromLive(new LobbyLive
+	{
+		Id = 10,
+		Owner = NonHolder,
+		Name = "lobby",
+		State = (int)ELobbyState.GAME_SETUP,
+		Type = (int)ELobbyType.CustomGame,
+		Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+		{
+			SlotIndex = index,
+			SlotState = (int)(index == 0 ? EPlayerType.SLOT_PLAYER : EPlayerType.SLOT_OPEN),
+			UserId = index == 0 ? NonHolder : -1
+		}).ToList()
+	});
+
 	[Fact]
 	public void ASlotOfANonHolderOmitsTheField()
 	{
+		string json = JsonSerializer.Serialize(RealtimeLobbies.SlotOf(NewLobby().GetMemberFromUserID(NonHolder)!), RealtimeJson.Create());
+
+		Assert.DoesNotContain("observer_chat_everyone", json);
 	}
 
 	[Fact]

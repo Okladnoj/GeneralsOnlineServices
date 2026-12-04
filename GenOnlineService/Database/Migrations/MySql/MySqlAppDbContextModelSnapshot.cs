@@ -1465,37 +1465,6 @@ namespace GenOnlineService.Migrations.MySql
                     b.ToTable("playlists", (string)null);
                 });
 
-            modelBuilder.Entity("LeaderboardDaily", b =>
-                {
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id");
-
-                    b.Property<int>("DayOfYear")
-                        .HasColumnType("int")
-                        .HasColumnName("day_of_year");
-
-                    b.Property<int>("Year")
-                        .HasColumnType("int")
-                        .HasColumnName("year");
-
-                    b.Property<int?>("Losses")
-                        .HasColumnType("int")
-                        .HasColumnName("losses");
-
-                    b.Property<int?>("Points")
-                        .HasColumnType("int")
-                        .HasColumnName("points");
-
-                    b.Property<int?>("Wins")
-                        .HasColumnType("int")
-                        .HasColumnName("wins");
-
-                    b.HasKey("UserId", "DayOfYear", "Year");
-
-                    b.ToTable("leaderboard_daily", (string)null);
-                });
-
             modelBuilder.Entity("LeaderboardEntry", b =>
                 {
                     b.Property<string>("Game")
@@ -1536,64 +1505,6 @@ namespace GenOnlineService.Migrations.MySql
                         .HasDatabaseName("ix_leaderboard_entries_user_id");
 
                     b.ToTable("leaderboard_entries", (string)null);
-                });
-
-            modelBuilder.Entity("LeaderboardMonthly", b =>
-                {
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id");
-
-                    b.Property<int>("MonthOfYear")
-                        .HasColumnType("int")
-                        .HasColumnName("month_of_year");
-
-                    b.Property<int>("Year")
-                        .HasColumnType("int")
-                        .HasColumnName("year");
-
-                    b.Property<int?>("Losses")
-                        .HasColumnType("int")
-                        .HasColumnName("losses");
-
-                    b.Property<int?>("Points")
-                        .HasColumnType("int")
-                        .HasColumnName("points");
-
-                    b.Property<int?>("Wins")
-                        .HasColumnType("int")
-                        .HasColumnName("wins");
-
-                    b.HasKey("UserId", "MonthOfYear", "Year");
-
-                    b.ToTable("leaderboard_monthly", (string)null);
-                });
-
-            modelBuilder.Entity("LeaderboardYearly", b =>
-                {
-                    b.Property<long>("UserId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("user_id");
-
-                    b.Property<int>("Year")
-                        .HasColumnType("int")
-                        .HasColumnName("year");
-
-                    b.Property<int?>("Losses")
-                        .HasColumnType("int")
-                        .HasColumnName("losses");
-
-                    b.Property<int?>("Points")
-                        .HasColumnType("int")
-                        .HasColumnName("points");
-
-                    b.Property<int?>("Wins")
-                        .HasColumnType("int")
-                        .HasColumnName("wins");
-
-                    b.HasKey("UserId", "Year");
-
-                    b.ToTable("leaderboard_yearly", (string)null);
                 });
 
             modelBuilder.Entity("LobbyIdCounter", b =>
@@ -3012,6 +2923,66 @@ namespace GenOnlineService.Migrations.MySql
                     b.HasKey("UserId");
 
                     b.ToTable("player_stats", (string)null);
+                });
+
+            modelBuilder.Entity("RealtimeLease", b =>
+                {
+                    b.Property<int>("ID")
+                        .HasColumnType("int")
+                        .HasColumnName("id");
+
+                    b.Property<long>("Epoch")
+                        .HasColumnType("bigint")
+                        .HasColumnName("epoch");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("expires_at");
+
+                    b.Property<DateTime?>("HandoverConfirmedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("handover_confirmed_at");
+
+                    b.Property<DateTime?>("HandoverRequestedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("handover_requested_at");
+
+                    b.Property<string>("HandoverTarget")
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)")
+                        .HasColumnName("handover_target");
+
+                    b.Property<string>("Holder")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)")
+                        .HasColumnName("holder");
+
+                    b.Property<string>("Standby")
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)")
+                        .HasColumnName("standby");
+
+                    b.Property<DateTime?>("StandbyExpiresAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("standby_expires_at");
+
+                    b.Property<DateTime?>("StandbyStartedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("standby_started_at");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("realtime_lease", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            ID = 1,
+                            Epoch = 0L,
+                            ExpiresAt = new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Holder = ""
+                        });
                 });
 
             modelBuilder.Entity("Sanction", b =>

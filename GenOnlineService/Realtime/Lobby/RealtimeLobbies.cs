@@ -331,5 +331,8 @@ namespace GenOnlineService.Realtime
 
 		public static IRealtimeClient GameOf(LobbyMember member) =>
 			RealtimeOut.Session(member.GetSession().TryGetTarget(out UserSession? session) ? session : null);
+
+		public static string? ConnectionOf(UserSession? session) =>
+			session == null ? null : WebSocketManager.GetWebSocketForSession(session)?.ConnectionId;
 	}
 }

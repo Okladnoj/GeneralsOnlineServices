@@ -86,6 +86,10 @@ namespace GenOnlineService
 
 		private static void RecordConnectionSnapshot()
 		{
+			foreach (var entry in m_dictWebsockets)
+			{
+				AppMetrics.RecordWebSocketConnections(entry.Key, entry.Value.Count);
+			}
 		}
 
 		public static Task<RealtimeConnection?> CreateSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, string client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, HubConnectionContext transport, string? authorizationID)
@@ -95,11 +99,19 @@ namespace GenOnlineService
 
 		internal static async Task<RealtimeConnection?> InstallSession(AppDbContext _db, EUserSessionType sessionType, bool bIsReconnect, Int64 ownerID, string client_id, string ipAddr, string strContinent, string strCountry, double dLatitude, double dLongitude, HubConnectionContext transport, string? authorizationID)
 		{
+			// taken before the block lists load, see the reload below
+			long blockSequence = RealtimeBlocks.Sequence;
 			// strCountry may be the lobby fallback; the record holds only a country GeoIP knows
 			long? sessionEventID = await Database.Users.UpdateLastLoginData(_db, ownerID, ipAddr, client_id, Realtime.GeoLocation.KnownCountry(ipAddr), bIsReconnect, sessionType, authorizationID);
 
 			// if we have cache data, that means its a reconnect, noraml connections go through login flows which reset cache data
 			UserSession? userCacheData = WebSocketManager.GetSessionFromUser(ownerID, sessionType);
+
+			// a block change that arrived while the lists loaded found no cache to update, so the list is read again
+			if (RealtimeBlocks.Sequence != blockSequence)
+			{
+				await RealtimeBlocks.ReloadAsync(ownerID);
+			}
 
 			// the sign-in is recorded before the connection is published, so a revocation can always find it
 			userCacheData.AuthorizationID = authorizationID;
@@ -114,6 +126,7 @@ namespace GenOnlineService
 			// SetPeerTransports is required again after every Ready, so a reused session forgets the previous connection's list;
 			// from here on only the new connection's SetPeerTransports counts, a late one of the superseded connection is dropped
 			userCacheData.ResetPeerTransports(newSess);
+			m_dictWebsockets[sessionType][ownerID] = newSess;
 			RecordConnectionSnapshot();
 
 
@@ -187,6 +200,15 @@ namespace GenOnlineService
 			return ServiceLocator.Services.GetRequiredService<LobbyManager>().DisconnectSessionAsync(session, oldWS, destroySession);
 		}
 
+		internal static RealtimeConnection? DetachSocket(UserSession session)
+		{
+			var sockets = m_dictWebsockets[session.GetSessionType()];
+			if (!sockets.TryGetValue(session.m_UserID, out var socket) || !ReferenceEquals(socket.OwnerSession, session)) return null;
+			if (!sockets.TryRemove(new KeyValuePair<long, RealtimeConnection>(session.m_UserID, socket))) return null;
+			RecordConnectionSnapshot();
+			return socket;
+		}
+
 		internal static bool RemoveSessionData(UserSession session)
 		{
 			if (!m_dictUserSessions[session.GetSessionType()].TryRemove(new KeyValuePair<long, UserSession>(session.m_UserID, session)))
@@ -234,9 +256,9 @@ namespace GenOnlineService
 		*/
 
 		// TODO_EFCORE: Just use a weakref to the websocket from the user session instead of lookups
-		public static UserWebSocketInstance? GetWebSocketForSession(UserSession session)
+		public static RealtimeConnection? GetWebSocketForSession(UserSession session)
 		{
-			if (m_dictWebsockets[session.GetSessionType()].TryGetValue(session.m_UserID, out UserWebSocketInstance? retVal))
+			if (m_dictWebsockets[session.GetSessionType()].TryGetValue(session.m_UserID, out RealtimeConnection? retVal) && ReferenceEquals(retVal.OwnerSession, session))
 			{
 				return retVal;
 			}
@@ -247,7 +269,7 @@ namespace GenOnlineService
 		}
 
 
-		private static ConcurrentDictionary<EUserSessionType, ConcurrentDictionary<Int64, UserWebSocketInstance>> m_dictWebsockets = new()
+		private static ConcurrentDictionary<EUserSessionType, ConcurrentDictionary<Int64, RealtimeConnection>> m_dictWebsockets = new()
 		{
 			// Initialize everything ahead of time so we don't have to keep doing lookups to see if it exists
 			[EUserSessionType.GameClient] = new(),
@@ -436,6 +458,30 @@ namespace GenOnlineService
 		{
 			List<UserSession> userSessions = GetAllDataFromUser(userID);
 			int closed = 0;
+
+			foreach (UserSession userSession in userSessions)
+			{
+				if (onlySessionType != null && userSession.GetSessionType() != onlySessionType)
+				{
+					continue;
+				}
+
+				closed++;
+				try
+				{
+					RealtimeConnection? oldWS = GetWebSocketForSession(userSession);
+					if (oldWS != null)
+					{
+						await oldWS.CloseAsync(closeCode, allowReconnect, notice);
+					}
+
+					await DeleteSession(userID, userSession.GetSessionType(), oldWS, true, userSession);
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "DisconnectUser failed for user {UserId}, session {SessionType}", userID, userSession.GetSessionType());
+				}
+			}
 			return closed;
 		}
 
@@ -447,6 +493,23 @@ namespace GenOnlineService
 				.SelectMany(byUser => byUser.Values)
 				.Where(s => s.AuthorizationID == authorizationID)
 				.ToList();
+
+			foreach (UserSession session in matches)
+			{
+				try
+				{
+					RealtimeConnection? connection = GetWebSocketForSession(session);
+					if (connection != null)
+					{
+						await connection.CloseAsync(closeCode, allowReconnect: false);
+					}
+					await DeleteSession(session.m_UserID, session.GetSessionType(), connection, true, session);
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "DisconnectSignIn failed for user {UserId}, session {SessionType}", session.m_UserID, session.GetSessionType());
+				}
+			}
 			return matches.Count;
 		}
 
@@ -607,11 +670,6 @@ namespace GenOnlineService
 		// Set for every session a planned handover sends to a copy that keeps its seat or ticket, its end here keeps the relay credentials
 		internal volatile bool KeepRelayCredentials;
 		internal SemaphoreSlim MatchmakingStateLock { get; } = new(1, 1);
-
-		// NOTE: These are not set on login, only when in quickmatch!
-		public UInt32 ExeCRC = 0;
-		public UInt32 IniCRC = 0;
-		public EKnownAnticheatID AnticheatID = EKnownAnticheatID.NONE;
 
 		public GameBuild MatchmakingBuild = new GameBuild(String.Empty, 0, 0, EKnownAnticheatID.NONE);
 
@@ -778,42 +836,25 @@ namespace GenOnlineService
 
 		public bool IsAbandoned()
 		{
-			UserWebSocketInstance websocketForUser = WebSocketManager.GetWebSocketForSession(this);
+			RealtimeConnection? websocketForUser = WebSocketManager.GetWebSocketForSession(this);
 			return m_timeAbandoned != -1 && websocketForUser == null;
 		}
-
-		// TODO_EFCORE: check all uses of QueueWebsocketSend, some might need to be SendToAllInstances
-		public void QueueWebsocketSend(byte[] bytesJSON)
-		{
-			if (bytesJSON == null)
-			{
-				return;
-			}
-
-			if (!m_outbound.Writer.TryWrite(bytesJSON))
-			{
-				// too far behind to catch up: drop the connection so the client reconnects
-				if (WebSocketManager.GetWebSocketForSession(this)?.AbortIfOpen() == true)
-				{
-					Console.WriteLine("[WebSocket] Outbound queue full for {0}, connection aborted", m_UserID);
-				}
-			}
-		}
-
-		// outlives the socket so queued messages reach the client after a reconnect; the attached socket's send loop is the only reader
-		private const int c_MaxQueuedSends = 1024;
-		private readonly Channel<byte[]> m_outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(c_MaxQueuedSends)
-		{
-			SingleReader = true,
-			FullMode = BoundedChannelFullMode.Wait
-		});
-
-		public ChannelReader<byte[]> OutboundWebsocketSends => m_outbound.Reader;
 
 		public string? AuthorizationID { get; set; }
 
 		// The session event that started this session, null when it was not written or the session was restored after a failover
 		public long? SessionEventID { get; set; }
+
+		public async Task<RealtimeConnection?> CloseWebsocket(string closeCode, bool allowReconnect)
+		{
+			RealtimeConnection? websocketForUser = WebSocketManager.GetWebSocketForSession(this);
+			if (websocketForUser != null)
+			{
+				await websocketForUser.CloseAsync(closeCode, allowReconnect);
+			}
+
+			return websocketForUser;
+		}
 
 		public bool NeedsCleanup()
 		{
@@ -936,149 +977,6 @@ namespace GenOnlineService
 		public Int64 currentLobbyID = -1;
 	}
 
-	public class UserWebSocketInstance
-	{
-		// cached user data, useful
-		public EUserSessionType m_SessionType = EUserSessionType.None;
-		public Int64 m_UserID = -1;
-
-		// pinged after c_KeepAliveInterval of silence, aborted if no pong within c_KeepAliveTimeout
-		public static readonly TimeSpan c_KeepAliveInterval = TimeSpan.FromSeconds(15);
-#if DEBUG
-		public static readonly TimeSpan c_KeepAliveTimeout = TimeSpan.FromMinutes(10); // survive debugger breaks
-#else
-		public static readonly TimeSpan c_KeepAliveTimeout = TimeSpan.FromSeconds(45);
-#endif
-
-		// cancelling a pending send aborts the socket, so only give up on a peer that stopped reading
-		private static readonly TimeSpan c_SendStallTimeout = c_KeepAliveInterval + c_KeepAliveTimeout;
-
-		// TODO: Start using nullable for int values etc instead of doing 0 or -1
-		// reply to legacy JSON PING; released clients only reset their timeout on it
-		public void QueuePong()
-		{
-			WebSocketMessage_PONG outboundMsg = new WebSocketMessage_PONG();
-			outboundMsg.msg_id = (int)EWebSocketMessageID.PONG;
-			m_OwnerSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outboundMsg)));
-		}
-
-		// legacy JSON keep-alive for clients that don't send their own PING; any queued message serves the same purpose
-		public void QueueKeepAlive()
-		{
-			if (m_OwnerSession.OutboundWebsocketSends.Count == 0)
-			{
-				QueuePong();
-			}
-		}
-
-		private WebSocket? m_SockInternal = null;
-		private readonly UserSession m_OwnerSession;
-		private readonly CancellationTokenSource m_sendLoopStop = new CancellationTokenSource();
-		private Task m_sendLoop = Task.CompletedTask;
-
-		public UserWebSocketInstance(EUserSessionType sessionType, Int64 ownerID, UserSession ownerSession) : base()
-		{
-			m_SessionType = sessionType;
-			m_UserID = ownerID;
-			m_OwnerSession = ownerSession;
-		}
-
-		public void AttachWebsocket(WebSocket sock)
-		{
-			m_SockInternal = sock;
-			m_sendLoop = Task.Run(RunSendLoop);
-		}
-
-		public bool AbortIfOpen()
-		{
-			WebSocket? sock = m_SockInternal;
-			if (sock == null || sock.State != WebSocketState.Open)
-			{
-				return false;
-			}
-
-			sock.Abort();
-			return true;
-		}
-
-		// sole writer to the socket; a message leaves the queue only once sent, so a dead socket leaves it for the next connection
-		private async Task RunSendLoop()
-		{
-			ChannelReader<byte[]> outbound = m_OwnerSession.OutboundWebsocketSends;
-			try
-			{
-				while (await outbound.WaitToReadAsync(m_sendLoopStop.Token))
-				{
-					while (!m_sendLoopStop.IsCancellationRequested && outbound.TryPeek(out byte[]? buffer))
-					{
-						// a failed send on a still-open socket is dropped rather than retried forever
-						if (!await SendFrameAsync(buffer) && m_SockInternal?.State != WebSocketState.Open)
-						{
-							return;
-						}
-
-						outbound.TryRead(out _);
-					}
-				}
-			}
-			catch (OperationCanceledException)
-			{
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"[WebSocket] Send loop failed for {m_UserID}: {ex}");
-			}
-		}
-
-		private async Task<bool> SendFrameAsync(byte[] buffer)
-		{
-			WebSocket? sock = m_SockInternal;
-			if (sock == null || sock.State != WebSocketState.Open)
-			{
-				return false;
-			}
-
-			try
-			{
-				using var cts = new CancellationTokenSource(c_SendStallTimeout);
-				await sock.SendAsync(buffer, WebSocketMessageType.Text, true, cts.Token);
-				return true;
-			}
-			catch (OperationCanceledException)
-			{
-				Console.WriteLine("[WebSocket] Send to {0} stalled for {1}s, connection aborted", m_UserID, c_SendStallTimeout.TotalSeconds);
-				return false;
-			}
-			catch
-			{
-				return false;
-			}
-		}
-
-		public async Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription)
-		{
-			// stop reading the queue first so the next connection's send loop is the only reader
-			m_sendLoopStop.Cancel();
-
-			if (m_SockInternal != null)
-			{
-				try
-				{
-					// dont wait forever, certain situations can cause that in ASP.NET
-					using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-					await m_SockInternal.CloseAsync(closeStatus, statusDescription, cts.Token);
-				}
-				catch
-				{
-					// a timed-out close leaves the socket open behind a stuck send; abort to end both
-					m_SockInternal.Abort();
-				}
-			}
-
-			await m_sendLoop;
-		}
-	}
-
 	public enum ESessionAccessType
 	{
 		Authenticate, // log in and out
@@ -1115,6 +1013,13 @@ namespace GenOnlineService
 			// kill any WS they had too, StartSession comes before WS connects
 			// disconnect any other sessions with this ID
 			UserSession? sess = GenOnlineService.WebSocketManager.GetSessionFromUser(userID, sessionType);
+			if (sess != null)
+			{
+				s_log.LogInformation("Found duplicate session for user {UserId}", userID);
+
+				RealtimeConnection? oldWS = GenOnlineService.WebSocketManager.GetWebSocketForSession(sess);
+				await GenOnlineService.WebSocketManager.DeleteSession(userID, sessionType, oldWS, false, sess);
+			}
 		}
 	}
 
@@ -2341,59 +2246,6 @@ namespace GenOnlineService
 		SLOT_PLAYER
 	}
 
-	public enum EWebSocketMessageID
-	{
-		UNKNOWN = -1,
-		NETWORK_ROOM_CHAT_FROM_CLIENT = 1,
-		NETWORK_ROOM_CHAT_FROM_SERVER = 2,
-		NETWORK_ROOM_CHANGE_ROOM = 3,
-		NETWORK_ROOM_MEMBER_LIST_UPDATE = 4, // TODO: This could be more optimal, send a diff instead of full list?
-		NETWORK_ROOM_MARK_READY = 5,
-		LOBBY_CURRENT_LOBBY_UPDATE = 6,
-		NETWORK_ROOM_LOBBY_LIST_UPDATE = 7,
-		ANTICHEAT_MESSAGE = 8,
-		PLAYER_NAME_CHANGE = 9,
-		LOBBY_ROOM_CHAT_FROM_CLIENT = 10,
-		LOBBY_CHAT_FROM_SERVER = 11,
-		NETWORK_SIGNAL = 12,
-		START_GAME = 13,
-		PING = 14,
-		PONG = 15,
-		PROBE = 16,
-		NETWORK_CONNECTION_START_SIGNALLING = 17,
-		NETWORK_CONNECTION_DISCONNECT_PLAYER = 18,
-		NETWORK_CONNECTION_CLIENT_REQUEST_SIGNALLING = 19,
-		MATCHMAKING_ACTION_JOIN_PREARRANGED_LOBBY = 20,
-		MATCHMAKING_ACTION_START_GAME = 21,
-		MATCHMAKING_MESSAGE = 22,
-		START_GAME_COUNTDOWN_STARTED = 23,
-		LOBBY_REMOVE_PASSWORD = 24,
-		LOBBY_CHANGE_PASSWORD = 25,
-		FULL_MESH_CONNECTIVITY_CHECK_HOST_REQUESTS_BEGIN = 26,
-		FULL_MESH_CONNECTIVITY_CHECK_RESPONSE = 27,
-		FULL_MESH_CONNECTIVITY_CHECK_RESPONSE_COMPLETE_TO_HOST = 28,
-		SOCIAL_NEW_FRIEND_REQUEST = 29,
-		SOCIAL_FRIEND_CHAT_MESSAGE_CLIENT_TO_SERVER = 30,
-		SOCIAL_FRIEND_CHAT_MESSAGE_SERVER_TO_CLIENT = 31,
-		SOCIAL_FRIEND_ONLINE_STATUS_CHANGED = 32,
-		SOCIAL_SUBSCRIBE_REALTIME_UPDATES = 33,
-		SOCIAL_UNSUBSCRIBE_REALTIME_UPDATES = 34,
-		SOCIAL_FRIENDS_OVERALL_STATUS_UPDATE = 35,
-		SOCIAL_FRIEND_FRIEND_REQUEST_ACCEPTED_BY_TARGET = 36,
-		SOCIAL_FRIENDS_LIST_DIRTY = 37,
-        SOCIAL_CANT_ADD_FRIEND_LIST_FULL = 38,
-		PROBE_RESP = 39,
-		AC_REGISTER_PLAYER = 40,
-		AC_DEREGISTER_PLAYER = 41,
-		WS_KEEPALIVE = 42,
-		WS_KEEPALIVE_CLIENT = 43,
-		MATCHMAKING_ACTION_REQUEUE = 44,
-		MATCHMAKING_ACTION_SETUP_PROGRESS = 45,
-		MODERATION_NOTICE = 46,
-		MODERATION_COMMAND = 47,
-		MODERATION_COMMAND_RESULT = 48
-	};
-
 	public static class UserPresence
 	{
 		public enum EPresencePriority
@@ -2473,61 +2325,6 @@ namespace GenOnlineService
 			}
 
 			return strOverallPresence;
-		}
-	}
-
-
-	public class WebSocketMessage_Simple : WebSocketMessage
-	{
-
-	}
-
-	public abstract class WebSocketMessage
-	{
-		public int msg_id { get; set; }
-	}
-
-	public class WebSocketMessage_MatchmakingMessage : WebSocketMessage
-	{
-		public string? message { get; set; }
-	}
-
-	public class WebSocketMessage_PONG : WebSocketMessage
-	{
-	}
-
-	public class WebSocketMessage_NetworkStartSignalling : WebSocketMessage
-	{
-		public Int64 lobby_id{ get; set; }
-		public Int64 user_id { get; set; }
-		public Int64 preferred_port { get; set; }
-		public string middleware_id { get; set; }
-	}
-
-	public class WebSocketMessage_ACRegisterPlayer : WebSocketMessage
-	{
-		public Int64 user_id { get; set; }
-		public string mwid { get; set; } = String.Empty;
-	}
-
-	public class WebSocketMessage_ACDeregisterPlayer : WebSocketMessage
-	{
-		public Int64 user_id { get; set; }
-		public string mwid { get; set; } = String.Empty;
-	}
-
-	public class WebSocketMessage_NetworkDisconnectPlayer : WebSocketMessage
-	{
-		public Int64 lobby_id { get; set; }
-		public Int64 user_id { get; set; }
-	}
-
-	public class WebSocketMessage_MatchmakerJoinLobby : WebSocketMessage
-	{
-
-		public Int64 lobby_id
-		{
-			get; set;
 		}
 	}
 }

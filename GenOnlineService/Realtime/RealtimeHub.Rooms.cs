@@ -24,6 +24,21 @@ namespace GenOnlineService.Realtime
 		internal static async Task PublishChannelsAsync(RoomCatalogData catalog)
 		{
 			ChannelsUpdateEvent update = new() { Channels = catalog.Channels() };
+			foreach (UserSession session in RealtimeAudience.AllSessions().ToList())
+			{
+				try
+				{
+					if (RealtimeAudience.ConnectionOf(session) != null)
+					{
+						RealtimeOut.Fire(RealtimeOut.Session(session).ChannelsUpdate(update));
+					}
+					await MoveFromHiddenRoomAsync(session, catalog);
+				}
+				catch (Exception ex)
+				{
+					AppLog.For(typeof(RealtimeHub)).LogWarning(ex, "ChannelsUpdate for user {UserID} failed", session.m_UserID);
+				}
+			}
 		}
 
 		// A session in a room that is no longer listed moves to the default of its parent, the way a channel join does
@@ -46,7 +61,19 @@ namespace GenOnlineService.Realtime
 			}
 
 			session.networkRoomID = newChannel;
+			string? connectionID = RealtimeAudience.ConnectionOf(session);
+			if (connectionID != null)
+			{
+				await RealtimeOut.RemoveFromGroupAsync(connectionID, RealtimeGroups.Channel(oldChannel));
+			}
 			await AnnounceChannelLeaveAsync(session, oldChannel);
+
+			if (newChannel >= 0 && connectionID != null)
+			{
+				await AnnounceChannelJoinAsync(session, newChannel);
+				await RealtimeOut.AddToGroupAsync(connectionID, RealtimeGroups.Channel(newChannel));
+				RealtimeOut.Fire(RealtimeOut.Session(session).ChannelMembers(BuildChannelMembers(newChannel, session.m_UserID)));
+			}
 			PublishPresence(session.m_UserID);
 		}
 	}

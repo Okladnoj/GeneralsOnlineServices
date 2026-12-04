@@ -78,6 +78,15 @@ namespace GenOnlineService.Identity
 			EUserSessionType sessionType = TokenHelper.GetSessionType(this);
 			string? authorizationID = User.FindFirst(SessionTokenHandler.AuthorizationIDClaim)?.Value;
 
+			// only this sign-in ends, another install of the same session type keeps its session
+			if (String.IsNullOrEmpty(authorizationID))
+			{
+				await GameSessions.RemoveAsync(userID, sessionType);
+				await SessionRevocation.CloseRealtime(userID, sessionType);
+				await WebSocketManager.ClearDataFromUser(userID, sessionType);
+				return NoContent();
+			}
+
 			// the registration goes first and the revocation before the close, so a connection still opening is refused when it checks again
 			await GameSessions.RemoveSignInAsync(authorizationID);
 			try

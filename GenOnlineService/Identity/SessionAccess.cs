@@ -408,6 +408,12 @@ namespace GenOnlineService.Identity
 		{
 			var revoked = new HashSet<string>(StringComparer.Ordinal);
 
+			// a ban is announced before the revocation, which would otherwise close the game connections with auth.revoked first
+			if (ban != null)
+			{
+				await ModerationManager.DisconnectUser(userID, EModerationAction.Ban, ban.Reason, ban.ExpiresAt);
+			}
+
 			try
 			{
 				using IServiceScope scope = services.CreateScope();
@@ -454,8 +460,18 @@ namespace GenOnlineService.Identity
 
 			await GameSessions.RemoveUserAsync(userID, bOnlyGameClients, revoked);
 
+			if (ban == null)
+			{
+				await CloseRealtime(userID, null, notice);
+			}
+
 			s_log.LogInformation("Revoked {Count} still valid authorization(s) of user {UserId}, dropped their game sessions and closed their realtime connections: {Reason}", revoked.Count, userID, reason);
 			return revoked.Count;
+		}
+
+		public static Task CloseRealtime(Int64 userID, EUserSessionType? onlySessionType, Realtime.ModerationNoticeEvent? notice = null)
+		{
+			return Realtime.RealtimeControl.RequestClose(Realtime.CloseRequest.ForUser(userID, AuthRevokedCode, allowReconnect: false, notice, onlySessionType));
 		}
 	}
 

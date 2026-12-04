@@ -27,10 +27,37 @@ namespace GenOnlineService.Tests;
 
 public class WelcomeStatsTests
 {
+	private static Lobby LobbyOf(ELobbyState state, string game, int humans, int ai = 0) => Lobby.FromLive(new LobbyLive
+	{
+		Id = 10,
+		Owner = 1,
+		Name = "lobby",
+		State = (int)state,
+		Build = new LiveBuild { Game = game },
+		Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+		{
+			SlotIndex = index,
+			UserId = index < humans ? index + 1 : 0,
+			SlotState = (int)(index < humans ? EPlayerType.SLOT_PLAYER : index < humans + ai ? EPlayerType.SLOT_BRUTAL_AI : EPlayerType.SLOT_OPEN)
+		}).ToList()
+	});
 
 	[Fact]
 	public void PlayersInMatchCountsTheHumansOfRunningMatchesOfTheGame()
 	{
+		Lobby[] lobbies =
+		[
+			LobbyOf(ELobbyState.INGAME, ClientGames.ZeroHour, humans: 2, ai: 2),
+			LobbyOf(ELobbyState.INGAME, ClientGames.ZeroHour, humans: 3),
+			LobbyOf(ELobbyState.INGAME, ClientGames.Generals, humans: 4),
+			LobbyOf(ELobbyState.GAME_SETUP, ClientGames.ZeroHour, humans: 6),
+			LobbyOf(ELobbyState.COUNTDOWN, ClientGames.Generals, humans: 2),
+			// a lobby from before games were told apart is Zero Hour
+			LobbyOf(ELobbyState.INGAME, String.Empty, humans: 1)
+		];
+
+		Assert.Equal(6, GlobalStats.PlayersInMatch(lobbies, ClientGames.ZeroHour));
+		Assert.Equal(4, GlobalStats.PlayersInMatch(lobbies, ClientGames.Generals));
 		Assert.Equal(0, GlobalStats.PlayersInMatch([], ClientGames.ZeroHour));
 	}
 

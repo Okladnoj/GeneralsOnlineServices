@@ -89,14 +89,43 @@ namespace GenOnlineService.Tests
 			Assert.Null(pairs.Winner(1, 2));
 		}
 
+		private static Lobby TwoMemberLobby() => Lobby.FromLive(new LobbyLive
+		{
+			Id = 10,
+			Owner = 1,
+			State = (int)ELobbyState.GAME_SETUP,
+			Type = (int)ELobbyType.CustomGame,
+			Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+			{
+				SlotIndex = index,
+				SlotState = (int)(index < 2 ? EPlayerType.SLOT_PLAYER : EPlayerType.SLOT_OPEN),
+				UserId = index < 2 ? index + 1 : -1
+			}).ToList()
+		});
+
 		[Fact]
 		public async Task ReportPeerTransportRecordsTheCallersLinkAsConnected()
 		{
+			Lobby lobby = TwoMemberLobby();
+			await lobby.ReportPeerTransportAsync(1, 2, "gns");
+			await lobby.ReportPeerTransportAsync(2, 1, "gns");
+
+			LobbyLive live = await lobby.RunExclusiveAsync(() => Task.FromResult(lobby.CaptureLiveLocked()));
+			Assert.Equal(new[] { new long[] { 1, 2 }, new long[] { 2, 1 } }, live.ReportedConnections);
 		}
 
 		[Fact]
 		public async Task WinnerRoundTripsThroughLiveState()
 		{
+			Lobby lobby = TwoMemberLobby();
+			await lobby.ReportPeerTransportAsync(2, 1, "eos");
+
+			LobbyLive live = await lobby.RunExclusiveAsync(() => Task.FromResult(lobby.CaptureLiveLocked()));
+			Lobby restored = Lobby.FromLive(JsonSerializer.Deserialize<LobbyLive>(LiveJson.Data(live), LiveJson.Options)!);
+			LobbyLive again = await restored.RunExclusiveAsync(() => Task.FromResult(restored.CaptureLiveLocked()));
+
+			PeerPairLive pair = Assert.Single(again.PeerPairs);
+			Assert.Equal((1L, 2L, "eos"), (pair.Low, pair.High, pair.Winner));
 		}
 	}
 }

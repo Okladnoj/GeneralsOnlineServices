@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="NameKeyVectors.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="NameProfileVectors.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

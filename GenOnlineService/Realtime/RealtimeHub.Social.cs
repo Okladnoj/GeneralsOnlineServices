@@ -36,6 +36,24 @@ namespace GenOnlineService.Realtime
 
 		public async Task<Result<Empty>> SetPresenceStatus(SetPresenceStatusRequest request)
 		{
+			SharedUserData? user = WebSocketManager.GetSharedDataForUser(Session.m_UserID);
+			if (user == null || !RealtimePresence.TryParseStatus(request.Status, out PresenceStatus status))
+			{
+				return Result.Invalid("status");
+			}
+
+			PresenceStatus previous = user.PresenceStatus;
+			user.PresenceStatus = status;
+			switch (ChannelChangeOf(previous, status))
+			{
+				case ChannelChange.Visibility:
+					await AnnounceChannelVisibilityAsync(user.m_UserID, visible: status != PresenceStatus.Invisible);
+					break;
+				case ChannelChange.Status:
+					await AnnounceChannelStatusAsync(user.m_UserID);
+					break;
+			}
+			PublishPresence(user.m_UserID);
 			return Result.Success();
 		}
 

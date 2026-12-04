@@ -117,6 +117,7 @@ public partial class LobbyManager
 	{
 		using var membership = await AcquireMembershipGateAsync(member.UserID);
 		if (!member.GetSession().TryGetTarget(out var session) || !IsCurrentSession(session) || session.IsRetired) return;
+		if (sendPeerTeardown) lobby.SendPeerTeardownToDepartingMember(member);
 		await RemoveMembershipAsync(lobby, member.UserID, member);
 	}
 

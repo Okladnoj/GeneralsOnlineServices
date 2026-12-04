@@ -18,6 +18,24 @@ public class MatchWithAiTests
 		public Task<bool> ExtendAsync(MatchIdSlot slot, long reservedUntil, CancellationToken cancellationToken) => Task.FromResult(true);
 	}
 
+	private static LobbyMemberLive Human(int slot, long user, int team = -1, int side = 3) =>
+		new LobbyMemberLive { SlotIndex = slot, SlotState = (int)EPlayerType.SLOT_PLAYER, UserId = user, DisplayName = "user" + user, Side = side, Team = team };
+
+	private static LobbyMemberLive Ai(int slot, EPlayerType difficulty, int team = -1, int side = 5) =>
+		new LobbyMemberLive { SlotIndex = slot, SlotState = (int)difficulty, Side = side, Team = team, Color = 4, StartPosition = 2 };
+
+	private static Lobby LobbyOf(LobbyCountsLive? atStart = null, params LobbyMemberLive[] taken) => Lobby.FromLive(new LobbyLive
+	{
+		Id = 10,
+		Owner = Alice,
+		Name = "lobby",
+		State = (int)ELobbyState.INGAME,
+		AtStart = atStart,
+		Slots = Enumerable.Range(0, Lobby.DefaultSlotCount)
+			.Select(index => taken.FirstOrDefault(m => m.SlotIndex == index) ?? new LobbyMemberLive { SlotIndex = index, SlotState = (int)EPlayerType.SLOT_OPEN })
+			.ToList()
+	});
+
 	// one generator, so two matches of a test never share an id
 	private static readonly MatchIdGenerator s_matchIds = new MatchIdGenerator(new StubWorkerStore(), TimeProvider.System, "test");
 
@@ -33,11 +51,13 @@ public class MatchWithAiTests
 	public void AMatchIsRecordedWhenTwoHumansStartItWithOrWithoutAi(int humans, int ai, bool recorded)
 	{
 		Assert.Equal(recorded, Lobby.RecordsMatch(humans));
+		Assert.Equal(recorded, LobbyOf(new LobbyCountsLive { Humans = humans, Ai = ai }).WasRecordedAtStart());
 	}
 
 	[Fact]
 	public void ALobbyThatNeverStartedRecordsNothing()
 	{
+		Assert.False(LobbyOf().WasRecordedAtStart());
 	}
 
 	[Theory]
@@ -58,6 +78,23 @@ public class MatchWithAiTests
 		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
 		if (probe == null) return;
 		await using AppDbContext db = probe.Open();
+
+		long withAi = (long)await Start(db, LobbyOf(null, Human(0, Alice, team: 0), Human(1, Bob, team: 0), Ai(2, EPlayerType.SLOT_BRUTAL_AI, team: 1), Ai(3, EPlayerType.SLOT_EASY_AI, team: 1)));
+		long humansOnly = (long)await Start(db, LobbyOf(null, Human(0, Alice), Human(1, Bob)));
+		Assert.NotEqual(0, withAi);
+
+		Assert.True((await db.Matches.SingleAsync(m => m.Id == withAi)).HasAi);
+		Assert.False((await db.Matches.SingleAsync(m => m.Id == humansOnly)).HasAi);
+
+		List<MatchPlayer> players = await db.MatchPlayers.Where(p => p.MatchId == withAi).OrderBy(p => p.Slot).ToListAsync();
+		Assert.Equal(new long?[] { Alice, Bob, null, null }, players.Select(p => p.UserId));
+		MatchPlayer brutal = players[2];
+		Assert.Equal((5, (short)1, 4), (brutal.Side!.Value, brutal.Team!.Value, brutal.Color!.Value));
+		MatchPlayerDetails details = MatchHistory.ReadDetails(brutal.Details);
+		Assert.Equal(("Brutal AI", EPlayerType.SLOT_BRUTAL_AI, 2), (details.display_name, details.slot_state, details.startpos));
+		Assert.Equal("Easy AI", MatchHistory.ReadDetails(players[3].Details).display_name);
+		Assert.Equal("user5", MatchHistory.ReadDetails(players[0].Details).display_name);
+		Assert.Equal("2v2", (await db.Matches.SingleAsync(m => m.Id == withAi)).RosterType);
 	}
 
 	[ProbeTheory]
@@ -133,6 +170,20 @@ public class MatchWithAiTests
 		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
 		if (probe == null) return;
 		await using AppDbContext db = probe.Open();
+
+		Lobby lobby = LobbyOf(null, Human(0, Alice, team: 0), Human(1, Bob, team: 0), Ai(2, EPlayerType.SLOT_BRUTAL_AI, team: 1));
+		long matchID = (long)await Start(db, lobby);
+		lobby.RecordPlayerOutcome(Alice, false);
+		lobby.RecordPlayerOutcome(Bob, false);
+		lobby.TimeMemberLeft[Alice] = DateTime.UtcNow.AddMinutes(-5);
+		lobby.TimeMemberLeft[Bob] = DateTime.UtcNow;
+
+		await MatchHistory.DetermineLobbyWinnerIfNotPresent(db, lobby);
+
+		Dictionary<short, string?> results = await db.MatchPlayers.Where(p => p.MatchId == matchID).ToDictionaryAsync(p => p.Slot, p => p.Result);
+		Assert.Equal(MatchResults.Loss, results[0]);
+		Assert.Equal(MatchResults.Loss, results[1]);
+		Assert.Equal(MatchResults.Win, results[2]);
 	}
 
 	[ProbeTheory]
@@ -142,5 +193,14 @@ public class MatchWithAiTests
 		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
 		if (probe == null) return;
 		await using AppDbContext db = probe.Open();
+
+		Lobby lobby = LobbyOf(null, Human(0, Alice, team: 0), Human(1, Bob, team: 0), Ai(2, EPlayerType.SLOT_BRUTAL_AI, team: 1));
+		long matchID = (long)await Start(db, lobby);
+		await MatchHistory.UpdateMatchHistorySetWinFlag(db, (ulong)matchID, 0, true);
+
+		await MatchHistory.DetermineLobbyWinnerIfNotPresent(db, lobby);
+
+		Dictionary<short, string?> results = await db.MatchPlayers.Where(p => p.MatchId == matchID).ToDictionaryAsync(p => p.Slot, p => p.Result);
+		Assert.Equal((MatchResults.Win, MatchResults.Win, MatchResults.Loss), (results[0], results[1], results[2]));
 	}
 }

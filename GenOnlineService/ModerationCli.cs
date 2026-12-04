@@ -570,5 +570,76 @@ namespace GenOnlineService
 			string timeline = String.Join(", ", Database.ConnectionReports.ParseEvents(r.Events).Select(e => $"{e.State}@{e.TMs}ms"));
 			return $"lobby {r.LobbyID}  user {r.ReporterID} -> user {r.TargetUserID}  attempt {r.Attempt}  {r.Outcome}  {r.Transport}  ipv{r.IpVersion}  updated {r.UpdatedAt:yyyy-MM-dd HH:mm:ss} UTC  events [{timeline}]";
 		}
+
+		public static Task<int> RunRealtime(string[] args) => Run(async () =>
+		{
+			Arguments parsed = Parse(args, RealtimeUsage);
+			string verb = parsed.Positional.FirstOrDefault()?.ToLowerInvariant() ?? String.Empty;
+			if (parsed.Positional.Count != 1 || (verb != "status" && verb != "handover"))
+			{
+				throw new CliException(RealtimeUsage);
+			}
+
+			await using AppDbContext db = await OpenDatabase();
+			if (!db.Database.IsNpgsql())
+			{
+				throw new CliException("realtime status and realtime handover need PostgreSQL: more than one service copy is supported on PostgreSQL only.");
+			}
+			RealtimeLease before = await Database.Lease.Read(db) ?? throw new CliException("realtime_lease has no row.");
+			DateTime now = await Database.Lease.DatabaseNow(db);
+			if (verb == "status")
+			{
+				Console.WriteLine(DescribeLease(before, now));
+				return 0;
+			}
+
+			if (!await Database.Lease.RequestHandover(db))
+			{
+				Console.Error.WriteLine("No handover: it needs a live lease holder and a live standby.");
+				Console.Error.WriteLine(DescribeLease(before, now));
+				return 1;
+			}
+
+			Console.WriteLine($"Handover requested from {before.Holder} (epoch {before.Epoch}) to {before.Standby}.");
+
+			DateTime? handedExpiry = null;
+			// the lease moves last, after the queue, the lobbies and the batches, so the wait covers the configured handover budget
+			TimeSpan handoverWait = TimeSpan.FromMilliseconds(GenOnlineService.Failover.FailoverSettings.Read(Program.OpenConfiguration()).HandoverBudgetMs);
+			DateTime until = DateTime.UtcNow + handoverWait;
+			while (DateTime.UtcNow < until)
+			{
+				await Task.Delay(250);
+				RealtimeLease? current = await Database.Lease.Read(db);
+				if (current == null || current.Epoch == before.Epoch)
+				{
+					continue;
+				}
+				if (current.Holder == before.Holder)
+				{
+					Console.Error.WriteLine($"The handover was cancelled: {before.Standby} did not take over, {before.Holder} kept the lease with epoch {current.Epoch}, took back what it owned and keeps serving.");
+					return 1;
+				}
+				if (handedExpiry == null)
+				{
+					handedExpiry = current.ExpiresAt;
+				}
+				else if (current.ExpiresAt > handedExpiry)
+				{
+					Console.WriteLine($"{current.Holder} holds the lease with epoch {current.Epoch}; {before.Holder} moved the queue, its lobbies and every connection to it before handing the lease over, and stops.");
+					return 0;
+				}
+			}
+
+			Console.Error.WriteLine($"The lease did not move within {handoverWait.TotalSeconds:0} seconds.");
+			return 1;
+		});
+
+		internal static string DescribeLease(RealtimeLease lease, DateTime now)
+		{
+			Rest.StaffRealtimeLease state = Rest.StaffRealtimeLease.Of(lease, now);
+			string expiry = state.ExpiresInMs is long ms ? $"expires in {ms} ms" : "expired";
+			string requested = state.HandoverRequested ? "  handover requested" : String.Empty;
+			return $"holder {state.Holder ?? "none"}  epoch {state.Epoch}  {expiry}  standby {state.Standby ?? "none"}{requested}";
+		}
 	}
 }

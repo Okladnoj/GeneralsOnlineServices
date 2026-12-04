@@ -11,9 +11,27 @@ namespace GenOnlineService.Tests
 		private const long Observer = 2;
 		private const long Outsider = 3;
 
+		private static Lobby NewLobby(ELobbyState state) => Lobby.FromLive(new LobbyLive
+		{
+			Id = 10,
+			Owner = Host,
+			State = (int)state,
+			Type = (int)ELobbyType.CustomGame,
+			Slots = Enumerable.Range(0, Lobby.DefaultSlotCount).Select(index => new LobbyMemberLive
+			{
+				SlotIndex = index,
+				SlotState = (int)(index < 2 ? EPlayerType.SLOT_PLAYER : EPlayerType.SLOT_OPEN),
+				UserId = index == 0 ? Host : index == 1 ? Observer : -1,
+				Side = index == 1 ? ClientFeatures.ObserverSide : -1
+			}).ToList()
+		});
+
 		[Fact]
 		public void PlayerAndObserverOfARunningMatchAreRefusedBothWays()
 		{
+			Lobby lobby = NewLobby(ELobbyState.INGAME);
+			Assert.True(lobby.InStartedMatchWith(Host, Observer));
+			Assert.True(lobby.InStartedMatchWith(Observer, Host));
 		}
 
 		[Theory]
@@ -22,21 +40,29 @@ namespace GenOnlineService.Tests
 		[InlineData(ELobbyState.COMPLETE)]
 		public void LobbiesNotInGameAllowDirectMessages(ELobbyState state)
 		{
+			Assert.False(NewLobby(state).InStartedMatchWith(Host, Observer));
 		}
 
 		[Fact]
 		public void SomeoneOutsideTheMatchCanStillBeMessaged()
 		{
+			Lobby lobby = NewLobby(ELobbyState.INGAME);
+			Assert.False(lobby.InStartedMatchWith(Host, Outsider));
+			Assert.False(lobby.InStartedMatchWith(Outsider, Observer));
 		}
 
 		[Fact]
 		public void GroupWithAnotherMemberInTheMatchIsRefused()
 		{
+			Assert.True(NewLobby(ELobbyState.INGAME).InStartedMatchWithAny(Host, [Host, Outsider, Observer]));
 		}
 
 		[Fact]
 		public void GroupWithNobodyElseInTheMatchStillWorks()
 		{
+			Lobby lobby = NewLobby(ELobbyState.INGAME);
+			Assert.False(lobby.InStartedMatchWithAny(Host, [Host, Outsider]));
+			Assert.False(NewLobby(ELobbyState.GAME_SETUP).InStartedMatchWithAny(Host, [Host, Observer]));
 		}
 
 		[Fact]

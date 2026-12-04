@@ -386,20 +386,6 @@ namespace GenOnlineService
 		}
 
 		// End AC Probes
-		public async Task StartFullMeshConnectivityCheck()
-		{
-			await RunExclusiveAsync(() =>
-			{
-				FullMeshCheckID = Interlocked.Increment(ref s_NextFullMeshCheckID);
-				FullMeshCheckAttempt = 1;
-				m_TimeToRetryFullMeshChecks = -1;
-				LastFullMeshConnectivityCheckOutcome = null;
-				BeginFullMeshConnectivityCheckAttempt();
-				return Task.CompletedTask;
-			});
-		}
-
-		// End AC Probes
 		private sealed record MeshParticipant(LobbyMember Member, UserSession Session, RealtimeConnection? Socket);
 		private Dictionary<long, MeshParticipant> m_MeshParticipants = new();
 		private MeshParticipant? m_MeshHost;
@@ -408,12 +394,37 @@ namespace GenOnlineService
 		[JsonIgnore]
 		public string? LastFullMeshCheckFailureReason { get; private set; }
 
+		public Task<long> StartMeshCheckAsync(UserSession? requester = null, RealtimeConnection? socket = null)
+		{
+			return RunExclusiveAsync(() =>
+			{
+				var host = GetMemberFromUserID(Owner);
+				if (State != ELobbyState.GAME_SETUP || host == null || !host.GetSession().TryGetTarget(out var hostSession)
+					|| (requester != null && (!ReferenceEquals(hostSession, requester)
+						|| !ReferenceEquals(WebSocketManager.GetWebSocketForSession(requester), socket))))
+					return Task.FromResult(0L);
+
+				if (requester != null)
+				{
+					foreach (var member in Members)
+						if (member.SlotState == EPlayerType.SLOT_OPEN) member.SetPlayerSlotState(EPlayerType.SLOT_CLOSED);
+					DirtyRetransmit();
+				}
+				BeginMeshCheckLocked();
+				if (EnsureMeshCheckIsCurrentLocked()) SendFullMeshConnectivityCheckRequestToMembers();
+				return Task.FromResult(FullMeshCheckID);
+			});
+		}
+
 		private void BeginMeshCheckLocked()
 		{
 			FullMeshCheckID = Interlocked.Increment(ref s_NextFullMeshCheckID);
 			FullMeshCheckAttempt = 1;
 			m_MembershipVersionAtMeshCheckStart = m_MembershipVersion;
 			m_MeshParticipants = new();
+			foreach (var member in Members.Where(member => member.IsHuman()))
+				if (member.GetSession().TryGetTarget(out var session))
+					m_MeshParticipants[member.UserID] = new(member, session, WebSocketManager.GetWebSocketForSession(session));
 			m_MeshHost = m_MeshParticipants.GetValueOrDefault(Owner);
 			m_TimeToRetryFullMeshChecks = -1;
 			LastFullMeshConnectivityCheckOutcome = null;
@@ -569,9 +580,22 @@ namespace GenOnlineService
 			return new LobbyStart { MatchId = start.MatchId, RngSeed = start.RngSeed, ScreenshotUrl = start.ScreenshotURLs.GetValueOrDefault(userID) };
 		}
 
+		private bool IsCurrentMeshParticipant(MeshParticipant participant) =>
+			ReferenceEquals(GetMemberFromUserID(participant.Session.m_UserID), participant.Member)
+			&& participant.Member.GetSession().TryGetTarget(out var session) && ReferenceEquals(session, participant.Session)
+			&& !session.IsRetired && participant.Socket?.IsOpen == true
+			&& ReferenceEquals(WebSocketManager.GetWebSocketForSession(session), participant.Socket);
+
 		private bool EnsureMeshCheckIsCurrentLocked()
 		{
 			if (FullMeshCheckID == 0) return false;
+			string? reason = State != ELobbyState.GAME_SETUP && State != ELobbyState.COUNTDOWN ? "lobby_state_changed"
+				: m_MembershipVersion != m_MembershipVersionAtMeshCheckStart
+				|| m_MeshParticipants.Count != GetNumberOfHumans() ? "membership_changed"
+				: m_MeshParticipants.Values.Any(participant => !IsCurrentMeshParticipant(participant)) ? "session_changed"
+				: m_MeshHost == null || Owner != m_MeshHost.Session.m_UserID ? "host_changed" : null;
+			if (reason == null) return true;
+			InvalidateMeshCheck(reason);
 			return false;
 		}
 
@@ -614,6 +638,7 @@ namespace GenOnlineService
 				else FailStartMeshCheckLocked(missing);
 				return;
 			}
+			if (m_MeshHost == null || Owner != m_MeshHost.Session.m_UserID || !IsCurrentMeshParticipant(m_MeshHost)) return;
 			RealtimeOut.Fire(RealtimeOut.Session(m_MeshHost.Session).MeshCheckResult(new MeshCheckResultEvent
 			{
 				MeshCheckId = FullMeshCheckID,
@@ -696,6 +721,7 @@ namespace GenOnlineService
 		private void SendStartSignallingToMember(LobbyMember recipient, LobbyMember peer, PeerStepValues values)
 		{
 			ForgetConnection(recipient.UserID, peer.UserID);
+			RealtimeOut.Fire(GameClientOf(recipient).StartSignalling(StartSignallingFor(peer, values)));
 		}
 
 		private readonly PeerPairs m_PeerPairs = new();
@@ -719,7 +745,34 @@ namespace GenOnlineService
 			IReadOnlyList<string>? transportsB = TransportsOf(b);
 			m_PeerPairs.Restart(a.UserID, b.UserID, advance, ConnectionOrder.SharedTransport(transportsA, transportsB, LinkedAccountProviderNames()) != null, NowMs);
 			MarkLiveDirty();
+			PeerStepValues values = PairValuesLocked(a, b, transportsA, transportsB);
+			SendStartSignallingToMember(a, b, values);
+			SendStartSignallingToMember(b, a, values);
 		}
+
+		internal Task RequestSignallingAsync(Int64 sourceUserID, Int64 targetUserID, int? failedAttempt, IRealtimeClient caller) => RunExclusiveAsync(() =>
+		{
+			LobbyMember? source = GetMemberFromUserID(sourceUserID);
+			LobbyMember? target = sourceUserID == targetUserID ? null : GetMemberFromUserID(targetUserID);
+			if (source == null || target == null)
+			{
+				return Task.CompletedTask;
+			}
+
+			IReadOnlyList<string>? transportsSource = TransportsOf(source);
+			IReadOnlyList<string>? transportsTarget = TransportsOf(target);
+			if (m_PeerPairs.Request(sourceUserID, targetUserID, failedAttempt, ConnectionOrder.SharedTransport(transportsSource, transportsTarget, LinkedAccountProviderNames()) != null, NowMs) == null)
+			{
+				return Task.CompletedTask;
+			}
+
+			MarkLiveDirty();
+			PeerStepValues values = PairValuesLocked(source, target, transportsSource, transportsTarget);
+			ForgetConnection(sourceUserID, targetUserID);
+			RealtimeOut.Fire(caller.StartSignalling(StartSignallingFor(target, values)));
+			RealtimeOut.Fire(RealtimeOut.UserGame(targetUserID).StartSignalling(StartSignallingFor(source, values)));
+			return Task.CompletedTask;
+		});
 
 		private long NowMs => Clock.GetUtcNow().ToUnixTimeMilliseconds();
 
@@ -943,6 +996,69 @@ namespace GenOnlineService
 			{
 				m_HandoverRestartedPairs.Clear();
 			}
+		}
+
+		private PeerStepValues PairValuesLocked(LobbyMember a, LobbyMember b, IReadOnlyList<string>? transportsA, IReadOnlyList<string>? transportsB)
+		{
+			string? shared = ConnectionOrder.SharedTransport(transportsA, transportsB, LinkedAccountProviderNames());
+			PeerPairState state = m_PeerPairs.Settle(a.UserID, b.UserID, shared != null);
+			MarkLiveDirty();
+
+			// a plugin transport reaches a peer by its middleware id, so without both ids this send uses the next step and the stored step stays
+			bool idsKnown = !String.IsNullOrEmpty(a.MiddlewareUserID) && !String.IsNullOrEmpty(b.MiddlewareUserID);
+			return ConnectionOrder.ValuesOf(state, idsKnown ? shared : null, m_PeerPairs.Winner(a.UserID, b.UserID));
+		}
+
+		private PeerStepValues PairValuesLocked(LobbyMember a, LobbyMember b) => PairValuesLocked(a, b, TransportsOf(a), TransportsOf(b));
+
+		private StartSignallingEvent StartSignallingFor(LobbyMember peer, PeerStepValues values)
+		{
+			return new StartSignallingEvent
+			{
+				LobbyId = LobbyID,
+				UserId = peer.UserID,
+				PreferredPort = peer.Port,
+				MiddlewareId = peer.MiddlewareUserID,
+				Attempt = values.Attempt,
+				Transport = values.Transport,
+				Relay = values.Relay,
+				Candidates = values.Candidates.Select(candidate => new SignallingCandidate { Transport = candidate.Transport, Relay = candidate.Relay }).ToList(),
+				TimeoutS = values.TimeoutS
+			};
+		}
+
+		internal static AnticheatPeerEvent AnticheatPeerFor(LobbyMember peer) => new AnticheatPeerEvent
+		{
+			UserId = peer.UserID,
+			MiddlewareId = peer.MiddlewareUserID
+		};
+
+		public Task NotifyMemberMiddlewareIDResolved(Int64 userID)
+		{
+			// Iterates Members, so it must run under the lobby gate. Everything called from inside
+			// (GetMemberFromUserID, SendStartSignallingToMember, RealtimeOut.Fire, DirtyRetransmit)
+			// is non-blocking and never re-enters the gate.
+			return RunExclusiveAsync(() =>
+			{
+				LobbyMember? resolvedMember = GetMemberFromUserID(userID);
+				if (resolvedMember == null || String.IsNullOrEmpty(resolvedMember.MiddlewareUserID))
+				{
+					return Task.CompletedTask;
+				}
+
+				foreach (LobbyMember member in Members)
+				{
+					if (member.SlotState == EPlayerType.SLOT_PLAYER && member.UserID != userID)
+					{
+						// the peer already started this attempt with an empty middleware id, so the pair restarts with one more attempt
+						RestartPairLocked(member, resolvedMember, false);
+						RealtimeOut.Fire(RealtimeLobbies.GameOf(member).AnticheatRegister(AnticheatPeerFor(resolvedMember)));
+					}
+				}
+
+				DirtyRetransmit();
+				return Task.CompletedTask;
+			});
 		}
 
 		public Task StoreMeshResponseAsync(UserSession source, RealtimeConnection socket, MeshCheckResponseRequest response) => RunExclusiveAsync(() =>
@@ -1206,9 +1322,6 @@ namespace GenOnlineService
         public ELobbyJoinability LobbyJoinability { get; private set; } = ELobbyJoinability.Public; // public by default
 
 
-        public const int maxLobbySize = 8;
-
-
         public const int DefaultSlotCount = 8;
 		public const int ExtendedSlotCount = 12;
 		public const string TwelveSlotsFlag = "client.lobby.twelve_slots";
@@ -1324,61 +1437,6 @@ namespace GenOnlineService
 
 		[JsonIgnore]
 		private double m_dHostLongitude = 0;
-
-		public Lobby(Int64 lobby_id, UserSession owner, string name, ELobbyState state, string map_name, string map_path, bool vanilla_teams, UInt32 starting_cash, bool limit_superweapons,
-			bool track_stats, bool passworded, string password, bool map_official, int rng_seed, Int16 network_room, bool allow_observers, UInt16 max_cam_height, UInt32 exe_crc, UInt32 ini_crc,
-			int max_players, ELobbyType lobbyType, EKnownAnticheatID inAnticheatID)
-		{
-			LobbyID = lobby_id;
-			Owner = owner.m_UserID;
-
-			string strAnticheatName = "OTHER AC";
-			if (inAnticheatID == EKnownAnticheatID.NONE)
-			{
-				strAnticheatName = "\u26C9";
-			}
-			else if (inAnticheatID == EKnownAnticheatID.GO_INTEGRATED_AC)
-			{
-				strAnticheatName = "\u26CA";
-			}
-			else if (inAnticheatID == EKnownAnticheatID.EASY_ANTICHEAT)
-			{
-				strAnticheatName = "\u26CA";
-			}
-
-
-			Name = String.Format("[{0}][{1}] {2}", owner.m_strContinent, strAnticheatName, name);
-			Region = String.Format("{0}", owner.GetFullContinentName());
-			m_dHostLatitude = owner.m_dLatitude;
-			m_dHostLongitude = owner.m_dLongitude;
-			State = state;
-			MapName = map_name;
-			MapPath = FixMapPathForGame(map_path);
-			IsMapOfficial = map_official;
-			IsVanillaTeamsOnly = vanilla_teams;
-			StartingCash = starting_cash;
-			IsLimitSuperweapons = limit_superweapons;
-			IsTrackingStats = track_stats;
-			IsPassworded = passworded;
-			Password = password;
-			AllowObservers = allow_observers;
-			ExeCRC = exe_crc;
-			IniCRC = ini_crc;
-			NetworkRoomID = network_room;
-			RNGSeed = rng_seed;
-			MaximumCameraHeight = max_cam_height;
-			LobbyType = lobbyType;
-			Members = new LobbyMember[maxLobbySize];
-			AnticheatID = inAnticheatID;
-
-			// create default slots
-			for (UInt16 i = 0; i < maxLobbySize; ++i)
-			{
-				LobbyMember placeholderMember = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, i < max_players ? EPlayerType.SLOT_OPEN : EPlayerType.SLOT_CLOSED, i, true);
-				Members[i] = placeholderMember;
-			}
-
-        }
 
 		public Lobby(Int64 lobby_id, UserSession owner, string name, ELobbyState state, string map_name, string map_path, bool vanilla_teams, UInt32 starting_cash, bool limit_superweapons,
 			bool track_stats, bool passworded, string password, bool map_official, int rng_seed, Int16 network_room, bool allow_observers, UInt16 max_cam_height, GameBuild build,
@@ -1670,206 +1728,6 @@ public async Task FinalizeACChecks()
 			await PublishLiveStateAsync();
 		}
 
-		public async Task<bool> AddMember(UserSession playerSession, string strDisplayName, UInt16 userPreferredPort, bool bHasMap, UserLobbyPreferences lobbyPrefs)
-		{
-			// NOTE: AddMember runs inside the per-lobby gate, so timing + slot determination can no
-			// longer result in two concurrent joins picking the same slot.
-			return await RunExclusiveAsync(async () =>
-			{
-				if (State != ELobbyState.GAME_SETUP)
-				{
-					return false;
-				}
-
-				// NOTE: this must be inside the lock, otherwise two concurrent joins for the same user can both pass
-				// the check and end up occupying two slots
-				LobbyMember? existingMember = GetMemberFromUserID(playerSession.m_UserID);
-				if (existingMember != null) // we're already in this lobby
-				{
-					return false;
-				}
-
-				// find first open slot
-				bool bFoundSlot = false;
-				UInt16 slotIndex = 0;
-				foreach (var memberEntry in Members)
-				{
-					if (memberEntry.SlotState == EPlayerType.SLOT_OPEN)
-					{
-						// found a gap, use this slot index
-						bFoundSlot = true;
-						break;
-					}
-					++slotIndex;
-				}
-
-				if (!bFoundSlot)
-				{
-					return false;
-				}
-
-                // Check social requirements (dont allow blocked in, and check friends only)
-                // SOCIAL: If the lobby owner has source user blocked, remove the lobby
-				// NOTE: Only check this for custom match, quick match checks it during matchmaking bucket stage
-				if (LobbyType == ELobbyType.CustomGame)
-				{
-					SharedUserData? lobbyOwnerSharedData = WebSocketManager.GetSharedDataForUser(Owner); // owner must be a game client
-
-					if (lobbyOwnerSharedData != null)
-                    {
-                        // dont allow join if blocked
-                        if (lobbyOwnerSharedData.GetSocialContainer().Blocked.Contains(playerSession.m_UserID))
-                        {
-                            return false;
-                        }
-
-                        // check joinability
-                        if (LobbyJoinability == ELobbyJoinability.FriendsOnly)
-                        {
-                            // If it's friends only, return false if they aren't friends
-                            if (!lobbyOwnerSharedData.GetSocialContainer().Friends.Contains(playerSession.m_UserID))
-                            {
-                            return false;
-                            }
-                        }
-                    }
-                }
-
-            // de dupe names
-            string strOriginalDisplayName = strDisplayName;
-			int dupesSeen = 0;
-			string strNameLower = strDisplayName.ToLower();
-			foreach (var memberEntry in Members)
-			{
-				if (memberEntry.DisplayNameNotDeduped.ToLower() == strNameLower)
-				{
-					++dupesSeen;
-				}
-			}
-
-			if (dupesSeen > 0)
-			{
-				strDisplayName = String.Format("{0} ({1})", strDisplayName, dupesSeen);
-			}
-
-			// only apply lobby prefs if not QM
-			LobbyMember? newMember = null;
-			if (LobbyType == ELobbyType.CustomGame)
-			{
-
-				// if vanilla teams, dont apply favorite
-				int sideToUse = lobbyPrefs.favorite_side;
-				if (IsVanillaTeamsOnly)
-				{
-					sideToUse = -1;
-				}
-
-				// if our preferred color is already in use, revert to random
-				int colorToUse = lobbyPrefs.favorite_color;
-				foreach (var memberEntry in Members)
-				{
-					// NOTE: only occupied slots matter - empty/closed placeholder slots have Color 0, which would
-					// otherwise always force players who prefer color 0 onto a random color
-					if (memberEntry.IsHuman() && memberEntry.Color == lobbyPrefs.favorite_color)
-					{
-						colorToUse = -1;
-						break;
-					}
-				}
-
-				newMember = new LobbyMember(this, playerSession, playerSession.m_UserID, strDisplayName, strOriginalDisplayName, userPreferredPort, sideToUse, colorToUse, -1, EPlayerType.SLOT_PLAYER, slotIndex, bHasMap);
-			}
-			else
-			{
-				// NOTE: In quick match, we need to pick their team, client doesn't do it for us.
-				int[] allowedTeams =
-				[
-					2, // USA
-					3, // CHINA
-					4, // GLA
-					5, // USA Super Weapon
-					6, // USA Laser
-					7, // USA Airforce
-					8, // China Tank
-					9, // China Infantry
-					10, // China Nuke
-					11, // GLA Toxin
-					12, // GLA Demo
-					13 // GLA Stealth
-				];
-
-				int sideToUse = allowedTeams[Random.Shared.Next(0, allowedTeams.Length)];
-
-				// team is random for now, matchmaker will assign teams on start
-				newMember = new LobbyMember(this, playerSession, playerSession.m_UserID, strDisplayName, strOriginalDisplayName, userPreferredPort, sideToUse, -1, -1, EPlayerType.SLOT_PLAYER, slotIndex, bHasMap);
-			}
-
-			Members[slotIndex] = newMember;
-			TimeMemberLeft[playerSession.m_UserID] = DateTime.UnixEpoch;
-
-			// Lobby members leave public-room presence.
-			playerSession.TryUpdateSessionNetworkRoom(-1);
-
-			playerSession.UpdateSessionLobbyID(LobbyID);
-
-			// START NETWORK SIGNALLING
-			// send all existing player to new player and vice-versa
-			foreach (LobbyMember memberEntry in Members)
-			{
-				if (memberEntry != newMember) // NOT us
-				{
-					if (memberEntry.GetSession().TryGetTarget(out UserSession? remoteSession))
-					{
-						if (playerSession != null)
-						{
-							// send signal start to joining player
-							WebSocketMessage_NetworkStartSignalling joiningPlayerMsg = new WebSocketMessage_NetworkStartSignalling();
-							joiningPlayerMsg.msg_id = (int)EWebSocketMessageID.NETWORK_CONNECTION_START_SIGNALLING;
-							joiningPlayerMsg.lobby_id = LobbyID;
-							joiningPlayerMsg.user_id = memberEntry.UserID;
-							joiningPlayerMsg.preferred_port = memberEntry.Port;
-							joiningPlayerMsg.middleware_id = memberEntry.MiddlewareUserID;
-							playerSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(joiningPlayerMsg)));
-
-							// send register player
-							WebSocketMessage_ACRegisterPlayer joiningPlayerACMsg = new WebSocketMessage_ACRegisterPlayer();
-							joiningPlayerACMsg.msg_id = (int)EWebSocketMessageID.AC_REGISTER_PLAYER;
-							joiningPlayerACMsg.user_id = memberEntry.UserID;
-							joiningPlayerACMsg.mwid = memberEntry.MiddlewareUserID;
-							playerSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(joiningPlayerACMsg)));
-						}
-
-						if (remoteSession != null)
-						{
-							// send the reverse to the existing player
-							WebSocketMessage_NetworkStartSignalling existingPlayerMsg = new WebSocketMessage_NetworkStartSignalling();
-							existingPlayerMsg.msg_id = (int)EWebSocketMessageID.NETWORK_CONNECTION_START_SIGNALLING;
-							existingPlayerMsg.lobby_id = LobbyID;
-							existingPlayerMsg.user_id = playerSession.m_UserID;
-							existingPlayerMsg.preferred_port = userPreferredPort;
-							existingPlayerMsg.middleware_id = playerSession.GetMiddlewareID();
-							remoteSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(existingPlayerMsg)));
-
-							// send register player
-							WebSocketMessage_ACRegisterPlayer existingPlayerACMsg = new WebSocketMessage_ACRegisterPlayer();
-							existingPlayerACMsg.msg_id = (int)EWebSocketMessageID.AC_REGISTER_PLAYER;
-							existingPlayerACMsg.user_id = playerSession.m_UserID;
-							existingPlayerACMsg.mwid = playerSession.GetMiddlewareID();
-							remoteSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(existingPlayerACMsg)));
-						}
-					}
-				}
-			}
-			// END NETWORK SIGNALLING
-
-			// Notify lobby members and room browsers.
-			DirtyRetransmitLobbyList();
-
-			Console.WriteLine("User {0} joined lobby {1}: {2} (Slot was {3})", playerSession.m_UserID, LobbyID, true, slotIndex);
-			return true;
-			});
-		}
-
 		internal static async Task<LobbyMembershipStatus> TransferMemberAsync(Lobby destination, IReadOnlyCollection<Lobby> sources,
 			JoinLobbyCommand command, UserSession session, string displayName, int nameTag, UserLobbyPreferences preferences, IReadOnlySet<long>? blockers = null, IReadOnlySet<long>? friends = null)
 		{
@@ -1930,6 +1788,25 @@ public async Task FinalizeACChecks()
 			int openSlot = Array.FindIndex(Members, member => member.SlotState == EPlayerType.SLOT_OPEN);
 			if (openSlot < 0) return (LobbyMembershipStatus.NoOpenSlot, null);
 			ushort slotIndex = (ushort)openSlot;
+
+			// QuickMatch applies social eligibility during matchmaking, and the host creating the lobby is never refused by its own blocks or friends
+			if (LobbyType == ELobbyType.CustomGame && playerSession.m_UserID != Owner)
+			{
+				// the stored blocks read before the gate count with the cache, so a change another copy made and this one missed opens no hole
+				bool cached = RealtimeBlocks.Local.HasBlocked(Owner, playerSession.m_UserID);
+				bool stored = blockers?.Contains(Owner) == true;
+				if (blockers != null && cached != stored) RealtimeBlocks.Resync(Owner);
+				if (cached || stored) return (LobbyMembershipStatus.BlockedByOwner, null);
+
+				// the stored friendship decides when it was read and the cache only when the read failed, so an unfriend another copy made counts at once
+				if (LobbyJoinability == ELobbyJoinability.FriendsOnly)
+				{
+					bool? cachedFriend = RealtimeBlocks.Local.HasFriend(Owner, playerSession.m_UserID);
+					bool? storedFriend = friends == null ? null : friends.Contains(Owner);
+					if (storedFriend != null && cachedFriend != null && storedFriend != cachedFriend) RealtimeBlocks.Resync(Owner);
+					if ((storedFriend ?? cachedFriend) != true) return (LobbyMembershipStatus.FriendshipRequired, null);
+				}
+			}
 
 			string strOriginalDisplayName = strDisplayName;
 
@@ -1998,6 +1875,27 @@ public async Task FinalizeACChecks()
 		private void PublishMemberAddition(UserSession playerSession, LobbyMember newMember)
 		{
 			IRealtimeClient joining = RealtimeOut.Session(playerSession);
+			foreach (LobbyMember memberEntry in Members)
+			{
+				if (memberEntry == newMember || !memberEntry.GetSession().TryGetTarget(out UserSession? remoteSession) || remoteSession == null)
+				{
+					continue;
+				}
+
+				PeerStepValues values = PairValuesLocked(newMember, memberEntry);
+				RealtimeOut.Fire(joining.StartSignalling(StartSignallingFor(memberEntry, values)));
+				RealtimeOut.Fire(joining.AnticheatRegister(AnticheatPeerFor(memberEntry)));
+
+				IRealtimeClient existing = RealtimeOut.Session(remoteSession);
+				RealtimeOut.Fire(existing.StartSignalling(StartSignallingFor(newMember, values)));
+				RealtimeOut.Fire(existing.AnticheatRegister(AnticheatPeerFor(newMember)));
+			}
+
+			string? connectionID = RealtimeLobbies.ConnectionOf(playerSession);
+			if (connectionID != null)
+			{
+				RealtimeOut.Fire(RealtimeOut.AddToGroupAsync(connectionID, RealtimeGroups.Lobby(LobbyID)));
+			}
 
 			DirtyRetransmitLobbyList();
 
@@ -2012,6 +1910,7 @@ public async Task FinalizeACChecks()
 				return;
 			}
 
+			IRealtimeClient departing = RealtimeOut.Session(departingSession);
 			foreach (LobbyMember remoteMember in Members)
 			{
 				if (remoteMember.SlotState != EPlayerType.SLOT_PLAYER || remoteMember.UserID == departingMember.UserID)
@@ -2019,98 +1918,13 @@ public async Task FinalizeACChecks()
 					continue;
 				}
 
-				WebSocketMessage_ACDeregisterPlayer remotePlayerAcMsg = new WebSocketMessage_ACDeregisterPlayer();
-				remotePlayerAcMsg.msg_id = (int)EWebSocketMessageID.AC_DEREGISTER_PLAYER;
-				remotePlayerAcMsg.user_id = remoteMember.UserID;
-				remotePlayerAcMsg.mwid = remoteMember.MiddlewareUserID;
-				departingSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(remotePlayerAcMsg)));
+				RealtimeOut.Fire(departing.AnticheatDeregister(AnticheatPeerFor(remoteMember)));
 
 				if (State != ELobbyState.INGAME)
 				{
-					WebSocketMessage_NetworkDisconnectPlayer remotePlayerMsg = new WebSocketMessage_NetworkDisconnectPlayer();
-					remotePlayerMsg.msg_id = (int)EWebSocketMessageID.NETWORK_CONNECTION_DISCONNECT_PLAYER;
-					remotePlayerMsg.lobby_id = LobbyID;
-					remotePlayerMsg.user_id = remoteMember.UserID;
-					departingSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(remotePlayerMsg)));
+					RealtimeOut.Fire(departing.DisconnectPeer(new DisconnectPeerEvent { LobbyId = LobbyID, UserId = remoteMember.UserID }));
 				}
 			}
-		}
-
-		public async Task RemoveMember(LobbyMember member)
-		{
-			// Matchmaking cancellation and the client's explicit lobby leave can arrive concurrently.
-			// Claim the slot once, and run host migration in the same critical section as the slot
-			// clear, so teardown, host migration, and destruction callbacks stay atomic and idempotent
-			// (previously DoHostMigration ran after this gate was released, so it could interleave
-			// with a concurrent AddMember/RemoveMember and observe a half-updated Members/Owner).
-			bool bRemoved = await RunExclusiveAsync(() =>
-			{
-				if (member.SlotIndex < 0
-					|| member.SlotIndex >= Members.Length
-					|| !ReferenceEquals(Members[member.SlotIndex], member))
-				{
-					return Task.FromResult(false);
-				}
-
-				LobbyMember placeholderMember = new LobbyMember(this, null, -1, String.Empty, String.Empty, 0, -1, -1, -1, EPlayerType.SLOT_OPEN, member.SlotIndex, true);
-				Members[member.SlotIndex] = placeholderMember;
-				TimeMemberLeft[member.UserID] = DateTime.UtcNow;
-
-				OnAfterPlayerLeftLocked(member.UserID);
-
-				return Task.FromResult(true);
-			});
-
-			if (!bRemoved)
-			{
-				return;
-			}
-
-			// TODO_LOBBY: Optimize this
-			Int64 UserID = member.UserID;
-			Console.WriteLine("User {0} left lobby {1}", UserID, LobbyID);
-
-			// AC dergister
-			WebSocketMessage_ACDeregisterPlayer remotePlayerAcMsg = new WebSocketMessage_ACDeregisterPlayer();
-			remotePlayerAcMsg.msg_id = (int)EWebSocketMessageID.AC_DEREGISTER_PLAYER;
-			remotePlayerAcMsg.user_id = member.UserID;
-			remotePlayerAcMsg.mwid = member.MiddlewareUserID;
-			foreach (LobbyMember remoteMember in Members)
-			{
-				if (remoteMember.GetSession().TryGetTarget(out UserSession? remoteSession))
-				{
-					if (remoteSession != null)
-					{
-						Console.WriteLine("Sent AC deregister for user {0} to user {1}", member.UserID, remoteMember.UserID);
-						remoteSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(remotePlayerAcMsg)));
-					}
-				}
-			}
-
-			// send signal to disconnect (only if not ingame, ingame we let the client handle it so a service disconnect doesnt end the game)
-			if (State != ELobbyState.INGAME)
-			{
-				WebSocketMessage_NetworkDisconnectPlayer remotePlayerMsg = new WebSocketMessage_NetworkDisconnectPlayer();
-				remotePlayerMsg.msg_id = (int)EWebSocketMessageID.NETWORK_CONNECTION_DISCONNECT_PLAYER;
-				remotePlayerMsg.lobby_id = LobbyID;
-				remotePlayerMsg.user_id = member.UserID;
-
-				// START NETWORK DISCONNECT
-				foreach (LobbyMember remoteMember in Members)
-				{
-					if (remoteMember.GetSession().TryGetTarget(out UserSession? remoteSession))
-					{
-						if (remoteSession != null)
-						{
-							Console.WriteLine("Sent network disconnect for user {0} to user {1}", member.UserID, remoteMember.UserID);
-							remoteSession.QueueWebsocketSend(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(remotePlayerMsg)));
-						}
-					}
-				}
-				// END NETWORK DISCONNECT
-			}
-
-			DirtyRetransmitLobbyList();
 		}
 
 		internal async Task<LobbyMember?> RemoveMemberAsync(long userID, LobbyMember? expectedMember = null)
@@ -2232,7 +2046,25 @@ public async Task FinalizeACChecks()
 		private void PublishMemberRemoval(LobbyMember member, LobbyLeftReason reason = LobbyLeftReason.Left)
 		{
 			s_log.LogInformation("User {UserId} left lobby {LobbyId}", member.UserID, LobbyID);
+
+			AnticheatPeerEvent deregister = AnticheatPeerFor(member);
 			DisconnectPeerEvent disconnect = new DisconnectPeerEvent { LobbyId = LobbyID, UserId = member.UserID };
+			foreach (LobbyMember remoteMember in Members)
+			{
+				if (!remoteMember.GetSession().TryGetTarget(out UserSession? remoteSession) || remoteSession == null)
+				{
+					continue;
+				}
+
+				IRealtimeClient remote = RealtimeOut.Session(remoteSession);
+				RealtimeOut.Fire(remote.AnticheatDeregister(deregister));
+
+				// in game the clients keep their peers, so a service disconnect never ends the match
+				if (State != ELobbyState.INGAME)
+				{
+					RealtimeOut.Fire(remote.DisconnectPeer(disconnect));
+				}
+			}
 
 			if (member.GetSession().TryGetTarget(out UserSession? departingSession) && departingSession != null)
 			{
@@ -2244,6 +2076,11 @@ public async Task FinalizeACChecks()
 
 		private void SendLobbyLeft(UserSession session, LobbyLeftReason reason)
 		{
+			string? connectionID = RealtimeLobbies.ConnectionOf(session);
+			if (connectionID != null)
+			{
+				RealtimeOut.Fire(RealtimeOut.RemoveFromGroupAsync(connectionID, RealtimeGroups.Lobby(LobbyID)));
+			}
 			RealtimeOut.Fire(RealtimeOut.Session(session).LobbyLeft(new LobbyLeftEvent { LobbyId = LobbyID, Reason = reason }));
 		}
 
@@ -2656,7 +2493,23 @@ public async Task FinalizeACChecks()
 		public EPlayerType SlotState { get; private set; } = 0;
 		public UInt16 SlotIndex { get; private set; } = 0;
 		public string Region { get; private set; } = "Unknown";
-		public string MiddlewareUserID { get; private set; } = String.Empty;
+		public string MiddlewareUserID
+		{
+			get
+			{
+				if (UserID != -1)
+				{
+					return WebSocketManager.GetMiddlewareIDForUser(UserID);
+				}
+
+				if (PlayerSession.TryGetTarget(out UserSession? session) && session != null)
+				{
+					return session.GetMiddlewareID();
+				}
+
+				return String.Empty;
+			}
+		}
 
 		[JsonIgnore] // cant serialize refs
 		private WeakReference<Lobby?> CurrentLobby = new(null);
@@ -2667,36 +2520,6 @@ public async Task FinalizeACChecks()
 		public WeakReference<UserSession?> GetSession()
 		{
 			return PlayerSession;
-		}
-
-		public LobbyMember(Lobby owningLobby, UserSession? owningSession, Int64 UserID_in, string DisplayName_in, string strUndedupedDisplayName, UInt16 Port_in, int Side_in, int Color_in, int StartingPosition_in, EPlayerType SlotState_in, UInt16 SlotIndex_in, bool bHasMap_in)
-		{
-			CurrentLobby = new WeakReference<Lobby?>(owningLobby);
-			PlayerSession = new WeakReference<UserSession?>(owningSession);
-
-			UserID = UserID_in;
-			DisplayName = DisplayName_in;
-			DisplayNameNotDeduped = strUndedupedDisplayName;
-			Port = Port_in;
-			Side = Side_in;
-			Color = Color_in;
-			StartingPosition = StartingPosition_in;
-			HasMap = bHasMap_in;
-			SlotState = SlotState_in;
-			SlotIndex = SlotIndex_in;
-
-			// default slots are created with null
-			if (owningSession != null)
-			{
-				MiddlewareUserID = owningSession.GetMiddlewareID();
-			}
-			else
-			{
-				MiddlewareUserID = String.Empty;
-			}
-
-			IsReady = false;
-			Region = owningSession == null ? "Unknown" : owningSession.GetFullContinentName();
 		}
 
 		public LobbyMember(Lobby owningLobby, UserSession? owningSession, Int64 UserID_in, string DisplayName_in, string strUndedupedDisplayName, UInt16 Port_in, int Side_in, int Color_in, int StartingPosition_in, EPlayerType SlotState_in, UInt16 SlotIndex_in, bool bHasMap_in, int nameTag_in = 0)
@@ -2855,18 +2678,6 @@ public async Task FinalizeACChecks()
 	{
 		private ConcurrentDictionary<Int64, Lobby> m_dictLobbies = new();
 
-		private Int64 m_NextLobbyID = 0;
-
-		// Concurrent CreateLobby calls (e.g. a custom lobby and a QuickMatch allocation racing) must never be
-		// handed the same ID. Interlocked.Increment returns the post-increment value, so subtracting 1 keeps
-		// the original "starts at 0" sequence while making the read-and-bump atomic.
-		// Internal (not private) so it is unit-testable via InternalsVisibleTo without needing the rest of
-		// CreateLobby's database dependencies.
-		internal Int64 GenerateNextLobbyID()
-		{
-			return Interlocked.Increment(ref m_NextLobbyID) - 1;
-		}
-
 		// lobby ids come from database blocks, so no restart or other service copy reuses one
 		private readonly LobbyIdAllocator m_lobbyIds;
 
@@ -2962,52 +2773,6 @@ public async Task FinalizeACChecks()
 			}
 		}
 
-		public async Task<Int64> CreateLobby(AppDbContext _db, UserSession owningSession, string strOwnerDisplayName, string strName, string strMapName, string strMapPath, bool bMapOfficial, int maxPlayers, string HostIPAddr,
-			UInt16 hostPreferredPort, bool bVanillaTeams, bool bTrackStats, UInt32 default_starting_cash, bool bPassworded, String strPassword, Int16 parentNetworkRoom, bool bAllowObservers,
-			UInt16 maxCamHeight, UInt32 exe_crc, UInt32 ini_crc, ELobbyType lobbyType, EKnownAnticheatID anticheatID)
-		{
-			Console.WriteLine("Created lobby");
-			// cant own two lobbies at once, unless in gameplay
-			await CleanupUserLobbiesNotStarted(owningSession.m_UserID);
-
-			Console.WriteLine("[Source 3] User {0} Leave Any Lobby", owningSession.m_UserID);
-			await this.LeaveAnyLobby(owningSession.m_UserID);
-
-			int rng_seed = new Random().Next();
-
-			Int64 newLobbyID = GenerateNextLobbyID();
-
-			// load and apply user preferences (custom game only)
-			bool bLimitSuperweapons = false;
-			UInt32 starting_cash = default_starting_cash;
-			if (lobbyType == ELobbyType.CustomGame)
-			{
-				UserLobbyPreferences? lobbyPrefs = await Database.Users.GetUserLobbyPreferences(_db, owningSession.m_UserID);
-				bLimitSuperweapons = lobbyPrefs != null ? lobbyPrefs.favorite_limit_superweapons : false; // limit superweapons (NOTE: not present in clientside create lobby UI)
-
-				// sane defaults
-				if (lobbyPrefs != null && lobbyPrefs.favorite_starting_money > 0)
-				{
-					starting_cash = (uint)lobbyPrefs.favorite_starting_money;
-				}
-			}
-
-			Lobby newLobby = new Lobby(newLobbyID, owningSession, strName, ELobbyState.GAME_SETUP, strMapName, strMapPath, bVanillaTeams, starting_cash, bLimitSuperweapons, bTrackStats, bPassworded, strPassword, bMapOfficial, rng_seed, parentNetworkRoom, bAllowObservers, maxCamHeight, exe_crc, ini_crc, maxPlayers, lobbyType, anticheatID);
-			m_dictLobbies[newLobbyID] = newLobby;
-
-			newLobby.OnLobbyNeedsDestroyed += HandleLobbyNeedsDestroyed;
-
-			if (lobbyType != ELobbyType.QuickMatch) // QuickMatch clients join after allocation.
-			{
-				await JoinLobby(_db, newLobby, owningSession, strOwnerDisplayName, hostPreferredPort, true);
-			}
-
-			// Send initial lobby state and invalidate room listings.
-			newLobby.DirtyRetransmitLobbyList();
-
-			return newLobbyID;
-		}
-
 		public async Task<Int64> CreateLobby(AppDbContext _db, UserSession owningSession, string strOwnerDisplayName, string strName, string strMapName, string strMapPath, bool bMapOfficial, int maxPlayers,
 			UInt16 hostPreferredPort, bool bVanillaTeams, bool bTrackStats, UInt32 starting_cash, bool bLimitSuperweapons, bool bPassworded, String strPassword, Int16 parentNetworkRoom, bool bAllowObservers,
 			UInt16 maxCamHeight, GameBuild build, ELobbyType lobbyType, ELobbyJoinability joinability = ELobbyJoinability.Public, int ownerNameTag = 0, bool requireEasyAnticheat = false)
@@ -3073,34 +2838,9 @@ public async Task FinalizeACChecks()
 			await DropUnclaimedRestoredMembersAsync();
 		}
 
-		public async Task<bool> JoinLobby(AppDbContext _db, Lobby lobby, UserSession playerSession, string strDisplayName, UInt16 userPreferredPort, bool bHasMap)
-		{
-			UserLobbyPreferences? lobbyPrefs = await Database.Users.GetUserLobbyPreferences(_db, playerSession.m_UserID);
-
-			if (lobbyPrefs != null)
-			{
-				bool bAdded = await lobby.AddMember(playerSession, strDisplayName, userPreferredPort, bHasMap, lobbyPrefs);
-				return bAdded;
-			}
-
-			return false;
-		}
-
 		public int GetNumLobbies()
 		{
 			return m_dictLobbies.Count;
-		}
-
-		public async Task CleanupUserLobbiesNotStarted(Int64 UserID)
-		{
-			List<Lobby> ownedLobbies = GetPlayerOwnedLobbies(UserID);
-			foreach (Lobby ownedLobby in ownedLobbies)
-			{
-				if (ownedLobby.State == ELobbyState.GAME_SETUP) // only those in setup, in game games can continue
-				{
-					await DeleteLobby(ownedLobby);
-				}
-			}
 		}
 
 		private async Task CleanupUserLobbiesNotStartedAsync(Int64 userID)
@@ -3187,19 +2927,6 @@ public async Task FinalizeACChecks()
 			}
 
 			return lstLobbies;
-		}
-
-		public async Task LeaveAnyLobby(Int64 userID)
-		{
-			foreach (Lobby lobbyInst in m_dictLobbies.Values)
-			{
-				LobbyMember? member = lobbyInst.GetMemberFromUserID(userID);
-				if (member != null)
-				{
-					Console.WriteLine("User {0} Leave Any Lobby", userID);
-					await lobbyInst.RemoveMember(member);
-				}
-			}
 		}
 
 		public async Task<bool> DeleteLobby(Lobby lobby)

@@ -41,6 +41,24 @@ public partial class LobbyManager
 	internal async Task DisconnectSessionAsync(UserSession? session, RealtimeConnection? socket, bool destroySession)
 	{
 		if (session == null) return;
+		using (await AcquireMembershipGateAsync(session.m_UserID))
+		{
+			// Destroying must not depend on which socket is attached: a client reconnecting while a ban/kick/logout is
+			// flushing would otherwise keep a session that was meant to die. Only abandoning is bound to the socket instance.
+			if (IsCurrentSession(session) && (destroySession || ReferenceEquals(WebSocketManager.GetWebSocketForSession(session), socket)))
+			{
+				if (destroySession) await DestroySessionAsync(session);
+				else
+				{
+					WebSocketManager.DetachSocket(session);
+					await InvalidateSessionMeshAsync(session);
+					session.MarkAbandoned();
+					var lobby = GetLobby(session.currentLobbyID);
+					if (lobby?.State == ELobbyState.INGAME) lobby.RecordPlayerIngameAbandon(session.m_UserID);
+				}
+			}
+			if (socket != null) await socket.CloseAsync(CloseCodes.SessionSuperseded, allowReconnect: false);
+		}
 	}
 
 	internal Task<bool> ClearSessionAsync(UserSession? session) => RemoveSessionAsync(session, expiredOnly: false);
@@ -69,6 +87,11 @@ public partial class LobbyManager
 		bool live = session != null && !session.IsRetired;
 		bool inLobby = live && session!.currentLobbyID != -1;
 		var result = WebSocketManager.ApplyMiddlewareIDForUser(userID, middlewareID, inLobby);
+		if (result == WebSocketManager.EMiddlewareIDApplyResult.Changed && inLobby && session != null)
+		{
+			var lobby = GetLobby(session.currentLobbyID);
+			if (lobby != null) await lobby.NotifyMemberMiddlewareIDResolved(userID);
+		}
 		return result;
 	}
 
@@ -79,6 +102,42 @@ public partial class LobbyManager
 	{
 		session.Retire();
 		bool gameplay = SessionHelpers.SessionTypeHasAccessTo(session.GetSessionType(), ESessionAccessType.Gameplay);
+		try
+		{
+			if (gameplay)
+			{
+				await InvalidateSessionMeshAsync(session);
+				await MatchmakingManager.DetachSessionAsync(session);
+				await LeaveMembershipsAsync(session.m_UserID);
+				await CleanupUserLobbiesNotStartedAsync(session.m_UserID);
+			}
+		}
+		catch (Exception ex)
+		{
+			_logger.LogError(ex, "Destroying session for user {UserId} failed", session.m_UserID);
+			throw;
+		}
+		finally
+		{
+			try
+			{
+				// a player switching to another copy keeps its relay credentials, a running match goes on there, and a fenced copy leaves them to the copy that serves now
+				if (gameplay && !session.KeepRelayCredentials && !GenOnlineService.Failover.RealtimeFailover.Fenced) await membershipConnections.DeleteRelayCredentialsAsync(session.m_UserID);
+			}
+			finally
+			{
+				var socket = WebSocketManager.DetachSocket(session);
+				try
+				{
+					WebSocketManager.RemoveSessionData(session);
+				}
+				finally
+				{
+					// a destroyed session takes its connection down, callers that need another close code close first
+					if (socket != null) await socket.CloseAsync(CloseCodes.SessionSuperseded, allowReconnect: false);
+				}
+			}
+		}
 	}
 
 	private async Task InvalidateSessionMeshAsync(UserSession session)
@@ -88,9 +147,18 @@ public partial class LobbyManager
 		if (lobby != null) await lobby.InvalidateMeshForSessionAsync(session);
 	}
 
+	internal async Task<long> StartMeshCheckAsync(UserSession session, RealtimeConnection socket)
+	{
+		using var membership = await AcquireMembershipGateAsync(session.m_UserID);
+		if (!IsCurrentSession(session) || session.IsRetired || !ReferenceEquals(WebSocketManager.GetWebSocketForSession(session), socket)) return 0;
+		var lobby = GetLobby(session.currentLobbyID);
+		return lobby == null ? 0 : await lobby.StartMeshCheckAsync(session, socket);
+	}
+
 	internal async Task StoreMeshResponseAsync(UserSession session, RealtimeConnection socket, MeshCheckResponseRequest response)
 	{
 		using var membership = await AcquireMembershipGateAsync(session.m_UserID);
+		if (!IsCurrentSession(session) || session.IsRetired || !ReferenceEquals(WebSocketManager.GetWebSocketForSession(session), socket)) return;
 		var lobby = GetLobby(session.currentLobbyID);
 		if (lobby != null) await lobby.StoreMeshResponseAsync(session, socket, response);
 	}

@@ -81,6 +81,11 @@ namespace GenOnlineService.Realtime
 
 		public static IRealtimeClient Session(UserSession? session)
 		{
+			// the lookup only decides whether the session still owns a connection, delivery goes through the group
+			if (session == null || WebSocketManager.GetWebSocketForSession(session) == null)
+			{
+				return s_nullClient;
+			}
 			return Group(RealtimeGroups.UserSession(session.m_UserID, session.GetSessionType()));
 		}
 	}
