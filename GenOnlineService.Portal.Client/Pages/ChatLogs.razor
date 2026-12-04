@@ -1,0 +1,614 @@
+@page "/admin/chat"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+@inject ToastService Toasts
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>Chat logs · Generals Online</PageTitle>
+
+<PageHeader Description="@("The chat of public channels, lobbies and matches. " + OrderText + " Direct and group messages are never shown. Every read is written to the audit log. Times are UTC.")">
+    <Title>Chat logs</Title>
+    <Actions>
+        @if (Session.Can(PortalPermissions.ChatLogs))
+        {
+            @if (m_live)
+            {
+                <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="TogglePause" data-testid="chat-pause">
+                    <LucideIcon Name="@(m_feed.Paused ? "play" : "pause")" Class="bb:h-4 bb:w-4" />
+                    @PauseText
+                </BbButton>
+                <BbButton Variant="ButtonVariant.Secondary" Size="ButtonSize.Small" OnClick="StopLive" data-testid="chat-live-stop">
+                    <LucideIcon Name="square" Class="bb:h-4 bb:w-4" />
+                    Stop live
+                </BbButton>
+            }
+            else
+            {
+                <BbButton Size="ButtonSize.Small" OnClick="StartLiveAsync" data-testid="chat-live">
+                    <LucideIcon Name="radio" Class="bb:h-4 bb:w-4" />
+                    Live
+                </BbButton>
+            }
+        }
+    </Actions>
+</PageHeader>
+
+@if (!Session.Can(PortalPermissions.ChatLogs))
+{
+    <Refusal Title="Chat logs" Description="Reading chat logs needs the chat.logs permission." Icon="lock" />
+}
+else
+{
+    <BbCard Class="go-filtered">
+        <BbCardContent Class="bb:pt-6 bb:space-y-4">
+            <form class="go-audit-filters" @onsubmit="Apply" data-testid="chat-filters">
+                <div class="bb:space-y-2">
+                    <BbLabel For="chat-kind">Conversation</BbLabel>
+                    <BbNativeSelect TValue="string" Id="chat-kind" @bind-Value="m_kind" Class="bb:w-full">
+                        <option value="">Any public chat</option>
+                        <option value="channel">Channel</option>
+                        <option value="lobby">Lobby</option>
+                        <option value="match">Match</option>
+                    </BbNativeSelect>
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="chat-id">Channel, lobby or match id</BbLabel>
+                    <BbInput Id="chat-id" @bind-Value="m_id" UpdateTiming="UpdateTiming.Immediate" Placeholder="Id…" inputmode="numeric" autocomplete="off" spellcheck="false" aria-invalid="@(m_idError != null ? "true" : null)" />
+                    @if (m_idError != null)
+                    {
+                        <p class="bb:text-sm bb:text-destructive" role="alert" data-testid="chat-id-error">@m_idError</p>
+                    }
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="chat-player">Player</BbLabel>
+                    <BbInput Id="chat-player" @bind-Value="m_player" UpdateTiming="UpdateTiming.Immediate" Placeholder="Name, Name#tag or id…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="chat-from">From (UTC)</BbLabel>
+                    <BbInput Id="chat-from" Type="InputType.Date" @bind-Value="m_from" Disabled="@DatesOff" title="@DatesHint" />
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="chat-to">To (UTC)</BbLabel>
+                    <BbInput Id="chat-to" Type="InputType.Date" @bind-Value="m_to" Disabled="@DatesOff" title="@DatesHint" />
+                </div>
+                <div class="go-audit-filter-buttons">
+                    <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" data-testid="chat-apply">
+                        <LucideIcon Name="list-filter" Class="bb:h-4 bb:w-4" />
+                        Filter
+                    </BbButton>
+                    @if (m_filtered)
+                    {
+                        <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" OnClick="Clear">Clear</BbButton>
+                    }
+                </div>
+            </form>
+
+            @if (m_live)
+            {
+                <p class="bb:flex bb:items-center bb:gap-2 bb:text-sm bb:text-muted-foreground" role="status" data-testid="chat-live-status">
+                    <span class="go-live-dot @(m_liveProblem == null && !m_feed.Paused ? "go-live-dot-on" : "")" aria-hidden="true"></span>
+                    @LiveText
+                </p>
+            }
+            @if (m_error != null)
+            {
+                <BbAlert Variant="AlertVariant.Danger">
+                    <Icon>
+                        <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+                    </Icon>
+                    <ChildContent>
+                        <BbAlertTitle>The chat log could not load</BbAlertTitle>
+                        <BbAlertDescription>@m_error</BbAlertDescription>
+                    </ChildContent>
+                </BbAlert>
+            }
+            else if (!m_filtered && !m_live)
+            {
+                <BbEmpty Size="EmptySize.Small" Title="Pick what to read" Description="Name a conversation, a player or both, or follow every public conversation with Live. Reading is audited.">
+                    <Icon>
+                        <LucideIcon Name="messages-square" />
+                    </Icon>
+                </BbEmpty>
+            }
+            else if (m_lines == null && !m_live)
+            {
+                <BbSkeleton Class="go-skeleton-panel" />
+            }
+            else
+            {
+                @if (ConversationView)
+                {
+                    <div class="bb:flex bb:items-center bb:justify-center bb:gap-3">
+                        @if (m_more)
+                        {
+                            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="EarlierAsync" Loading="@m_loading" data-testid="chat-more">Load earlier</BbButton>
+                        }
+                        <span class="bb:text-sm bb:text-muted-foreground" data-testid="chat-count">@ShowingText</span>
+                    </div>
+                }
+                <BbDataTable @key="ConversationView" TData="PortalChatLogLine" Data="@ShownLines" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Chat log">
+                    <Columns>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="DateTime" Property="@(l => l.CreatedAt)" Header="Time" CellClass="go-nowrap">
+                            <CellTemplate Context="line">
+                                <span id="@("chat-line-" + line.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))"><When Value="@line.CreatedAt" Exact="true" /></span>
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="string" Property="@(l => l.Conversation)" Header="Conversation" CellClass="go-nowrap" Visible="@(!ConversationView)">
+                            <CellTemplate Context="line">
+                                <BbLink Href="@PortalRoutes.ChatLogsOf(line.Conversation)">@PortalWords.Conversation(line.Conversation)</BbLink>
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="string" Property="@(l => l.Sender.Name)" Header="Player">
+                            <CellTemplate Context="line">
+                                <BbLink Href="@PortalRoutes.PlayerPage(line.Sender.Id)">@NameOf(line.Sender)</BbLink>
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="string" Property="@(l => l.Scope)" Header="Sent to" Visible="@(ShownLines?.Any(l => l.Scope != null) == true)">
+                            <CellTemplate Context="line">
+                                @if (line.Scope != null)
+                                {
+                                    <BbBadge Variant="BadgeVariant.Outline">@line.Scope</BbBadge>
+                                }
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="string" Property="@(l => l.Text)" Header="Text">
+                            <CellTemplate Context="line">
+                                <span class="@(line.Deleted ? "bb:text-muted-foreground bb:line-through" : "")" style="white-space: pre-wrap; overflow-wrap: anywhere">@line.Text</span>
+                                @if (line.Deleted)
+                                {
+                                    <BbBadge Variant="BadgeVariant.Outline">deleted</BbBadge>
+                                }
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                        <BbDataTableColumn TData="PortalChatLogLine" TValue="string" Property="@(l => "")" Header="Actions">
+                            <CellTemplate Context="line">
+                                <div class="bb:flex bb:items-center bb:gap-1">
+                                    @if (Session.Can(PortalPermissions.Mute))
+                                    {
+                                        <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" OnClick="@(() => OpenSanction(line, "mute"))" aria-label="@("Mute " + NameOf(line.Sender))" title="Mute" data-testid="chat-mute">
+                                            <LucideIcon Name="mic-off" Class="bb:h-4 bb:w-4" />
+                                        </BbButton>
+                                    }
+                                    @if (Session.Can(PortalPermissions.Kick))
+                                    {
+                                        <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" OnClick="@(() => OpenSanction(line, "kick"))" aria-label="@("Kick " + NameOf(line.Sender))" title="Kick" data-testid="chat-kick">
+                                            <LucideIcon Name="log-out" Class="bb:h-4 bb:w-4" />
+                                        </BbButton>
+                                    }
+                                    <BbDropdownMenu>
+                                        <BbDropdownMenuTrigger>
+                                            <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" aria-label="Actions for this line" data-testid="chat-row-menu">
+                                                <LucideIcon Name="ellipsis" Class="bb:h-4 bb:w-4" />
+                                            </BbButton>
+                                        </BbDropdownMenuTrigger>
+                                        <BbDropdownMenuContent Align="PopoverAlign.End">
+                                            <BbDropdownMenuItem OnClick="@(_ => Navigation.NavigateTo(PortalRoutes.PlayerPage(line.Sender.Id)))" data-testid="chat-open-player">
+                                                <LucideIcon Name="user" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                                Open player
+                                            </BbDropdownMenuItem>
+                                            @if (!ConversationView)
+                                            {
+                                                <BbDropdownMenuItem OnClick="@(_ => Navigation.NavigateTo(PortalRoutes.ChatLogsOf(line.Conversation)))" data-testid="chat-conversation">
+                                                    <LucideIcon Name="messages-square" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                                    Show conversation
+                                                </BbDropdownMenuItem>
+                                            }
+                                            @if (Session.Can(PortalPermissions.ChatDeleteAny))
+                                            {
+                                                <BbDropdownMenuItem OnClick="@(_ => m_deleting = line)" Disabled="@line.Deleted" title="@(line.Deleted ? "Already deleted" : null)" data-testid="chat-delete">
+                                                    <LucideIcon Name="trash-2" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                                    Delete
+                                                </BbDropdownMenuItem>
+                                            }
+                                        </BbDropdownMenuContent>
+                                    </BbDropdownMenu>
+                                </div>
+                            </CellTemplate>
+                        </BbDataTableColumn>
+                    </Columns>
+                    <EmptyTemplate>
+                        <BbEmpty Size="EmptySize.Small" Title="@(m_live ? "Waiting for chat" : "Nothing on record")" Description="@(m_live ? "New lines show here as players send them." : "No line matches these filters. Chat is kept 30 days.")">
+                            <Icon>
+                                <LucideIcon Name="messages-square" />
+                            </Icon>
+                        </BbEmpty>
+                    </EmptyTemplate>
+                </BbDataTable>
+
+                @if (!ConversationView && !m_live)
+                {
+                    <div class="bb:flex bb:items-center bb:justify-center bb:gap-3">
+                        <span class="bb:text-sm bb:text-muted-foreground" data-testid="chat-count">@ShowingText</span>
+                        @if (m_more)
+                        {
+                            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="MoreAsync" Loading="@m_loading" data-testid="chat-more">Load more</BbButton>
+                        }
+                    </div>
+                }
+            }
+        </BbCardContent>
+    </BbCard>
+
+    <BbDialog Open="@(m_deleting != null)" OpenChanged="@(open => { if (!open) m_deleting = null; })">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>Delete this line?</BbDialogTitle>
+                <BbDialogDescription>Players see a removed message. The text stays here for staff and the change is audited.</BbDialogDescription>
+            </BbDialogHeader>
+            <p class="bb:text-sm bb:rounded-md bb:border bb:p-3" style="white-space: pre-wrap; overflow-wrap: anywhere">@m_deleting?.Text</p>
+            <BbDialogFooter>
+                <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_deleting = null)" Disabled="@m_busy">Cancel</BbButton>
+                <BbButton Variant="ButtonVariant.Destructive" OnClick="DeleteAsync" Loading="@m_busy" data-testid="chat-delete-confirm">Delete</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+
+    @if (m_sanctioning is PortalChatLogLine target)
+    {
+        <SanctionDialog PlayerId="@target.Sender.Id" PlayerName="@NameOf(target.Sender)" Action="@m_sanction" Reason="@PortalChatEvidence.Reason(target)" @bind-Open="m_sanctionOpen" />
+    }
+}
+
+@code {
+    private const int PerPage = 50;
+
+    [SupplyParameterFromQuery(Name = "conversation")]
+    public string? Conversation { get; set; }
+
+    [SupplyParameterFromQuery(Name = "player")]
+    public string? Player { get; set; }
+
+    [SupplyParameterFromQuery(Name = "from")]
+    public string? From { get; set; }
+
+    [SupplyParameterFromQuery(Name = "to")]
+    public string? To { get; set; }
+
+    private string? m_kind;
+    private string? m_id;
+    private string? m_player;
+    private string? m_from;
+    private string? m_to;
+    private string? m_error;
+    private bool m_filtered;
+    private bool m_more;
+    private bool m_loading;
+    private bool m_busy;
+    private long? m_userID;
+    private string? m_conversation;
+    private List<PortalChatLogLine>? m_lines;
+    private bool m_scrollToNewest;
+    private PortalChatLogLine? m_deleting;
+    private PortalChatLogLine? m_sanctioning;
+    private string m_sanction = "mute";
+    private bool m_sanctionOpen;
+    private readonly PortalChatFeed m_feed = new();
+    private bool m_live;
+    private string? m_liveProblem;
+    private CancellationTokenSource? m_liveStop;
+
+    private string PauseText => !m_feed.Paused ? "Pause" : m_feed.Held > 0 ? $"Resume ({PortalText.Count(m_feed.Held)} new)" : "Resume";
+
+    private string LiveText => m_liveProblem
+        ?? (m_feed.Paused ? "Paused. New lines wait until you resume."
+        : $"Live for {(m_filtered ? "these filters" : "every public conversation")}. New lines appear at the top and the newest {PortalText.Count(PortalChatFeed.Cap)} stay on the page.");
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    // The server pages newest first, so a conversation turns the list round to read like a chat
+    private bool ConversationView => m_conversation != null && !m_live;
+
+    private List<PortalChatLogLine>? ShownLines => m_live ? m_feed.Lines.ToList() : ConversationView ? m_lines?.AsEnumerable().Reverse().ToList() : m_lines;
+
+    private string OrderText => ConversationView ? "A conversation reads oldest first." : "Lines show newest first.";
+
+    private string ShowingText => $"Showing {PortalText.Count(m_lines?.Count ?? 0)} {(m_lines?.Count == 1 ? "line" : "lines")}";
+
+    // The server needs a conversation or a player before it reads dates, and the live stream ignores them
+    private bool DatesOff => m_live || (String.IsNullOrWhiteSpace(m_player) && (String.IsNullOrEmpty(m_kind) || String.IsNullOrWhiteSpace(m_id)));
+
+    private string? DatesHint => m_live ? "Live ignores dates." : DatesOff ? "Pick a conversation or a player first." : null;
+
+    private string? m_idError;
+
+    private (long Id, double Top)? m_keep;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        (m_kind, m_id) = SplitConversation(Conversation);
+        m_player = String.IsNullOrWhiteSpace(Player) ? null : Player.Trim();
+        m_from = Day(From);
+        m_to = Day(To);
+        m_conversation = m_kind == "" || m_id == null ? null : m_kind + ":" + m_id;
+        m_filtered = m_conversation != null || m_player != null;
+        m_error = null;
+        m_idError = null;
+        m_lines = null;
+        m_more = false;
+        bool live = m_live;
+        StopLive();
+        m_lines = null;
+        if (Session.Can(PortalPermissions.ChatLogs) && m_filtered)
+        {
+            await LoadAsync(null);
+        }
+        if (live && m_error == null)
+        {
+            await StartLiveAsync();
+        }
+    }
+
+    // The stream ignores the dates and starts at the newest line, the shown history stays below the new lines
+    private async Task StartLiveAsync()
+    {
+        if (m_live || !await ResolvePlayerAsync())
+        {
+            return;
+        }
+        m_error = null;
+        m_liveProblem = null;
+        m_feed.Seed(m_lines ?? []);
+        m_live = true;
+        m_liveStop = new CancellationTokenSource();
+        _ = RunLiveAsync(m_liveStop.Token);
+    }
+
+    private async Task RunLiveAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            string? problem;
+            try
+            {
+                problem = await Api.StreamChatLogAsync(m_conversation, m_userID, m_feed.LastId, OnLiveLine, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+            if (problem is "unauthorized" or "forbidden" or "invalid_argument")
+            {
+                StopLive();
+                m_error = PortalText.Error(problem);
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+            m_liveProblem = problem == null ? null : "The live log lost its connection and tries again in a few seconds.";
+            await InvokeAsync(StateHasChanged);
+            if (problem != null)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    private void OnLiveLine(string line)
+    {
+        m_feed.Read(line, PortalJson.Options);
+        if (line.StartsWith("data: ", StringComparison.Ordinal))
+        {
+            m_liveProblem = null;
+            _ = InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void TogglePause()
+    {
+        if (m_feed.Paused)
+        {
+            m_feed.Resume();
+        }
+        else
+        {
+            m_feed.Pause();
+        }
+    }
+
+    private void StopLive()
+    {
+        m_liveStop?.Cancel();
+        m_liveStop?.Dispose();
+        m_liveStop = null;
+        if (m_live)
+        {
+            m_live = false;
+            m_lines = m_feed.Lines.ToList();
+            m_more = false;
+        }
+    }
+
+    public void Dispose() => StopLive();
+
+    // channel:5 splits into its kind and id, anything else leaves the conversation open
+    private static (string Kind, string? Id) SplitConversation(string? conversation)
+    {
+        int separator = conversation?.IndexOf(':') ?? -1;
+        return separator > 0 ? (conversation![..separator], conversation[(separator + 1)..]) : ("", null);
+    }
+
+    private static string? Day(string? text) => DateTime.TryParseExact(text?.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _) ? text!.Trim() : null;
+
+    private static string NameOf(PortalChatLogSender sender) => sender.Tag == null ? sender.Name : sender.Name + "#" + sender.Tag;
+
+    // A number is an id, a name or Name#tag must find exactly one player
+    private async Task<bool> ResolvePlayerAsync()
+    {
+        m_userID = null;
+        if (m_player == null)
+        {
+            return true;
+        }
+        if (long.TryParse(m_player, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long id) && id > 0)
+        {
+            m_userID = id;
+            return true;
+        }
+
+        PortalAnswer<PortalPlayerPage> found = await Api.SearchPlayersAsync(m_player, 0, 10, CancellationToken.None);
+        if (!found.Ok)
+        {
+            m_error = PortalText.Error(found.Error);
+            return false;
+        }
+        PortalPlayerRow[] matches = found.Value!.Players.Where(p => String.Equals(p.Name, m_player, StringComparison.OrdinalIgnoreCase) || String.Equals(p.Name + "#" + p.Tag, m_player, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length != 1)
+        {
+            m_error = matches.Length == 0 ? "No player has that name. Use a whole name, Name#tag or an id." : "Several players have that name. Use Name#tag or an id.";
+            return false;
+        }
+        m_userID = matches[0].Id;
+        return true;
+    }
+
+    private async Task LoadAsync(long? before)
+    {
+        if (before == null && !await ResolvePlayerAsync())
+        {
+            m_lines = [];
+            return;
+        }
+
+        m_loading = true;
+        PortalAnswer<PortalChatLogPage> answer = await Api.GetChatLogAsync(m_conversation, m_userID, m_from, m_to, before, PerPage, CancellationToken.None);
+        m_loading = false;
+        if (!answer.Ok)
+        {
+            m_error = PortalText.Error(answer.Error);
+            m_lines = [];
+            return;
+        }
+
+        IReadOnlyList<PortalChatLogLine> page = answer.Value!.Messages;
+        m_lines = before == null ? page.ToList() : [.. m_lines ?? [], .. page];
+        m_more = page.Count == PerPage;
+        m_scrollToNewest = before == null && ConversationView && m_lines.Count > 0;
+    }
+
+    private Task MoreAsync() => m_lines is { Count: > 0 } shown ? LoadAsync(shown[^1].Id) : Task.CompletedTask;
+
+    // The oldest line sits on top in a conversation, so the page scrolls by as much as the new lines above it push it down
+    private async Task EarlierAsync()
+    {
+        if (m_lines is not { Count: > 0 } shown)
+        {
+            return;
+        }
+        long anchor = shown[^1].Id;
+        m_loading = true;
+        double? top = await TopOfAsync(anchor);
+        await LoadAsync(anchor);
+        m_keep = top is double value ? (anchor, value) : null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (m_scrollToNewest && m_lines is { Count: > 0 } lines)
+        {
+            m_scrollToNewest = false;
+            await ScrollToAsync(lines[0].Id);
+        }
+        if (m_keep is not { } keep)
+        {
+            return;
+        }
+        m_keep = null;
+        if (await TopOfAsync(keep.Id) is double now && now != keep.Top)
+        {
+            await JS.InvokeVoidAsync("scrollBy", 0, now - keep.Top);
+        }
+    }
+
+    private async Task ScrollToAsync(long id)
+    {
+        try
+        {
+            await using IJSObjectReference? line = await JS.InvokeAsync<IJSObjectReference?>("document.getElementById", "chat-line-" + id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (line != null)
+            {
+                await line.InvokeVoidAsync("scrollIntoView", new { block = "end" });
+            }
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    private async Task<double?> TopOfAsync(long id)
+    {
+        try
+        {
+            await using IJSObjectReference? line = await JS.InvokeAsync<IJSObjectReference?>("document.getElementById", "chat-line-" + id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return line == null ? null : (await line.InvokeAsync<System.Text.Json.JsonElement>("getBoundingClientRect")).GetProperty("top").GetDouble();
+        }
+        catch (JSException)
+        {
+            return null;
+        }
+    }
+
+    private void Apply()
+    {
+        string? id = String.IsNullOrWhiteSpace(m_id) ? null : m_id.Trim();
+        bool kind = !String.IsNullOrEmpty(m_kind);
+        m_idError = kind && id == null ? "Enter the id of this conversation."
+            : id != null && !kind ? "Pick a channel, lobby or match for this id."
+            : id != null && !(long.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long number) && number > 0) ? "An id is a positive number."
+            : null;
+        if (m_idError != null)
+        {
+            return;
+        }
+        string? conversation = id == null ? null : m_kind + ":" + id;
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameters(PortalRoutes.ChatLogsPage, new Dictionary<string, object?>
+        {
+            ["conversation"] = conversation,
+            ["player"] = String.IsNullOrWhiteSpace(m_player) ? null : m_player.Trim(),
+            ["from"] = DatesOff ? null : Day(m_from),
+            ["to"] = DatesOff ? null : Day(m_to)
+        }));
+    }
+
+    private void Clear() => Navigation.NavigateTo(PortalRoutes.ChatLogsPage);
+
+    private void OpenSanction(PortalChatLogLine line, string action)
+    {
+        m_sanctioning = line;
+        m_sanction = action;
+        m_sanctionOpen = true;
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (m_deleting is not PortalChatLogLine line)
+        {
+            return;
+        }
+
+        m_busy = true;
+        PortalOutcome outcome = await Api.DeleteMessageAsync(line.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), null);
+        m_busy = false;
+        m_deleting = null;
+        if (outcome.Ok)
+        {
+            m_lines = m_lines?.Select(l => l.Id == line.Id ? l with { Deleted = true } : l).ToList();
+            m_feed.Replace(line with { Deleted = true });
+            Toasts.Success("The line is deleted and in the audit log.", "Done");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not deleted");
+        }
+    }
+}

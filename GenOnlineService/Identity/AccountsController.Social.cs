@@ -185,6 +185,16 @@ namespace GenOnlineService.Identity
 			Dictionary<long, (string Name, int Tag)> names;
 			Dictionary<long, DateTime> incomingAt;
 			Dictionary<long, DateTime> outgoingAt;
+			await using (AppDbContext db = await Db.CreateDbContextAsync())
+			{
+				lists = await SocialActions.ListsAsync(db, user.ID);
+				// the friends of the Friends event carry no tag
+				List<long> everyone = lists.Friends.Select(f => f.Id).Concat(lists.Incoming.Select(m => m.Id)).Concat(lists.Outgoing.Select(m => m.Id)).Distinct().ToList();
+				names = await Database.DisplayNames.GetBulk(db, everyone);
+				List<FriendRequest> requests = await db.FriendRequests.AsNoTracking().Where(r => r.ToUserId == user.ID || r.FromUserId == user.ID).ToListAsync();
+				incomingAt = requests.Where(r => r.ToUserId == user.ID).ToDictionary(r => r.FromUserId, r => r.CreatedAt);
+				outgoingAt = requests.Where(r => r.FromUserId == user.ID).ToDictionary(r => r.ToUserId, r => r.CreatedAt);
+			}
 
 			var body = new StringBuilder();
 			body.Append(PortalLook.Intro(T("Social.Friends.Intro")));
@@ -195,8 +205,32 @@ namespace GenOnlineService.Identity
 			body.Append(PortalLook.PlayerForm(PostForm(FriendsPath + "/add", "gp-add"), "add", PlayerField, T("Social.Add.Title"), T("Social.Add.Placeholder"), T("Social.Add.Hint"), PortalLook.ActionButton(T("Social.Add.Submit"))));
 
 			List<string> requestRows = new();
+			List<Member> incoming = lists.Incoming.Where(m => names.ContainsKey(m.Id)).OrderByDescending(m => incomingAt.GetValueOrDefault(m.Id)).ToList();
+			foreach (Member from in incoming)
+			{
+				(string name, int tag) = names[from.Id];
+				string actions = RowForm(FriendsPath + "/accept", from.Id, PortalLook.ActionButton(T("Social.Accept"), "primary"))
+					+ RowForm(FriendsPath + "/decline", from.Id, PortalLook.ActionButton(T("Social.Decline"), "ghost"));
+				requestRows.Add(PortalLook.Person(name, "#" + Database.DisplayNames.FormatTag(tag), RequestMeta("Social.Request.Incoming", incomingAt.GetValueOrDefault(from.Id)), actions));
+			}
+			List<Member> outgoing = lists.Outgoing.Where(m => names.ContainsKey(m.Id)).OrderByDescending(m => outgoingAt.GetValueOrDefault(m.Id)).ToList();
+			foreach (Member to in outgoing)
+			{
+				(string name, int tag) = names[to.Id];
+				string actions = RowForm(FriendsPath + "/cancel", to.Id, PortalLook.ActionButton(T("Social.Cancel"), "ghost"));
+				requestRows.Add(PortalLook.Person(name, "#" + Database.DisplayNames.FormatTag(tag), RequestMeta("Social.Request.Outgoing", outgoingAt.GetValueOrDefault(to.Id)), actions));
+			}
+			body.Append(PortalLook.Card(T("Social.Requests.Title"), T("Social.Requests.Description", incoming.Count, outgoing.Count),
+				requestRows.Count == 0 ? PortalLook.Empty("inbox", T("Social.Requests.EmptyTitle"), T("Social.Requests.EmptyBody"), small: true) : PortalLook.People(requestRows)));
 
 			List<string> friendRows = new();
+			foreach (FriendMember friend in lists.Friends.Where(f => names.ContainsKey(f.Id)).OrderByDescending(f => f.Online).ThenBy(f => names[f.Id].Name, StringComparer.OrdinalIgnoreCase).ThenBy(f => f.Id))
+			{
+				(string name, int tag) = names[friend.Id];
+				string menu = RowForm(FriendsPath + "/remove", friend.Id, PortalLook.MenuItem(T("Social.Friend.Remove"), "user-x"))
+					+ RowForm(FriendsPath + "/block", friend.Id, PortalLook.MenuItem(T("Social.Friend.Block"), "ban"));
+				friendRows.Add(PortalLook.Person(name, "#" + Database.DisplayNames.FormatTag(tag), PresenceOf(friend), PortalLook.MoreMenu(T("Social.Friend.More", Database.DisplayNames.Format(name, tag)), menu)));
+			}
 			string friendContent = friendRows.Count == 0
 				? PortalLook.Empty("inbox", T("Social.Friends.EmptyTitle"), T("Social.Friends.EmptyBody"))
 				: PortalLook.People(friendRows) + $"<p class=\"gp-hint gp-note\">{WebUtility.HtmlEncode(T("Social.Friends.MenuNote"))}</p>";
@@ -240,6 +274,12 @@ namespace GenOnlineService.Identity
 			SocialLists lists;
 			Dictionary<long, (string Name, int Tag)> names;
 			Dictionary<long, DateTime> blockedAt;
+			await using (AppDbContext db = await Db.CreateDbContextAsync())
+			{
+				lists = await SocialActions.ListsAsync(db, user.ID);
+				names = await Database.DisplayNames.GetBulk(db, lists.Blocked.Select(m => m.Id).ToList());
+				blockedAt = await db.Blocks.AsNoTracking().Where(b => b.UserId == user.ID).ToDictionaryAsync(b => b.BlockedUserId, b => b.CreatedAt);
+			}
 
 			var body = new StringBuilder();
 			body.Append(PortalLook.Intro(T("Social.Blocked.Intro")));
@@ -250,6 +290,12 @@ namespace GenOnlineService.Identity
 			body.Append(PortalLook.PlayerForm(PostForm(BlockedPath + "/add", "gp-add"), "blk", PlayerField, T("Social.Block.Title"), T("Social.Add.Placeholder"), T("Social.Block.Hint"), PortalLook.ActionButton(T("Social.Block.Submit"), "secondary")));
 
 			List<string> rows = new();
+			foreach (Member blocked in lists.Blocked.Where(m => names.ContainsKey(m.Id)).OrderByDescending(m => blockedAt.GetValueOrDefault(m.Id)).ThenBy(m => m.Id))
+			{
+				(string name, int tag) = names[blocked.Id];
+				rows.Add(PortalLook.Person(name, "#" + Database.DisplayNames.FormatTag(tag), RequestMeta("Social.Blocked.Meta", blockedAt.GetValueOrDefault(blocked.Id)),
+					RowForm(BlockedPath + "/remove", blocked.Id, PortalLook.ActionButton(T("Social.Unblock"), "outline"))));
+			}
 			body.Append(rows.Count == 0
 				? PortalLook.Empty("inbox", T("Social.Blocked.EmptyTitle"), T("Social.Blocked.EmptyBody"))
 				: PortalLook.People(rows));

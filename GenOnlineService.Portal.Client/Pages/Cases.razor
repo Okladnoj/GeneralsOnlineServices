@@ -1,0 +1,216 @@
+@page "/admin/cases"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+@inject ToastService Toasts
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+
+<PageTitle>Review queue · Generals Online</PageTitle>
+
+<PageHeader Description="One row per player with something waiting. Open a row to see the reports, anti-cheat findings and rule hits together, then decide them in one go. Anti-cheat signals come first, then the longest waiting.">
+    <Title>Review queue</Title>
+    <Actions>
+        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="Refresh">
+            <LucideIcon Name="refresh-cw" Class="bb:h-4 bb:w-4" />
+            Refresh
+        </BbButton>
+        <BbButton Size="ButtonSize.Small" OnClick="OpenNextAsync" Loading="@m_opening" data-testid="case-open-next">
+            <LucideIcon Name="arrow-right" Class="bb:h-4 bb:w-4" />
+            Open next
+        </BbButton>
+    </Actions>
+</PageHeader>
+
+@if (!Session.Staff)
+{
+    <Refusal Title="Review queue" Description="The review queue is for staff." Icon="lock" />
+}
+else
+{
+    @if (m_error != null)
+    {
+        <BbAlert Variant="AlertVariant.Danger">
+            <Icon>
+                <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+            </Icon>
+            <ChildContent>
+                <BbAlertTitle>The queue could not load</BbAlertTitle>
+                <BbAlertDescription>@PortalText.Error(m_error)</BbAlertDescription>
+            </ChildContent>
+        </BbAlert>
+    }
+
+    <BbCard>
+        <BbCardHeader>
+            <BbCardTitle As="h2">Players to review</BbCardTitle>
+            @if (!CanReviewAntiCheat)
+            {
+                <BbCardDescription>Anti-cheat findings and rule hits need the anticheat.review permission, so you see player reports only.</BbCardDescription>
+            }
+        </BbCardHeader>
+        <BbCardContent>
+            <div class="bb:mb-4 bb:flex bb:flex-wrap bb:items-center bb:gap-3">
+                <BbNativeSelect TValue="string" Value="@m_kind" ValueChanged="@(async (string? v) => await ShowAsync(v, m_claimed))" AriaLabel="Signal kind" Class="go-select" data-testid="case-kind">
+                    <option value="">Every kind</option>
+                    @foreach (string kind in Kinds)
+                    {
+                        <option value="@kind">@PortalCaseKinds.Title(kind)</option>
+                    }
+                </BbNativeSelect>
+                <BbNativeSelect TValue="string" Value="@m_claimed" ValueChanged="@(async (string? v) => await ShowAsync(m_kind, v))" AriaLabel="Claimed" Class="go-select" data-testid="case-claimed">
+                    <option value="all">Claimed or not</option>
+                    <option value="unclaimed">Not claimed</option>
+                    <option value="mine">Claimed by me</option>
+                </BbNativeSelect>
+                <PortalGridCount Paging="m_rows" One="player" Many="players" />
+            </div>
+
+                <BbDataGrid @key="m_viewKey" @ref="m_rows.Grid" TData="PortalCaseRow" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadAsync" ItemKey="@(r => r.Player.Id)"
+                            OnRowClick="@((PortalCaseRow row) => Navigation.NavigateTo(PortalRoutes.PlayerCasePage(row.Player.Id, m_kind, m_claimed)))" RowClass="@(_ => "bb:cursor-pointer")" AriaLabel="Players to review">
+                    <Columns>
+                        <BbDataGridTemplateColumn TData="PortalCaseRow" Title="Player">
+                            <ChildContent Context="row">
+                                <div class="bb:flex bb:items-center bb:gap-2 go-nowrap">
+                                    <span @onclick:stopPropagation="true">
+                                        <BbLink Href="@PortalRoutes.PlayerCasePage(row.Player.Id, m_kind, m_claimed)" title="@("Joined " + PortalText.Date(row.AccountCreatedAt))" data-testid="case-open">@row.Player.FullName</BbLink>
+                                    </span>
+                                    @if (row.Banned)
+                                    {
+                                        <BbBadge Variant="BadgeVariant.SoftDestructive">banned</BbBadge>
+                                    }
+                                    @if (row.Muted)
+                                    {
+                                        <BbBadge Variant="BadgeVariant.SoftDestructive">muted</BbBadge>
+                                    }
+                                    @if (row.PriorCases > 0)
+                                    {
+                                        <BbBadge Variant="BadgeVariant.Outline">@PortalText.Count(row.PriorCases) earlier @(row.PriorCases == 1 ? "case" : "cases")</BbBadge>
+                                    }
+                                </div>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalCaseRow" Title="Waiting" CellClass="go-nowrap" Width="220px">
+                            <ChildContent Context="row">
+                                <div class="bb:flex bb:gap-1">
+                                    @foreach (string kind in PortalCaseKinds.All.Where(row.Waiting.ContainsKey))
+                                    {
+                                        <BbBadge Variant="@(PortalCaseKinds.IsAntiCheat(kind) ? BadgeVariant.SoftDestructive : BadgeVariant.Secondary)" title="@PortalCaseKinds.Title(kind)">
+                                            <LucideIcon Name="@PortalCaseKinds.Icon(kind)" Class="bb:h-3 bb:w-3" />
+                                            @PortalCaseKinds.ShortTitle(kind) @row.Waiting[kind]
+                                        </BbBadge>
+                                    }
+                                </div>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalCaseRow" Title="Waiting since" CellClass="go-nowrap" Width="150px">
+                            <ChildContent Context="row">
+                                @if (row.FirstAt is DateTime first)
+                                {
+                                    <span title="@(row.LastAt is DateTime last && last != first ? "latest " + PortalText.Date(last) : null)"><When Value="@first" /></span>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalCaseRow" Title="Claimed" CellClass="go-nowrap" Width="140px">
+                            <ChildContent Context="row">
+                                @if (row.ClaimedBy != null)
+                                {
+                                    <span>@(row.ClaimedBy.Id == Session.UserId ? "You" : row.ClaimedBy.FullName)</span>
+                                }
+                                else
+                                {
+                                    <span class="bb:text-muted-foreground">—</span>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                    </Columns>
+                    <EmptyTemplate>
+                        <BbEmpty Size="EmptySize.Small" Title="Nothing to review" Description="No report, anti-cheat finding or rule hit waits for a decision.">
+                            <Icon>
+                                <LucideIcon Name="inbox" />
+                            </Icon>
+                        </BbEmpty>
+                    </EmptyTemplate>
+                    <LoadingTemplate>
+                        <FeedSkeleton />
+                    </LoadingTemplate>
+                </BbDataGrid>
+                <PortalPager Paging="m_rows" Label="Queue pages" />
+        </BbCardContent>
+    </BbCard>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "kind")]
+    public string? Kind { get; set; }
+
+    [SupplyParameterFromQuery(Name = "claimed")]
+    public string? Claimed { get; set; }
+
+    private PortalPaging<PortalCaseRow> m_rows = default!;
+    private string? m_error;
+    private string m_kind = "";
+    private string m_claimed = "all";
+    private string m_viewKey = "";
+    private bool m_opening;
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    private bool CanReviewAntiCheat => Session.Can(PortalPermissions.AnticheatReview);
+
+    private IEnumerable<string> Kinds => PortalCaseKinds.All.Where(kind => CanReviewAntiCheat || !PortalCaseKinds.IsAntiCheat(kind));
+
+    protected override void OnInitialized()
+    {
+        m_rows = new PortalPaging<PortalCaseRow>(Navigation);
+    }
+
+    protected override void OnParametersSet()
+    {
+        m_kind = Kind != null && Kinds.Contains(Kind) ? Kind : "";
+        m_claimed = Claimed is "mine" or "unclaimed" ? Claimed : "all";
+        m_viewKey = m_kind + "|" + m_claimed;
+    }
+
+    private Task ShowAsync(string? kind, string? claimed)
+    {
+        m_rows.Reset();
+        Dictionary<string, object?> query = new()
+        {
+            ["kind"] = String.IsNullOrEmpty(kind) ? null : kind,
+            ["claimed"] = claimed is "mine" or "unclaimed" ? claimed : null,
+            ["page"] = null
+        };
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameters(query));
+        return Task.CompletedTask;
+    }
+
+    private void Refresh() => m_viewKey = m_kind + "|" + m_claimed + "#" + DateTime.UtcNow.Ticks;
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalCaseRow>> LoadAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalCaseList> answer = await Api.ListCasesAsync(m_kind.Length == 0 ? null : [m_kind], m_claimed, request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        if (answer.Error != m_error)
+        {
+            m_error = answer.Error;
+            StateHasChanged();
+        }
+        return m_rows.Take(request, answer.Value == null ? null : new PortalPage<PortalCaseRow>(answer.Value.Cases, answer.Value.Total, false));
+    }
+
+    private async Task OpenNextAsync()
+    {
+        m_opening = true;
+        PortalAnswer<PortalClaimedCase> next = await Api.ClaimNextCaseAsync(m_kind, PortalRoutes.NextClaimed(m_claimed));
+        m_opening = false;
+        if (next.Error != null)
+        {
+            Toasts.Error(PortalText.Error(next.Error), "Next case not opened");
+            return;
+        }
+        if (next.Value is PortalClaimedCase claimed)
+        {
+            Navigation.NavigateTo(PortalRoutes.PlayerCasePage(claimed.Player.Id, m_kind, m_claimed));
+            return;
+        }
+        Toasts.Show("No case waits in the queue with these filters.", "Queue is empty", ToastVariant.Default, 4000);
+    }
+}

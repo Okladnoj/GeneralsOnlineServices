@@ -33,5 +33,25 @@ namespace GenOnlineService.Rest
 		{
 			m_dbFactory = dbFactory;
 		}
+
+		// service_config is the client.* flags of the live revision, evaluated for the caller and grouped by key
+		[EndpointSummary("Reads the service configuration a game client needs.")]
+		[ProducesResponseType<ConfigResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/config")]
+		public async Task<IActionResult> Get()
+		{
+			GenOnlineService.Flags.FlagSnapshot flags = GenOnlineService.Flags.FlagCatalog.Current;
+			if (flags.Revision == 0)
+			{
+				return RestResults.Fail(RestCodes.ServiceUnavailable, new { What = "config" });
+			}
+
+			JsonObject grouped = flags.ServiceConfigFor(GenOnlineService.Flags.OfrepController.ContextOf(HttpContext));
+			return RestResults.Ok(new ConfigResponse
+			{
+				ServiceConfig = GenOnlineService.Flags.Flagd.Element(grouped),
+				Motd = await ConfigSources.ReadMotdAsync(m_dbFactory)
+			});
+		}
 	}
 }

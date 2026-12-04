@@ -326,6 +326,14 @@ namespace GenOnlineService.Realtime
 					offline.Add(userID);
 				}
 			}
+
+			if (offline.Count > 0)
+			{
+				foreach ((long userID, (string Name, int Tag) name) in await Database.DisplayNames.GetBulk(db, offline))
+				{
+					names[userID] = name;
+				}
+			}
 			return names;
 		}
 

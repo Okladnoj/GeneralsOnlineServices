@@ -1,0 +1,274 @@
+@page "/admin/audit"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+
+<PageTitle>Audit log · Generals Online</PageTitle>
+
+<PageHeader Description="What staff, the CLI, service accounts and sign-in providers changed, newest first. Times are UTC.">
+    <Title>Audit log</Title>
+</PageHeader>
+
+@if (!Session.Can(PortalPermissions.AuditRead))
+{
+    <Refusal Title="Audit log" Description="Reading the audit log needs the audit.read permission." Icon="lock" />
+}
+else
+{
+    <BbCard Class="go-filtered">
+        <BbCardContent Class="bb:pt-6 bb:space-y-4">
+            <form class="go-audit-filters" @onsubmit="Apply" data-testid="audit-filters">
+                <div class="bb:space-y-2">
+                    <BbLabel For="audit-actor">Done by</BbLabel>
+                    <BbInput Id="audit-actor" @bind-Value="m_actor" Placeholder="Name, Name#tag or id…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="audit-target">Done to</BbLabel>
+                    <BbInput Id="audit-target" @bind-Value="m_target" Placeholder="Name, Name#tag or id…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="audit-action">Action</BbLabel>
+                    <BbNativeSelect TValue="string" Id="audit-action" @bind-Value="m_action" Class="bb:w-full">
+                        <option value="">Any action</option>
+                        @foreach (string action in PortalAuditActions.All.OrderBy(PortalAuditActions.LabelOf, StringComparer.Ordinal))
+                        {
+                            <option value="@action">@PortalAuditActions.LabelOf(action)</option>
+                        }
+                    </BbNativeSelect>
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="audit-from">From (UTC)</BbLabel>
+                    <BbInput Id="audit-from" Type="InputType.Date" @bind-Value="m_from" />
+                </div>
+                <div class="bb:space-y-2">
+                    <BbLabel For="audit-to">To (UTC)</BbLabel>
+                    <BbInput Id="audit-to" Type="InputType.Date" @bind-Value="m_to" />
+                </div>
+                <div class="go-audit-filter-buttons">
+                    <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" data-testid="audit-apply">
+                        <LucideIcon Name="list-filter" Class="bb:h-4 bb:w-4" />
+                        Filter
+                    </BbButton>
+                    @if (m_query.IsFiltered)
+                    {
+                        <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" OnClick="Clear">Clear</BbButton>
+                    }
+                </div>
+            </form>
+
+            @if (m_error != null)
+            {
+                <BbAlert Variant="AlertVariant.Danger">
+                    <Icon>
+                        <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+                    </Icon>
+                    <ChildContent>
+                        <BbAlertTitle>The audit log could not load</BbAlertTitle>
+                        <BbAlertDescription>@PortalText.Error(m_error)</BbAlertDescription>
+                    </ChildContent>
+                </BbAlert>
+            }
+            else
+            {
+                <div @key="m_query">
+                <PortalGridCount Paging="m_rows" One="entry" Many="entries" />
+                <BbDataGrid @ref="m_rows.Grid" TData="PortalAuditEvent" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadPageAsync" ItemKey="@(e => e.Id)" AriaLabel="Audit log">
+                    <Columns>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Time" CellClass="go-nowrap">
+                            <ChildContent Context="entry">
+                                <When Value="@entry.CreatedAt" Exact="true" />
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Action">
+                            <ChildContent Context="entry">
+                                <BbBadge Variant="BadgeVariant.Outline">@PortalAuditActions.LabelOf(entry.Action)</BbBadge>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Done by">
+                            <ChildContent Context="entry">
+                                @if (entry.Actor is PortalAuditActor actor)
+                                {
+                                    <BbLink Href="@PortalRoutes.PlayerPage(actor.Id)">@(actor.DisplayName ?? "Player " + actor.Id)</BbLink>
+                                }
+                                else if (entry.ActorKind == "automation" && PortalText.RuleActor(entry.ActorName) is (long ruleID, _))
+                                {
+                                    @* rules.manage opens the rule page, others read the rule by its number *@
+                                    @if (Session.Can(PortalPermissions.RulesManage))
+                                    {
+                                        <BbLink Href="@PortalRoutes.RulePage(ruleID)" title="@entry.ActorName">@PortalText.RuleActorText(entry.ActorName, m_ruleNames.GetValueOrDefault(ruleID))</BbLink>
+                                    }
+                                    else
+                                    {
+                                        <span class="bb:text-muted-foreground" title="@entry.ActorName">@PortalText.RuleActorText(entry.ActorName, null)</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="bb:text-muted-foreground" title="@entry.ActorName">@PortalText.ActorKind(entry.ActorKind)</span>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Done to">
+                            <ChildContent Context="entry">
+                                @if (entry.Target is PortalAuditActor target)
+                                {
+                                    <BbLink Href="@PortalRoutes.PlayerPage(target.Id)">@(target.DisplayName ?? "Player " + target.Id)</BbLink>
+                                }
+                                else if (TargetLinkOf(entry) is string link)
+                                {
+                                    <BbLink Href="@link">@TargetTextOf(entry)</BbLink>
+                                }
+                                else
+                                {
+                                    <span class="bb:text-muted-foreground">@TargetTextOf(entry)</span>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Details">
+                            <ChildContent Context="entry">
+                                <span class="go-audit-details bb:text-xs" title="@RawDetailsOf(entry)">@DetailsOf(entry)</span>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAuditEvent" Title="Reason">
+                            <ChildContent Context="entry">
+                                @if (String.IsNullOrWhiteSpace(entry.Reason))
+                                {
+                                    <Missing />
+                                }
+                                else
+                                {
+                                    <span class="go-audit-reason" title="@entry.Reason">@entry.Reason</span>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridPropertyColumn TData="PortalAuditEvent" TProp="string" Property="@(e => PortalWords.AuditSource(e.Source))" Title="Source" CellClass="bb:text-muted-foreground" />
+                    </Columns>
+                    <EmptyTemplate>
+                        <BbEmpty Size="EmptySize.Small" Title="Nothing on record" Description="@(m_query.IsFiltered ? "No audit row matches these filters. A player filter needs a whole name, Name#tag or an id." : "The audit log is empty.")">
+                            <Icon>
+                                <LucideIcon Name="scroll-text" />
+                            </Icon>
+                        </BbEmpty>
+                    </EmptyTemplate>
+                </BbDataGrid>
+                <PortalPager Paging="m_rows" Label="Audit log pages" />
+                </div>
+            }
+        </BbCardContent>
+    </BbCard>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "actor")]
+    public string? Actor { get; set; }
+
+    [SupplyParameterFromQuery(Name = "target")]
+    public string? Target { get; set; }
+
+    [SupplyParameterFromQuery(Name = "action")]
+    public string? Action { get; set; }
+
+    [SupplyParameterFromQuery(Name = "from")]
+    public string? From { get; set; }
+
+    [SupplyParameterFromQuery(Name = "to")]
+    public string? To { get; set; }
+
+    private PortalAuditQuery m_query = null!;
+    private string? m_actor;
+    private string? m_target;
+    private string? m_action;
+    private string? m_from;
+    private string? m_to;
+    private string? m_error;
+    private PortalPaging<PortalAuditEvent> m_rows = default!;
+
+    private Dictionary<long, string> m_ruleNames = new();
+    private bool m_ruleNamesRead;
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    protected override void OnInitialized()
+    {
+        m_rows = new PortalPaging<PortalAuditEvent>(Navigation);
+    }
+
+    protected override void OnParametersSet()
+    {
+        PortalAuditQuery query = PortalAuditQuery.FromAddress(Actor, Target, Action, From, To);
+        // New filters start on page 1 and remount the grid by its key, while the first load keeps the page of the address
+        if (m_query != null && query != m_query)
+        {
+            m_error = null;
+            m_rows.Reset();
+        }
+        m_query = query;
+        m_actor = m_query.Actor;
+        m_target = m_query.Target;
+        m_action = m_query.Action ?? "";
+        m_from = m_query.From;
+        m_to = m_query.To;
+    }
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalAuditEvent>> LoadPageAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalPage<PortalAuditEvent>> answer = await Api.GetAuditAsync(m_query, request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        if (!m_ruleNamesRead && Session.Can(PortalPermissions.RulesManage) && answer.Value?.Items.Any(e => e.ActorKind == "automation") == true)
+        {
+            m_ruleNamesRead = true;
+            foreach (bool archived in new[] { false, true })
+            {
+                foreach (PortalRule rule in (await Api.ListRulesAsync(archived)).Value?.Rules ?? [])
+                {
+                    m_ruleNames[rule.Id] = rule.Name;
+                }
+            }
+        }
+        string? error = answer.Ok ? null : answer.Error;
+        if (error != m_error)
+        {
+            m_error = error;
+            StateHasChanged();
+        }
+        return m_rows.Take(request, answer.Value);
+    }
+
+    private void Apply()
+    {
+        PortalAuditQuery query = PortalAuditQuery.FromAddress(m_actor, m_target, m_action, m_from, m_to);
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameters(PortalRoutes.AuditPage, query.ToAddress()));
+    }
+
+    private void Clear() => Navigation.NavigateTo(PortalRoutes.AuditPage);
+
+    // A deleted role has no page, and a rule page needs rules.manage
+    private string? TargetLinkOf(PortalAuditEvent entry) => entry.TargetKind switch
+    {
+        "lobby" when entry.TargetId is long id => PortalRoutes.LobbyPage(id),
+        "case" when entry.TargetId is long id => PortalRoutes.DecidedCasePage(id),
+        "service_account" when entry.TargetId is long id => PortalRoutes.PartnerPage(id),
+        "rule" when entry.TargetId is long id && Session.Can(PortalPermissions.RulesManage) => PortalRoutes.RulePage(id),
+        "role" when entry.Action != "role_delete" && RoleNameOf(entry) is string name => PortalRoutes.RolePage(name),
+        _ => null
+    };
+
+    private static string TargetTextOf(PortalAuditEvent entry) =>
+        entry.TargetKind.Replace('_', ' ') + (RoleNameOf(entry) is string roleName ? " " + roleName : entry.TargetId is long id ? " " + id : "");
+
+    // role_create, role_update and role_delete rows carry the role's name in details.role
+    private static string? RoleNameOf(PortalAuditEvent entry) =>
+        entry.TargetKind == "role" && entry.Details is System.Text.Json.JsonElement d && d.ValueKind == System.Text.Json.JsonValueKind.Object
+        && d.TryGetProperty("role", out var role) && role.ValueKind == System.Text.Json.JsonValueKind.String ? role.GetString() : null;
+
+    private static string DetailsOf(PortalAuditEvent entry)
+    {
+        if (entry.Details is not System.Text.Json.JsonElement details || details.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return "";
+        }
+        // No row shows nulls or empty lists, and a role row also hides false flags so it lists only what changed
+        return String.Join(", ", PortalWords.AuditDetails(details, (name, value) => value.ValueKind != System.Text.Json.JsonValueKind.Null && !(value.ValueKind == System.Text.Json.JsonValueKind.Array && value.GetArrayLength() == 0) && (entry.TargetKind != "role" || value.ValueKind != System.Text.Json.JsonValueKind.False)).Select(d => d.Label + ": " + d.Value));
+    }
+
+    private static string RawDetailsOf(PortalAuditEvent entry) => entry.Details is System.Text.Json.JsonElement details && details.ValueKind == System.Text.Json.JsonValueKind.Object ? details.GetRawText() : "";
+}

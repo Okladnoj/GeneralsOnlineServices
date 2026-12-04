@@ -24,6 +24,46 @@ namespace GenOnlineService.Realtime
 	// Staff groups: the audience is the explicit members plus every holder of a linked role, all managed with groups.manage
 	public static class StaffGroupActions
 	{
+		public static async Task<Result<CreateGroupResponse>> CreateAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, CreateGroupRequest request)
+		{
+			if (!caller.Manage)
+			{
+				return Result.Forbidden(Permissions.GroupsManage);
+			}
+			if (request.Name == null || !GroupActions.IsValidGroupName(request.Name))
+			{
+				return Result.Invalid("name");
+			}
+
+			string[] roles = (request.Roles ?? []).Distinct(StringComparer.Ordinal).ToArray();
+			if (!AreKnownRoles(roles))
+			{
+				return Result.Invalid("roles");
+			}
+			long[] userIds = (request.UserIds ?? []).Distinct().ToArray();
+			if (roles.Length == 0 && userIds.Length == 0)
+			{
+				return Result.Invalid("roles");
+			}
+
+			Database.GroupInfo group;
+			Dictionary<long, (string Name, int Tag)> names;
+			await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+			{
+				if (userIds.Length > 0 && (await Database.DisplayNames.GetBulk(db, userIds)).Count != userIds.Length)
+				{
+					return Result.Invalid("user_ids");
+				}
+
+				group = await Database.GroupStore.CreateStaffGroup(db, caller.Me, request.Name, roles, userIds);
+				StaffGroupAudience.NoteLinked(group.Group.ID, roles);
+				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
+				await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupCreate, group.Group.ID, new { kind = "staff", name = request.Name, roles, user_ids = userIds });
+			}
+
+			await RealtimeOut.Users(GroupAudience.Of(group)).GroupCreate(new GroupEvent { Group = RealtimeHub.ToWireGroup(group, names) });
+			return Result.Success(new CreateGroupResponse { GroupId = group.Group.ID });
+		}
 
 		// Replaces the linked roles. Holders gained by the new list get the group, holders lost by it lose it, everyone else gets the update.
 		public static async Task<Result<Empty>> SetRolesAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, Int64 groupID, SetGroupRolesRequest request)
@@ -96,6 +136,46 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupActions.GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				Database.GroupInfo? current = await Database.Chat.GetGroup(db, groupID);
+				if (current == null)
+				{
+					return Result.NotFound("group");
+				}
+				if (current.Group.Kind != GroupKind.Staff)
+				{
+					return Result.Invalid("kind");
+				}
+				if ((await Database.DisplayNames.GetBulk(db, requested)).Count != requested.Length)
+				{
+					return Result.Invalid("user_ids");
+				}
+
+				long[] added = requested.Where(id => !current.MemberIDs.Contains(id)).ToArray();
+				if (added.Length == 0)
+				{
+					return Result.Success();
+				}
+				int limit = GroupRules.MemberLimitOf(current.Group);
+				if (current.MemberIDs.Count + added.Length > limit)
+				{
+					return Result.Fail(ErrorCodes.GroupFull, new { Max = limit });
+				}
+
+				before = current;
+				await Database.Chat.AddGroupMembers(db, groupID, added);
+				group = (await Database.Chat.GetGroup(db, groupID))!;
+				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
+				await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupMemberAdd, groupID, new { user_ids = added, via = "staff" });
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			await AnnounceAudienceChangeAsync(before, group, names);
 			return Result.Success();
 		}
 

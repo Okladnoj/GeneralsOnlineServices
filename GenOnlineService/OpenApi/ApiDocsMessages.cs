@@ -22,13 +22,20 @@ namespace GenOnlineService.OpenApi
 
 	public sealed record AuthSessionResponse
 	{
+		public long UserId { get; init; }
+		public string DisplayName { get; init; } = "";
+		public string NameTag { get; init; } = "";
+		public string SessionType { get; init; } = "";
+		public string WsUrl { get; init; } = "";
 	}
 
 	public sealed record AuthContentTablesResponse
 	{
+		public List<string> Tables { get; init; } = new();
 	}
 
 	public sealed record RevokeSessionsResponse
 	{
+		public int RevokedAuthorizations { get; init; }
 	}
 }

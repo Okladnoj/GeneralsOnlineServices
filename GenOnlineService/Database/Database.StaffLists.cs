@@ -396,10 +396,41 @@ namespace Database
 				.Where(p => ids.Contains(p.MatchId))
 				.OrderBy(p => p.MatchId).ThenBy(p => p.Slot)
 				.ToListAsync(cancellationToken);
+			Dictionary<long, (string Name, int Tag)> names = await DisplayNames.GetBulk(db, players.Where(p => p.UserId != null).Select(p => p.UserId!.Value).ToHashSet());
 
 			HashSet<long> reviewable = antiCheat ? await UnreviewedMatches(db, ids, cancellationToken) : new HashSet<long>();
 
 			var rows = new List<StaffMatchRow>(page.Count);
+			foreach (global::Match match in page)
+			{
+				// every slot decides the flags, the list names the slots with an account
+				List<MatchPlayer> all = players.Where(p => p.MatchId == match.Id).ToList();
+				List<StaffMatchPlayer> slots = all.Where(p => p.UserId != null).Select(p =>
+				{
+					MatchPlayerDetails details = MatchHistory.ReadDetails(p.Details);
+					long userID = p.UserId!.Value;
+					return new StaffMatchPlayer(userID,
+						details.display_name.Length > 0 ? details.display_name : names.TryGetValue(userID, out var current) ? current.Name : "",
+						names.TryGetValue(userID, out var named) ? named.Tag : null,
+						p.Team, p.Side, p.Result == MatchResults.Win, details.desynced);
+				}).ToList();
+
+				var flags = new List<string>();
+				if (all.Any(p => MatchHistory.ReadDetails(p.Details).desynced))
+				{
+					flags.Add(StaffMatchFlags.Desync);
+				}
+				if (match.FinishedAt != null && !all.Any(p => p.Result == MatchResults.Win))
+				{
+					flags.Add(StaffMatchFlags.NoResult);
+				}
+				if (reviewable.Contains(match.Id))
+				{
+					flags.Add(StaffMatchFlags.AntiCheat);
+				}
+
+				rows.Add(new StaffMatchRow(match.Id, match.Name, match.LobbyType, match.MapName, match.MapPath, match.IsOfficialMap, match.StartedAt, match.FinishedAt, slots, flags));
+			}
 			return rows;
 		}
 	}

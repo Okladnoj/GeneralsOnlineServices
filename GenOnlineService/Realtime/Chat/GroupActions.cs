@@ -31,6 +31,13 @@ namespace GenOnlineService.Realtime
 
 		public static async Task<Result<CreateGroupResponse>> CreateAsync(IDbContextFactory<AppDbContext> dbFactory, GroupCaller caller, CreateGroupRequest request)
 		{
+			switch (request.Kind ?? GroupKind.Chat)
+			{
+				case GroupKind.Clan:
+					return await ClanActions.CreateAsync(dbFactory, caller, request);
+				case GroupKind.Staff:
+					return await StaffGroupActions.CreateAsync(dbFactory, caller, request);
+			}
 
 			Int64 me = caller.Me;
 			if (!IsValidGroupName(request.Name))
@@ -240,6 +247,57 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				Database.GroupInfo? current = await Database.Chat.GetGroup(db, groupID);
+				if (current != null && current.Group.Kind == GroupKind.Staff)
+				{
+					// a staff group always has a name, and only groups.manage renames it
+					if (!caller.Manage)
+					{
+						return Result.Forbidden(Permissions.GroupsManage);
+					}
+					if (request.Name.Value == null)
+					{
+						return Result.Invalid("name");
+					}
+				}
+				else if (current == null || !(current.MemberIDs.Contains(me) || (current.Group.Kind == GroupKind.Clan && caller.Manage)))
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+				else if (current.Group.OwnerID != me && !(current.Group.Kind == GroupKind.Clan && caller.Manage))
+				{
+					return Result.Fail(ErrorCodes.GroupNotOwner);
+				}
+				if (current.Group.Kind == GroupKind.Clan)
+				{
+					Failure? invalid = request.Name.Value == null ? Result.Invalid("name") : TextRules.TextChecks.NameRefusal(request.Name.Value);
+					if (invalid != null)
+					{
+						return invalid.Value;
+					}
+				}
+
+				await Database.Chat.RenameGroup(db, groupID, request.Name.Value);
+				group = await Database.Chat.GetGroup(db, groupID);
+				if (group == null)
+				{
+					return Result.Fail(ErrorCodes.GroupNotMember);
+				}
+				names = await RealtimeHub.NamesAsync(db, group.MemberIDs);
+				if (group.Group.Kind != GroupKind.Chat)
+				{
+					await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupUpdate, groupID, new { name = request.Name.Value });
+				}
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			await RealtimeOut.Users(GroupAudience.Of(group)).GroupUpdate(new GroupEvent { Group = RealtimeHub.ToWireGroup(group, names) });
 			return Result.Success();
 		}
 

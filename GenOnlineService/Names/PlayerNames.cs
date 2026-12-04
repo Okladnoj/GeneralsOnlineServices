@@ -61,7 +61,25 @@ namespace GenOnlineService.Names
 
 			bool found;
 			NameChange? change;
+			try
+			{
+				await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+				(found, change) = await Database.DisplayNames.Choose(db, me, name, $"user:{me}");
+			}
+			catch (NameTagsExhaustedException)
+			{
+				return Result.Fail(ErrorCodes.NameTaken);
+			}
+
+			if (!found)
+			{
+				return Result.NotFound("user");
+			}
 			await AccessControl.NameChosen(me);
+			if (change != null)
+			{
+				await RealtimeNames.PublishOne(change);
+			}
 			return Result.Success();
 		}
 
@@ -83,8 +101,28 @@ namespace GenOnlineService.Names
 			}
 
 			(string Name, int Tag)? before;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				before = await Database.DisplayNames.Get(db, target);
+			}
+			if (before == null)
+			{
+				return Result.NotFound("user");
+			}
 
 			(Result<Empty> result, bool renamed) = await RenameAsync(target, name, actor.Name);
+
+			// renaming to the current name changes nothing and leaves no audit row
+			if (result.Ok && renamed)
+			{
+				await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+				(string Name, int Tag)? after = await Database.DisplayNames.Get(db, target);
+				await Database.Moderation.LogAction(db, actor, ModerationActions.Rename, AuditTargetKinds.User, target, String.IsNullOrEmpty(reason) ? null : reason, new
+				{
+					from = Database.DisplayNames.Format(before.Value.Name, before.Value.Tag),
+					to = after == null ? name : Database.DisplayNames.Format(after.Value.Name, after.Value.Tag)
+				});
+			}
 			return result;
 		}
 
@@ -100,6 +138,31 @@ namespace GenOnlineService.Names
 			}
 
 			NameChange? change;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				change = await Database.DisplayNames.ResetName(db, target, actor.Name);
+				if (change == null)
+				{
+					return Result.NotFound("user");
+				}
+
+				await Database.Moderation.LogAction(db, actor, ModerationActions.NameReset, AuditTargetKinds.User, target, String.IsNullOrEmpty(reason) ? null : reason, new
+				{
+					from = Database.DisplayNames.Format(change.OldName, change.OldTag),
+					to = Database.DisplayNames.Format(change.NewName, change.NewTag)
+				});
+
+				if (!live)
+				{
+					await SignInRevocation.RevokeStored(db, target);
+				}
+			}
+
+			if (live)
+			{
+				await RealtimeNames.PublishOne(change);
+				await SessionRevocation.RevokeUser(target, false, "name reset", notice: ResetNotice(reason));
+			}
 			return Result.Success();
 		}
 
@@ -137,6 +200,13 @@ namespace GenOnlineService.Names
 			{
 				return null;
 			}
+			if (!StaffRoles.HasPermission(owner, Permissions.NamesProtected))
+			{
+				if (ProfileActions.ReservedNameRefusal(name, owner) is Failure reserved)
+				{
+					return reserved;
+				}
+			}
 			return null;
 		}
 
@@ -144,9 +214,24 @@ namespace GenOnlineService.Names
 		{
 			LocalRenameOutcome outcome;
 			NameChange? change;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				(outcome, change) = await Database.DisplayNames.Rename(db, userID, name, changedBy);
+			}
+
+			switch (outcome)
+			{
+				case LocalRenameOutcome.NotFound:
+					return (Result.NotFound("user"), false);
+				case LocalRenameOutcome.Taken:
+					return (Result.Fail(ErrorCodes.NameTaken), false);
+				case LocalRenameOutcome.Unchanged:
+					return (Result.Success(), false);
+			}
 
 			// any new name settles one the player owed
 			await AccessControl.NameChosen(userID);
+			await RealtimeNames.PublishOne(change!);
 			return (Result.Success(), true);
 		}
 	}

@@ -1,0 +1,532 @@
+@* Read-only for roles that rank the same as or above the caller, and for the owner role unless the caller is an owner *@
+@page "/admin/roles/{Name}"
+@inject PortalApi Api
+@inject ToastService Toasts
+@inject NavigationManager Navigation
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+
+<PageTitle>@(m_role?.DisplayName ?? "Role") · Generals Online</PageTitle>
+
+@if (!Session.Can(PortalPermissions.RolesManage))
+{
+    <Refusal Title="Roles" Description="Managing roles needs the roles.manage permission." Icon="lock" />
+}
+else if (m_error != null)
+{
+    @if (m_error == "not_found")
+    {
+        <Refusal Title="@($"No role {Name}")" Description="No role has this name." Icon="shield-off" />
+    }
+    else
+    {
+        <Refusal Title="The role could not load" Description="@PortalText.Error(m_error)" Icon="circle-alert" />
+    }
+}
+else if (m_role == null || m_permissions == null)
+{
+    <div class="bb:space-y-4">
+        <BbSkeleton Class="bb:h-8 bb:w-full bb:max-w-sm" />
+        <BbSkeleton Class="go-skeleton-panel" />
+    </div>
+}
+else
+{
+    PortalRoleDefinition role = m_role;
+    <LeaveGuard Dirty="@(!ReadOnly && Changed)" />
+    <PageHeader Description="@(role.Description ?? "No description.")">
+        <Title>
+            <span class="bb:inline-flex bb:items-center bb:gap-2">
+                <span class="bb:inline-block bb:h-3 bb:w-3 bb:rounded-full" style="@($"background-color: {PortalRoleText.ColorOf(role.Color)}")" aria-hidden="true"></span>
+                <span data-testid="role-title">@role.DisplayName</span>
+            </span>
+        </Title>
+        <Below>
+            <div class="bb:flex bb:flex-wrap bb:items-center bb:gap-2 bb:pt-1">
+                @if (!string.Equals(role.Name, role.DisplayName, StringComparison.OrdinalIgnoreCase))
+                {
+                    <BbBadge Variant="BadgeVariant.Outline" Class="bb:font-mono">@role.Name</BbBadge>
+                }
+                @if (role.Locked)
+                {
+                    <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="lock" />Locked</BbBadge>
+                }
+                else if (role.BuiltIn)
+                {
+                    <BbBadge Variant="BadgeVariant.Secondary">Built-in</BbBadge>
+                }
+                <BbBadge Variant="BadgeVariant.Outline">@role.Permissions.Count @(role.Permissions.Count == 1 ? "permission" : "permissions")</BbBadge>
+                <BbBadge Variant="BadgeVariant.Outline">@role.MemberCount @(role.MemberCount == 1 ? "member" : "members")</BbBadge>
+            </div>
+        </Below>
+        <Actions>
+            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Href="@PortalRoutes.RolesPage">
+                <LucideIcon Name="arrow-left" Class="bb:h-4 bb:w-4" />
+                All roles
+            </BbButton>
+        </Actions>
+    </PageHeader>
+
+    @if (ReadOnly)
+    {
+        <BbAlert Variant="AlertVariant.Default" Class="bb:mb-4" data-testid="role-readonly">
+            <Icon>
+                <LucideIcon Name="lock" Class="bb:h-4 bb:w-4" />
+            </Icon>
+            <ChildContent>
+                <BbAlertTitle>You can only read this role</BbAlertTitle>
+                <BbAlertDescription>@(role.Locked ? "Only an owner can change the owner role." : "This role ranks the same as or above your own highest role.")</BbAlertDescription>
+            </ChildContent>
+        </BbAlert>
+    }
+
+    <BbTabs Value="@m_tab" ValueChanged="@((string tab) => ShowTab(tab))">
+        <BbTabsList>
+            <BbTabsTrigger Value="settings">Settings</BbTabsTrigger>
+            <BbTabsTrigger Value="members" data-testid="tab-members">Members (@role.MemberCount)</BbTabsTrigger>
+        </BbTabsList>
+
+        <BbTabsContent Value="settings" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Settings</BbCardTitle>
+                    <BbCardDescription>
+                        @if (role.BuiltIn)
+                        {
+                            <span>A built-in role keeps its name and its place and cannot be deleted. Every change is in the audit log.</span>
+                        }
+                        else
+                        {
+                            <span>The name cannot change. Every change is in the audit log.</span>
+                        }
+                    </BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent Class="bb:space-y-4">
+                    <div class="bb:space-y-2">
+                        <BbLabel For="role-display-name">Display name</BbLabel>
+                        <BbInput Id="role-display-name" @bind-Value="m_displayName" UpdateTiming="UpdateTiming.Immediate" Disabled="@ReadOnly" autocomplete="off" Class="bb:max-w-md" />
+                    </div>
+                    <div class="bb:space-y-2">
+                        <BbLabel For="role-color">Colour</BbLabel>
+                        <div class="bb:flex bb:items-center bb:gap-2">
+                            <BbInput Id="role-color" @bind-Value="m_color" UpdateTiming="UpdateTiming.Immediate" Disabled="@ReadOnly" Placeholder="#3b82f6" autocomplete="off" spellcheck="false" Class="bb:w-32" />
+                            <span class="bb:inline-block bb:h-4 bb:w-4 bb:rounded-full" style="@($"background-color: {PortalRoleText.ColorOf(m_color)}")" aria-hidden="true"></span>
+                        </div>
+                        @if (!ColorValid)
+                        {
+                            <p class="bb:text-xs bb:text-destructive" role="alert">Write the colour as #rrggbb, or leave it empty.</p>
+                        }
+                    </div>
+                    <div class="bb:space-y-2">
+                        <BbLabel For="role-tag">Name tag</BbLabel>
+                        <div class="bb:flex bb:items-center bb:gap-2">
+                            <BbInput Id="role-tag" @bind-Value="m_tag" UpdateTiming="UpdateTiming.Immediate" Disabled="@ReadOnly" Placeholder="MOD" autocomplete="off" spellcheck="false" Class="bb:w-52" />
+                            <span class="bb:text-sm" style="@($"color: {PortalRoleText.ColorOf(m_color)}")">[@(String.IsNullOrWhiteSpace(m_tag) ? "TAG" : m_tag.Trim())] Name</span>
+                        </div>
+                        <p class="bb:text-xs bb:text-muted-foreground">Shows in brackets before the player name in game. Up to 16 characters, empty for none.</p>
+                        @if (!PortalRoleText.IsValidTag(m_tag))
+                        {
+                            <p class="bb:text-xs bb:text-destructive" role="alert">Use up to 16 characters and no square brackets.</p>
+                        }
+                    </div>
+                    <div class="bb:space-y-2">
+                        <BbLabel For="role-description">Description</BbLabel>
+                        <BbTextarea Id="role-description" @bind-Value="m_description" Disabled="@ReadOnly" autocomplete="off" />
+                    </div>
+                    @if (!role.BuiltIn && !ReadOnly)
+                    {
+                        <div class="bb:space-y-2">
+                            <BbLabel For="role-above">Place directly above</BbLabel>
+                            <BbNativeSelect TValue="string" Id="role-above" Value="@m_above" ValueChanged="@((string value) => m_above = value)" Class="bb:w-64">
+                                <option value="">Keep the current place</option>
+                                @foreach ((string value, string label) in m_places)
+                                {
+                                    <option value="@value">@label</option>
+                                }
+                            </BbNativeSelect>
+                        </div>
+                    }
+                    <div class="bb:space-y-2 bb:border-t bb:border-border bb:pt-4">
+                        <h3 class="bb:text-base bb:font-semibold">Permissions</h3>
+                        <RolePermissions Permissions="@m_permissions" Chosen="@m_chosen" ReadOnly="@ReadOnly" Protected="@role.ProtectedPermissions" IdPrefix="role-permission" Changed="@(() => Task.CompletedTask)" />
+                    </div>
+                </BbCardContent>
+                @if (!ReadOnly)
+                {
+                    <BbCardFooter Class="go-sticky-footer">
+                        <span class="go-sticky-footer-note" role="status" data-testid="role-changes">@(ChangeCount switch { 0 => "No unsaved changes", 1 => "1 unsaved change", int count => $"{count} unsaved changes" })</span>
+                        <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => Show(role))" Disabled="@(!Changed || m_saving)" data-testid="undo-role">
+                            <LucideIcon Name="undo-2" Class="bb:h-4 bb:w-4" />
+                            Undo
+                        </BbButton>
+                        <BbButton OnClick="SaveAsync" Loading="@m_saving" Disabled="@(!CanSave)" data-testid="save-role">
+                            <LucideIcon Name="save" Class="bb:h-4 bb:w-4" />
+                            Save changes
+                        </BbButton>
+                        @if (!role.BuiltIn)
+                        {
+                            <BbButton Variant="ButtonVariant.Destructive" OnClick="@(() => m_deleteOpen = true)" Disabled="@m_saving" data-testid="delete-role">
+                                <LucideIcon Name="trash-2" Class="bb:h-4 bb:w-4" />
+                                Delete role
+                            </BbButton>
+                        }
+                    </BbCardFooter>
+                }
+            </BbCard>
+        </BbTabsContent>
+
+        <BbTabsContent Value="members" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Members</BbCardTitle>
+                    <BbCardDescription>
+                        @if (role.Name == "everyone")
+                        {
+                            <span>Every player holds this role, so no members are listed.</span>
+                        }
+                        else
+                        {
+                            <span>A local role is given and taken away here. A role from a sign-in provider follows that provider's sign-ins and cannot be changed here.</span>
+                        }
+                    </BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent Class="bb:space-y-4">
+                    @if (m_membersError != null)
+                    {
+                        <p class="bb:text-sm bb:text-destructive" role="alert">@PortalText.Error(m_membersError)</p>
+                    }
+                    else
+                    {
+                        <PortalGridCount Paging="m_members" One="member" Many="members" />
+                        <BbDataGrid @key="m_membersKey" @ref="m_members.Grid" TData="PortalRoleMember" State="@m_members.State" ShowPagination="false" ItemsProvider="@LoadMembersPageAsync" ItemKey="@(m => m.UserId)" AriaLabel="Members of the role">
+                            <Columns>
+                                <BbDataGridTemplateColumn TData="PortalRoleMember" Title="Player">
+                                    <ChildContent Context="member">
+                                        <BbLink Href="@PortalRoutes.PlayerPage(member.UserId)" data-testid="member-row">@member.Name</BbLink>
+                                    </ChildContent>
+                                </BbDataGridTemplateColumn>
+                                <BbDataGridTemplateColumn TData="PortalRoleMember" Title="Source">
+                                    <ChildContent Context="member">
+                                        @if (member.Local)
+                                        {
+                                            <BbBadge Variant="BadgeVariant.Outline">local</BbBadge>
+                                        }
+                                        else
+                                        {
+                                            <BbBadge Variant="BadgeVariant.Secondary"><BbBadgeIcon Name="link" />from <span class="go-capitalize">@member.Source.Replace("upstream:", "")</span></BbBadge>
+                                        }
+                                    </ChildContent>
+                                </BbDataGridTemplateColumn>
+                                <BbDataGridPropertyColumn TData="PortalRoleMember" TProp="string" Property="@(m => m.GrantedBy ?? "")" Title="Granted by" CellClass="bb:text-muted-foreground" />
+                                <BbDataGridPropertyColumn TData="PortalRoleMember" TProp="string" Property="@(m => PortalText.Date(m.GrantedAt))" Title="Granted at" CellClass="go-nowrap">
+                                    <CellTemplate>
+                                        <When Value="@context.GrantedAt" />
+                                    </CellTemplate>
+                                </BbDataGridPropertyColumn>
+                                @if (!ReadOnly)
+                                {
+                                    <BbDataGridTemplateColumn TData="PortalRoleMember" Title="Remove" HeaderClass="go-sr-header">
+                                        <ChildContent Context="member">
+                                            <span title="@(member.Local ? null : "Follows the sign-in provider")">
+                                                <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => m_removing = member)" Disabled="@(!member.Local || m_busy)" aria-label="@($"Remove {member.Name} from the role")" data-testid="remove-member">Remove</BbButton>
+                                            </span>
+                                        </ChildContent>
+                                    </BbDataGridTemplateColumn>
+                                }
+                            </Columns>
+                            <EmptyTemplate>
+                                <BbEmpty Size="EmptySize.Small" Title="No members" Description="Nobody holds this role yet.">
+                                    <Icon>
+                                        <LucideIcon Name="users" />
+                                    </Icon>
+                                </BbEmpty>
+                            </EmptyTemplate>
+                        </BbDataGrid>
+                        <PortalPager Paging="m_members" Label="Member pages" />
+                    }
+
+                    @if (!ReadOnly && role.Name != "everyone")
+                    {
+                        <form class="bb:flex bb:flex-wrap bb:items-end bb:gap-2" @onsubmit="AddAsync">
+                            <div class="bb:space-y-2">
+                                <BbLabel For="member-id">Add player</BbLabel>
+                                <BbInput Id="member-id" @bind-Value="m_playerId" UpdateTiming="UpdateTiming.Immediate" Placeholder="Player id or name" autocomplete="off" spellcheck="false" Class="bb:w-64" />
+                            </div>
+                            <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" Loading="@m_busy" Disabled="@(!PortalRoleText.IsMemberTerm(m_playerId))" data-testid="add-member">
+                                <LucideIcon Name="shield-plus" Class="bb:h-4 bb:w-4" />
+                                Add
+                            </BbButton>
+                        </form>
+                    }
+                </BbCardContent>
+            </BbCard>
+        </BbTabsContent>
+    </BbTabs>
+
+    <BbDialog @bind-Open="m_deleteOpen">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>Delete @role.DisplayName?</BbDialogTitle>
+                <BbDialogDescription>The role is taken from everyone who holds it, and its permissions go with it. This cannot be undone.</BbDialogDescription>
+            </BbDialogHeader>
+            <BbDialogFooter>
+                <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_deleteOpen = false)" Disabled="@m_saving">Cancel</BbButton>
+                <BbButton Variant="ButtonVariant.Destructive" OnClick="DeleteAsync" Loading="@m_saving" data-testid="confirm-delete-role">Delete</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+
+    <BbDialog Open="@(m_removing != null)" OpenChanged="@((bool open) => { if (!open) m_removing = null; })">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>Remove @(m_removing?.Name) from @role.DisplayName?</BbDialogTitle>
+                <BbDialogDescription>They lose the permissions of the role at once. The change is in the audit log.</BbDialogDescription>
+            </BbDialogHeader>
+            <BbDialogFooter>
+                <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_removing = null)" Disabled="@m_busy">Cancel</BbButton>
+                <BbButton Variant="ButtonVariant.Destructive" OnClick="@(() => RemoveAsync(m_removing!))" Loading="@m_busy" data-testid="confirm-remove-member">Remove</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+}
+
+@code {
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    [CascadingParameter]
+    public PortalLayout? Shell { get; set; }
+
+    private PortalRoleDefinition? m_role;
+    private PortalPaging<PortalRoleMember> m_members = default!;
+    private PortalRoleMember? m_removing;
+    private IReadOnlyList<PortalPermissionEntry>? m_permissions;
+    private IReadOnlyList<(string Value, string Label)> m_places = [];
+    private string m_membersKey = "";
+    private int? m_membersTotal;
+    private string? m_error;
+    private string? m_membersError;
+    private string m_tab = "settings";
+    private string? m_loaded;
+    private bool m_saving;
+    private bool m_busy;
+    private bool m_deleteOpen;
+    private string? m_displayName;
+    private string? m_color;
+    private string? m_tag;
+    private string? m_description;
+    private string m_above = "";
+    private string? m_playerId;
+    private readonly HashSet<string> m_chosen = new(StringComparer.Ordinal);
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    private bool ReadOnly => m_role == null || !m_role.Manageable;
+
+    private bool ColorValid => String.IsNullOrWhiteSpace(m_color) || PortalRoleText.IsValidColor(m_color.Trim());
+
+    private bool Changed => m_role != null && (Trimmed(m_displayName) != m_role.DisplayName || Trimmed(m_color) != (m_role.Color ?? "") || Trimmed(m_tag) != (m_role.Tag ?? "") || Trimmed(m_description) != (m_role.Description ?? "")
+        || m_above != "" || !PortalRoleText.SameSet(m_chosen, m_role.Permissions));
+
+    // Each changed field and each switched permission counts as one change
+    private int ChangeCount => m_role == null ? 0
+        : new[] { Trimmed(m_displayName) != m_role.DisplayName, Trimmed(m_color) != (m_role.Color ?? ""), Trimmed(m_tag) != (m_role.Tag ?? ""), Trimmed(m_description) != (m_role.Description ?? ""), m_above != "" }.Count(c => c)
+            + m_chosen.Except(m_role.Permissions, StringComparer.Ordinal).Count() + m_role.Permissions.Except(m_chosen, StringComparer.Ordinal).Count();
+
+    private bool CanSave => Changed && ColorValid && PortalRoleText.IsValidTag(m_tag) && Trimmed(m_displayName).Length > 0;
+
+    private static string Trimmed(string? text) => text?.Trim() ?? "";
+
+    protected override void OnInitialized()
+    {
+        m_members = new PortalPaging<PortalRoleMember>(Navigation);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (m_loaded == Name)
+        {
+            return;
+        }
+
+        if (m_loaded != null)
+        {
+            m_members.Reset();
+        }
+        m_loaded = Name;
+        m_role = null;
+        m_membersTotal = null;
+        m_error = null;
+        m_tab = "settings";
+        if (Session.Can(PortalPermissions.RolesManage))
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        PortalAnswer<PortalRoleList> roles = await Api.ListRolesAsync();
+        PortalAnswer<PortalPermissionList> permissions = await Api.ListPermissionsAsync();
+        m_error = roles.Error ?? permissions.Error;
+        if (m_error != null)
+        {
+            return;
+        }
+
+        PortalRoleDefinition? role = roles.Value!.Roles.FirstOrDefault(r => r.Name == Name.ToLowerInvariant());
+        if (role == null)
+        {
+            m_error = "not_found";
+            return;
+        }
+
+        // an owner may give the owner role a permission back that it dropped, so none is locked for holding too little
+        m_permissions = role.Locked && role.Manageable ? permissions.Value!.Permissions.Select(p => p with { Held = true }).ToList() : permissions.Value!.Permissions;
+        m_places = PortalRoleText.Placements(roles.Value.Roles, role.Name);
+        Show(role);
+        if (m_tab == "members")
+        {
+            await LoadMembersAsync();
+        }
+    }
+
+    private void Show(PortalRoleDefinition role)
+    {
+        m_role = role;
+        m_displayName = role.DisplayName;
+        m_color = role.Color;
+        m_tag = role.Tag;
+        m_description = role.Description;
+        m_above = "";
+        m_chosen.Clear();
+        m_chosen.UnionWith(role.Permissions);
+        Shell?.SetCrumb(role.DisplayName);
+    }
+
+    private async Task ShowTab(string tab)
+    {
+        m_tab = tab;
+        if (tab == "members" && m_membersTotal == null)
+        {
+            await LoadMembersAsync();
+        }
+    }
+
+    private Task LoadMembersAsync()
+    {
+        m_membersError = null;
+        m_membersKey = m_role!.Name + "#" + DateTime.UtcNow.Ticks;
+        return Task.CompletedTask;
+    }
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalRoleMember>> LoadMembersPageAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalPage<PortalRoleMember>> answer = await Api.RoleMembersAsync(m_role!.Name, request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        string? error = answer.Ok ? null : answer.Error;
+        if (error != m_membersError || answer.Value?.Total != m_membersTotal)
+        {
+            m_membersError = error;
+            m_membersTotal = answer.Value?.Total;
+            StateHasChanged();
+        }
+        return m_members.Take(request, answer.Value);
+    }
+
+    private async Task SaveAsync()
+    {
+        PortalRoleDefinition role = m_role!;
+        m_saving = true;
+        var change = new PortalRoleWrite
+        {
+            DisplayName = Trimmed(m_displayName) != role.DisplayName ? Trimmed(m_displayName) : null,
+            Color = Trimmed(m_color) != (role.Color ?? "") ? Trimmed(m_color) : null,
+            Tag = Trimmed(m_tag) != (role.Tag ?? "") ? Trimmed(m_tag) : null,
+            Description = Trimmed(m_description) != (role.Description ?? "") ? Trimmed(m_description) : null,
+            Above = m_above != "" ? m_above : null,
+            Permissions = PortalRoleText.SameSet(m_chosen, role.Permissions) ? null : m_chosen.Order(StringComparer.Ordinal).ToList()
+        };
+        PortalRuleOutcome<PortalRoleDefinition> saved = await Api.UpdateRoleAsync(role.Name, change);
+        m_saving = false;
+        if (!saved.Ok)
+        {
+            Toasts.Error(PortalText.RoleError(saved.Error, saved.Failure?.Field), "Not saved");
+            return;
+        }
+
+        Toasts.Show($"{saved.Value!.DisplayName} is saved and in the audit log.", "Done", ToastVariant.Success, 4000);
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        m_saving = true;
+        PortalOutcome outcome = await Api.DeleteRoleAsync(m_role!.Name);
+        m_saving = false;
+        m_deleteOpen = false;
+        if (!outcome.Ok)
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not deleted");
+            return;
+        }
+
+        Toasts.Show($"{m_role.DisplayName} is deleted and in the audit log.", "Done", ToastVariant.Success, 4000);
+        Navigation.NavigateTo(PortalRoutes.RolesPage);
+    }
+
+    private async Task AddAsync()
+    {
+        string term = m_playerId?.Trim() ?? "";
+        if (!PortalRoleText.IsMemberTerm(term))
+        {
+            return;
+        }
+
+        m_busy = true;
+        string label = "Player " + term;
+        if (!Int64.TryParse(term, out long id) || id <= 0)
+        {
+            PortalAnswer<PortalPlayerPage> found = await Api.ListPlayersAsync(new PortalPlayerQuery { Search = term }, 0, 10, default);
+            (PortalPlayerRow? player, string? error) = found.Ok ? PortalRoleText.PickMember(found.Value!.Players, term) : (null, PortalText.Error(found.Error));
+            if (player == null)
+            {
+                m_busy = false;
+                Toasts.Error(error!, "Not added");
+                return;
+            }
+            id = player.Id;
+            label = player.FullName;
+        }
+
+        PortalOutcome outcome = await Api.GrantRoleAsync(id, m_role!.Name);
+        m_busy = false;
+        if (outcome.Ok)
+        {
+            Toasts.Show($"{label} now holds {m_role.DisplayName}.", "Done", ToastVariant.Success, 4000);
+            m_playerId = null;
+            await LoadAsync();
+            await LoadMembersAsync();
+        }
+        else
+        {
+            Toasts.Error(outcome.Error == "not_found" ? "No player with that id." : PortalText.Error(outcome.Error), "Not added");
+        }
+    }
+
+    private async Task RemoveAsync(PortalRoleMember member)
+    {
+        m_busy = true;
+        PortalOutcome outcome = await Api.RevokeRoleAsync(member.UserId, m_role!.Name);
+        m_busy = false;
+        m_removing = null;
+        if (outcome.Ok)
+        {
+            Toasts.Show($"{member.Name} no longer holds {m_role.DisplayName}.", "Done", ToastVariant.Success, 4000);
+            await LoadAsync();
+            await LoadMembersAsync();
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not removed");
+        }
+    }
+}

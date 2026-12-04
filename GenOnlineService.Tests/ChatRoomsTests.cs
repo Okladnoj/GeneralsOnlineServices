@@ -17,6 +17,7 @@
 */
 
 using GenOnlineService.Catalog;
+using GenOnlineService.Portal.Client;
 using GenOnlineService.Realtime;
 using GenOnlineService.Rest;
 using Microsoft.AspNetCore.Authorization;
@@ -427,6 +428,10 @@ public class ChatRoomsTests
 		Assert.Equal("room_create", ModerationActions.RoomCreate);
 		Assert.Equal("room_update", ModerationActions.RoomUpdate);
 		Assert.Equal("room", AuditTargetKinds.Room);
+		Assert.Equal("Chat room added", PortalAuditActions.LabelOf("room_create"));
+		Assert.Equal("Chat room changed", PortalAuditActions.LabelOf("room_update"));
+		Assert.Contains("room_create", PortalAuditActions.All);
+		Assert.Contains("room_update", PortalAuditActions.All);
 	}
 
 	[Fact]

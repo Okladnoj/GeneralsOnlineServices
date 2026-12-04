@@ -20,7 +20,21 @@ namespace GenOnlineService.Investigation
 {
 	public sealed class StaffEnrichment
 	{
+		public StaffEnrichment(IAddressDirectory addresses, OuiRegistry vendors)
+		{
+			Addresses = addresses;
+			Vendors = vendors;
+		}
 
 		public IAddressDirectory Addresses { get; }
+
+		public OuiRegistry Vendors { get; }
+
+		public static StaffEnrichment Of(IServiceProvider services)
+		{
+			return new StaffEnrichment(services.GetService<IAddressDirectory>() ?? MaxMindAddressDirectory.Default, services.GetService<OuiRegistry>() ?? OuiRegistry.Default);
+		}
+
+		public string? VendorOf(string kind, string? valueRaw) => kind == DeviceKinds.Mac ? Vendors.VendorOf(valueRaw) : null;
 	}
 }

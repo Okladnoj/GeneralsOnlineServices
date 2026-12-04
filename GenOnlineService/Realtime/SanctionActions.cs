@@ -53,6 +53,89 @@ namespace GenOnlineService.Realtime
 			Context = context
 		};
 
+		public static Task<Result<CreateSanctionResponse>> CreateAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target, CreateSanctionRequest request, Func<string, Task<Failure?>> requirePermission, LobbyManager? lobbyManager = null)
+		{
+			if (SanctionNotice.ParseContext(request.Context, out SanctionPlace? place) is Failure invalid)
+			{
+				return Task.FromResult<Result<CreateSanctionResponse>>(invalid);
+			}
+			return CreateAsync(dbFactory, ApiActorOf(me, place?.ToString()), target, request, requirePermission, lobbyManager, place);
+		}
+
+		// A staff member's sanction through any route, whose actor names the route in the audit log and must carry the account
+		public static async Task<Result<CreateSanctionResponse>> CreateAsync(IDbContextFactory<AppDbContext> dbFactory, Database.ModerationActor actor, Int64 target, CreateSanctionRequest request, Func<string, Task<Failure?>> requirePermission, LobbyManager? lobbyManager = null, SanctionPlace? place = null)
+		{
+			if (actor.UserID is not Int64 staff)
+			{
+				throw new ArgumentException("A staff sanction needs the acting account", nameof(actor));
+			}
+			if (request.Type is not SanctionType type)
+			{
+				return Result.Invalid("type");
+			}
+
+			Failure? failure = await requirePermission(PermissionFor(type));
+			if (failure != null)
+			{
+				return failure.Value;
+			}
+
+			Result<CreateSanctionResponse> created = type switch
+			{
+				SanctionType.Kick => await KickAsync(dbFactory, actor, target, request.Reason),
+				SanctionType.Mute => await MuteAsync(dbFactory, actor, target, request.DurationS, request.Reason),
+				_ => await BanAsync(dbFactory, actor, target, request.DurationS, request.Reason)
+			};
+			if (created.Ok && place is SanctionPlace at)
+			{
+				await SanctionNotice.PostAsync(dbFactory, lobbyManager, at, staff, target, type, request.DurationS);
+			}
+			return created;
+		}
+
+		// By any actor, such as an automated rule: staff are never sanctioned this way, a ban disconnects the player on every copy through the access reload,
+		// and a ban or mute is refused with conflict while one of its type is active.
+		public static async Task<Result<CreateSanctionResponse>> ApplyAsync(IDbContextFactory<AppDbContext> dbFactory, Database.ModerationActor actor, Int64 target, SanctionType type, long? durationS, string? reason)
+		{
+			if (target <= 0)
+			{
+				return Result.Invalid("id");
+			}
+			if (type == SanctionType.Ban && String.IsNullOrWhiteSpace(reason))
+			{
+				return Result.Invalid("reason");
+			}
+			if (reason != null && reason.Length > ModerationManager.MaximumReasonLength)
+			{
+				return ReasonTooLong();
+			}
+			Failure? duration = type switch
+			{
+				SanctionType.Mute => CheckDuration(durationS, required: true),
+				SanctionType.Ban => CheckDuration(durationS, required: false),
+				_ => null
+			};
+			if (duration != null)
+			{
+				return duration.Value;
+			}
+			await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+			{
+				// the roles in the database decide, so a role granted on another copy counts at once
+				if (StaffRoles.RankOf(await Database.Moderation.GetRoleNames(db, target)) > 0)
+				{
+					return Result.Fail(ErrorCodes.ModerationTargetOutranks);
+				}
+			}
+
+			return type switch
+			{
+				SanctionType.Kick => await KickAsActorAsync(dbFactory, actor, target, reason),
+				SanctionType.Mute => await MuteAsActorAsync(dbFactory, actor, target, DateTime.UtcNow.AddSeconds(durationS!.Value), reason, unlessActive: true),
+				_ => await BanAsActorAsync(dbFactory, actor, target, durationS == null ? null : DateTime.UtcNow.AddSeconds(durationS.Value), reason, unlessActive: true)
+			};
+		}
+
 		public static Failure AlreadyActive() => Result.Fail(GenOnlineService.Rest.RestCodes.Conflict, new { What = "sanction" });
 
 		// Adds the sanction only while none of its type is active, null when one is. The row lock on the player makes
@@ -68,6 +151,34 @@ namespace GenOnlineService.Realtime
 			Sanction sanction = await Database.Moderation.AddSanction(db, target, type, reason, expiresAt, actor);
 			await transaction.CommitAsync();
 			return sanction;
+		}
+
+		private static async Task<Result<CreateSanctionResponse>> KickAsync(IDbContextFactory<AppDbContext> dbFactory, Database.ModerationActor actor, Int64 target, string? reason)
+		{
+			Failure? failure = CheckModeration(actor.UserID!.Value, target, reason);
+			if (failure != null)
+			{
+				return failure.Value;
+			}
+
+			return await KickAsActorAsync(dbFactory, actor, target, reason);
+		}
+
+		private static async Task<Result<CreateSanctionResponse>> KickAsActorAsync(IDbContextFactory<AppDbContext> dbFactory, Database.ModerationActor actor, Int64 target, string? reason)
+		{
+			// without a backplane only this copy can hold the target, with one another copy may
+			if (WebSocketManager.GetSharedDataForUser(target) == null && !RealtimeControl.IsShared)
+			{
+				return await TargetOfflineAsync(dbFactory, target);
+			}
+
+			ModerationResult result = await ModerationManager.KickUser(target, reason ?? String.Empty, actor);
+			return result.Result switch
+			{
+				EModerationResult.Success => Result.Success(new CreateSanctionResponse { SanctionId = result.SanctionID }),
+				EModerationResult.ReasonTooLong => ReasonTooLong(),
+				_ => await TargetOfflineAsync(dbFactory, target)
+			};
 		}
 
 		private static async Task<Failure> TargetOfflineAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 target)

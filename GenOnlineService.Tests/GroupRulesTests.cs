@@ -125,11 +125,21 @@ public class GroupRulesTests
 	public void InviteChecksReportABlockBeforeAClanAndTheLimitLast()
 	{
 		HashSet<long> none = [];
-		Assert.Null(GroupRules.CheckInvites(none, none, none, 0, 25, [1, 2]));
-		Assert.Equal("social.blocked", GroupRules.CheckInvites(new HashSet<long> { 1 }, new HashSet<long> { 1 }, none, 0, 25, [1])?.Code);
-		Assert.Equal("clan.already_member", GroupRules.CheckInvites(none, new HashSet<long> { 2 }, none, 0, 25, [1, 2])?.Code);
-		Assert.Equal("group.invite_limit", GroupRules.CheckInvites(none, none, none, 24, 25, [1, 2])?.Code);
-		Assert.Null(GroupRules.CheckInvites(none, none, new HashSet<long> { 1 }, 24, 25, [1, 2]));
+		HashSet<long> friends = [1, 2];
+		Assert.Null(GroupRules.CheckInvites(none, friends, none, none, 0, 25, [1, 2]));
+		Assert.Equal("social.blocked", GroupRules.CheckInvites(new HashSet<long> { 1 }, friends, new HashSet<long> { 1 }, none, 0, 25, [1])?.Code);
+		Assert.Equal("clan.already_member", GroupRules.CheckInvites(none, friends, new HashSet<long> { 2 }, none, 0, 25, [1, 2])?.Code);
+		Assert.Equal("group.invite_limit", GroupRules.CheckInvites(none, friends, none, none, 24, 25, [1, 2])?.Code);
+		Assert.Null(GroupRules.CheckInvites(none, friends, none, new HashSet<long> { 1 }, 24, 25, [1, 2]));
+	}
+
+	[Fact]
+	public void AClanInviteGoesToFriendsOnly()
+	{
+		HashSet<long> none = [];
+		Assert.Equal("clan.invite_not_friends", GroupRules.CheckInvites(none, new HashSet<long> { 1 }, none, none, 0, 25, [1, 2])?.Code);
+		Assert.Equal("clan.invite_not_friends", GroupRules.CheckInvites(none, none, none, none, 0, 25, [3])?.Code);
+		Assert.Equal("social.blocked", GroupRules.CheckInvites(new HashSet<long> { 3 }, none, none, none, 0, 25, [3])?.Code);
 	}
 
 	[Fact]

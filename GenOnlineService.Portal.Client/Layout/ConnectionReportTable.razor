@@ -1,0 +1,93 @@
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+@inject NavigationManager Navigation
+
+@if (m_error != null)
+{
+    <p class="bb:text-sm bb:text-destructive bb:mb-2" role="alert">@PortalText.Error(m_error)</p>
+}
+<PortalGridCount Paging="m_rows" One="report" Many="reports" />
+<BbDataGrid @ref="m_rows.Grid" TData="PortalConnectionReport" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadAsync" ItemKey="@(r => r.Id)" AriaLabel="Connection reports" data-testid="connection-reports">
+    <Columns>
+        @if (ShowLobby)
+        {
+            <BbDataGridTemplateColumn TData="PortalConnectionReport" Title="Lobby">
+                <ChildContent Context="report">
+                    <BbLink Href="@PortalRoutes.LobbyPage(report.LobbyId)" Class="bb:font-mono" data-testid="lobby-link">@report.LobbyId</BbLink>
+                </ChildContent>
+            </BbDataGridTemplateColumn>
+        }
+        <BbDataGridTemplateColumn TData="PortalConnectionReport" Title="From">
+            <ChildContent Context="report">
+                <BbLink Href="@PortalRoutes.PlayerPage(report.Reporter.Id)">@report.Reporter.FullName</BbLink>
+            </ChildContent>
+        </BbDataGridTemplateColumn>
+        <BbDataGridTemplateColumn TData="PortalConnectionReport" Title="To">
+            <ChildContent Context="report">
+                <BbLink Href="@PortalRoutes.PlayerPage(report.Target.Id)">@report.Target.FullName</BbLink>
+            </ChildContent>
+        </BbDataGridTemplateColumn>
+        <BbDataGridPropertyColumn TData="PortalConnectionReport" TProp="int" Property="@(r => r.Attempt)" Title="Attempt" CellClass="go-num" />
+        <BbDataGridTemplateColumn TData="PortalConnectionReport" Title="Outcome">
+            <ChildContent Context="report">
+                <BbBadge Variant="@VariantOf(report.Outcome)">@PortalWords.ConnectionOutcome(report.Outcome)</BbBadge>
+            </ChildContent>
+        </BbDataGridTemplateColumn>
+        <BbDataGridPropertyColumn TData="PortalConnectionReport" TProp="string" Property="@(r => PortalWords.Transport(r.Transport))" Title="Transport" />
+        <BbDataGridPropertyColumn TData="PortalConnectionReport" TProp="string" Property="@(r => "IPv" + r.IpVersion)" Title="IP" />
+        <BbDataGridPropertyColumn TData="PortalConnectionReport" TProp="string" Property="@(r => PortalText.Date(r.UpdatedAt))" Title="Updated" CellClass="go-nowrap">
+            <CellTemplate>
+                <When Value="@context.UpdatedAt" />
+            </CellTemplate>
+        </BbDataGridPropertyColumn>
+        <BbDataGridPropertyColumn TData="PortalConnectionReport" TProp="string" Property="@(r => r.Timeline)" Title="Timeline" CellClass="bb:font-mono bb:text-xs" Visible="@m_hasTimeline" />
+    </Columns>
+    <EmptyTemplate>
+        <BbEmpty Size="EmptySize.Small" Title="No connection reports" Description="@EmptyText" />
+    </EmptyTemplate>
+    <LoadingTemplate>
+        <FeedSkeleton />
+    </LoadingTemplate>
+</BbDataGrid>
+<PortalPager Paging="m_rows" Label="Connection report pages" />
+
+@code {
+    // Reads one page of reports from a start index and a count
+    [Parameter, EditorRequired]
+    public Func<int, int, CancellationToken, Task<PortalAnswer<PortalPage<PortalConnectionReport>>>> Load { get; set; } = default!;
+
+    [Parameter]
+    public bool ShowLobby { get; set; }
+
+    [Parameter]
+    public string EmptyText { get; set; } = "Game clients report each connection attempt to the other members of a lobby. Reports are kept 30 days.";
+
+    private string? m_error;
+    private bool m_hasTimeline;
+    private PortalPaging<PortalConnectionReport> m_rows = default!;
+
+    protected override void OnInitialized()
+    {
+        m_rows = new PortalPaging<PortalConnectionReport>(Navigation, "report");
+    }
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalConnectionReport>> LoadAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalPage<PortalConnectionReport>> answer = await Load(request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        bool hasTimeline = answer.Value?.Items.Any(r => !String.IsNullOrEmpty(r.Timeline)) == true;
+        if (answer.Error != m_error || hasTimeline != m_hasTimeline)
+        {
+            m_error = answer.Error;
+            m_hasTimeline = hasTimeline;
+            StateHasChanged();
+        }
+        return m_rows.Take(request, answer.Value);
+    }
+
+    private static BadgeVariant VariantOf(string outcome) => outcome switch
+    {
+        "connected_direct" => BadgeVariant.Soft,
+        "connected_relay" => BadgeVariant.Secondary,
+        "failed" => BadgeVariant.SoftDestructive,
+        _ => BadgeVariant.Outline
+    };
+}

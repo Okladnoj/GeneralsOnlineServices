@@ -1,8 +1,7 @@
-using System.Text.Json.Nodes;
 using GenOnlineService.Failover;
-using GenOnlineService.Flags;
 using GenOnlineService.Playlists;
 using GenOnlineService.Realtime;
+using GenOnlineService.Rest;
 using Xunit;
 
 namespace GenOnlineService.Tests
@@ -48,23 +47,40 @@ namespace GenOnlineService.Tests
 			Assert.All(lobby.Members.Skip(10), m => Assert.Equal(EPlayerType.SLOT_CLOSED, m.SlotState));
 		}
 
+		// a player role granted only the twelve slot permission, as staff would set it up in the role editor
+		private static readonly RoleCatalog s_catalog = RoleCatalog.From(RoleCatalog.BuiltInDefinitions.Append(
+			new RoleDefinition("host", "Host", null, null, 1500, false, new HashSet<string>([Permissions.LobbyTwelveSlots], StringComparer.Ordinal))));
+
+		private static readonly IReadOnlyCollection<string> s_holder = s_catalog.PermissionsFor(["host"]);
+		private static readonly IReadOnlyCollection<string> s_player = s_catalog.EveryoneRole.Permissions;
+
 		[Fact]
-		public void TwelvePlayersAreRefusedWithoutTheFlagAndAcceptedWithIt()
+		public void TwelvePlayersAreRefusedWithoutThePermissionAndAcceptedWithIt()
 		{
-			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(12, twelveSlots: false)?.Code);
-			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(9, twelveSlots: false)?.Code);
-			Assert.Null(RealtimeHub.CreateSlotFailure(8, twelveSlots: false));
-			Assert.Null(RealtimeHub.CreateSlotFailure(12, twelveSlots: true));
-			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(13, twelveSlots: true)?.Code);
+			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(12, s_player)?.Code);
+			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(9, s_player)?.Code);
+			Assert.Null(RealtimeHub.CreateSlotFailure(12, s_holder));
+			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(13, s_holder)?.Code);
+		}
+
+		[Theory]
+		[InlineData(1)]
+		[InlineData(8)]
+		public void EightSlotCreationNeedsNoPermission(int maxPlayers)
+		{
+			Assert.Null(RealtimeHub.CreateSlotFailure(maxPlayers, s_player));
+			Assert.Null(RealtimeHub.CreateSlotFailure(maxPlayers, s_holder));
+			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(0, s_player)?.Code);
 		}
 
 		[Fact]
-		public void FlagRuleDecidesPerUser()
+		public void TheTwelveSlotPermissionIsGrantableToPlayersWithoutMakingThemStaff()
 		{
-			JsonObject document = JsonNode.Parse("""
-				{ "flags": { "client.lobby.twelve_slots": { "state": "ENABLED", "variants": { "on": true, "off": false }, "defaultVariant": "off",
-					"targeting": { "if": [ { "==": [ { "var": "client" }, "beta" ] }, "on", "off" ] } } } }
-				""")!.AsObject();
+			Assert.Contains(Permissions.LobbyTwelveSlots, Permissions.Human);
+			Assert.Contains(PermissionCatalog.Entries, e => e.Name == Permissions.LobbyTwelveSlots);
+			Assert.False(s_catalog.IsStaff("host"));
+			Assert.Equal(0, s_catalog.RankOf(["host"]));
+			Assert.True(Permissions.AnyStaff([Permissions.LobbyTwelveSlots, Permissions.ModerationKick]));
 		}
 
 		[Fact]
@@ -85,9 +101,9 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public void MapWithMoreSlotsThanTheLobbyIsRefusedOnCreateAndOnMapChange()
 		{
-			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(12, twelveSlots: false)?.Code);
+			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.CreateSlotFailure(12, s_player)?.Code);
 			Assert.Equal(ErrorCodes.InvalidArgument, RealtimeHub.MapSlotFailure(12, Created(8).SlotCount)?.Code);
-			Assert.Null(RealtimeHub.CreateSlotFailure(12, twelveSlots: true));
+			Assert.Null(RealtimeHub.CreateSlotFailure(12, s_holder));
 			Assert.Null(RealtimeHub.MapSlotFailure(12, Created(12).SlotCount));
 		}
 

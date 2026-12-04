@@ -44,6 +44,46 @@ namespace GenOnlineService.Rest
 			return text.Count == 1 && ClientGames.Rated.Contains(text[0]) ? (text[0], null) : (null, Result.Invalid("game"));
 		}
 
+		public const string AllTime = "all_time";
+
+		// A start applies only to the day, month and year boards and must be the first day of that period
+		public static (string? Period, DateOnly Start, Failure? Failure) ReadPeriod(IQueryCollection query, DateTime utcNow)
+		{
+			string period = AllTime;
+			if (query.TryGetValue("period", out var periodText))
+			{
+				if (periodText.Count != 1 || periodText[0] is not (AllTime or LeaderboardPeriods.Day or LeaderboardPeriods.Month or LeaderboardPeriods.Year))
+				{
+					return (null, default, Result.Invalid("period"));
+				}
+				period = periodText[0]!;
+			}
+
+			bool hasStart = query.TryGetValue("start", out var startText);
+			if (period == AllTime)
+			{
+				return hasStart ? (null, default, Result.Invalid("start")) : (null, default, null);
+			}
+
+			DateOnly current = StartOf(period, utcNow);
+			if (!hasStart)
+			{
+				return (period, current, null);
+			}
+			if (startText.Count != 1 || !DateOnly.TryParseExact(startText[0], "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out DateOnly start) || StartOf(period, start.ToDateTime(TimeOnly.MinValue)) != start)
+			{
+				return (null, default, Result.Invalid("start"));
+			}
+			return (period, start, null);
+		}
+
+		private static DateOnly StartOf(string period, DateTime utc) => period switch
+		{
+			LeaderboardPeriods.Day => LeaderboardPeriods.DayStart(utc),
+			LeaderboardPeriods.Month => LeaderboardPeriods.MonthStart(utc),
+			_ => LeaderboardPeriods.YearStart(utc)
+		};
+
 		// The game named in the query, else the game of the calling client, else Zero Hour
 		public static (string? Game, Failure? Failure) ReadCallerGame(ControllerBase controller)
 		{
@@ -65,6 +105,10 @@ namespace GenOnlineService.Rest
 		public string? Tag { get; init; }
 		public int Rating { get; init; }
 		public int Matches { get; init; }
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public int? Wins { get; init; }
+		[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+		public int? Losses { get; init; }
 	}
 
 	[ApiFixture("get-leaderboards.response")]
@@ -92,6 +136,8 @@ namespace GenOnlineService.Rest
 		[EndpointSummary("Reads a leaderboard.")]
 		[ProducesResponseType<LeaderboardResponse>(StatusCodes.Status200OK)]
 		[ApiQueryParameter("game", "string", "The game the leaderboard ranks, `zerohour` by default.", Enum = new[] { "zerohour", "generals" })]
+		[ApiQueryParameter("period", "string", "The span the leaderboard ranks, `all_time` by default; a day, month or year board ranks points and carries `wins` and `losses`.", Enum = new[] { "all_time", "day", "month", "year" })]
+		[ApiQueryParameter("start", "string", "The first day of the day, month or year to show as `YYYY-MM-DD`, the current one by default; not valid for `all_time`.", Format = "date")]
 		[HttpGet("~/api/v1/leaderboards/{id}")]
 		public async Task<IActionResult> Get(string id)
 		{
@@ -111,7 +157,36 @@ namespace GenOnlineService.Rest
 				return RestResults.Fail(gameFailure.Value);
 			}
 
+			(string? period, DateOnly start, Failure? periodFailure) = LeaderboardArgs.ReadPeriod(Request.Query, DateTime.UtcNow);
+			if (periodFailure != null)
+			{
+				return RestResults.Fail(periodFailure.Value);
+			}
+
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync(HttpContext.RequestAborted);
+			if (period != null)
+			{
+				(int periodTotal, List<Database.PeriodRankedPlayer> periodRanked) = await Database.Leaderboards.GetRankedPeriod(db, game!, period, start, page.Skip, page.PerPage);
+
+				Paging.WriteOffsetHeaders(HttpContext, page, periodTotal);
+				return RestResults.Ok(new LeaderboardResponse
+				{
+					Id = id,
+					Game = game!,
+					Entries = periodRanked.Select((entry, index) => new LeaderboardEntryView
+					{
+						Rank = page.Skip + index + 1,
+						UserId = entry.UserID,
+						Name = entry.Name,
+						Tag = PlayerTags.Of(entry.NameTag),
+						Rating = entry.Points,
+						Matches = entry.Wins + entry.Losses,
+						Wins = entry.Wins,
+						Losses = entry.Losses
+					}).ToArray()
+				});
+			}
+
 			(int total, List<Database.RankedPlayer> ranked) = await Database.PlayerRatings.GetRanked(db, game!, page.Skip, page.PerPage);
 
 			Paging.WriteOffsetHeaders(HttpContext, page, total);

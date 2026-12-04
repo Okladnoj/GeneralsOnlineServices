@@ -1,4 +1,5 @@
 using Database;
+using GenOnlineService.Portal.Client;
 using GenOnlineService.Realtime;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -109,6 +110,15 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public void ThePortalNamesEveryCode()
 		{
+			Assert.Equal("Remove player", PortalWords.EacAction(1));
+			Assert.Equal("Temporary ban", PortalWords.EacReason(9));
+			Assert.Equal("Permanent ban", PortalWords.EacReason(10));
+			Assert.Equal("Forbidden module loaded", PortalWords.EacViolation(9));
+			Assert.Equal("Forbidden system configuration", PortalWords.EacViolation(15));
+			Assert.Equal("Code 99", PortalWords.EacViolation(99));
+			Assert.All(Enumerable.Range(0, 11), code => Assert.DoesNotContain("Code", PortalWords.EacReason(code)));
+			Assert.All(Enumerable.Range(0, 16), code => Assert.DoesNotContain("Code", PortalWords.EacViolation(code)));
+			Assert.Equal("Easy Anti-Cheat", PortalReviewList.Find("eac")?.Title);
 		}
 
 		[ProbeTheory]

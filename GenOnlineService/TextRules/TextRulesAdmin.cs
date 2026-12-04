@@ -1,0 +1,231 @@
+/*
+**    GeneralsOnline Game Services - Backend Services for Command & Conquer Generals Online: Zero Hour
+**    Copyright (C) 2025  GeneralsOnline Development Team
+**
+**    This program is free software: you can redistribute it and/or modify
+**    it under the terms of the GNU Affero General Public License as
+**    published by the Free Software Foundation, either version 3 of the
+**    License, or (at your option) any later version.
+**
+**    This program is distributed in the hope that it will be useful,
+**    but WITHOUT ANY WARRANTY; without even the implied warranty of
+**    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**    GNU Affero General Public License for more details.
+**
+**    You should have received a copy of the GNU Affero General Public License
+**    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+using GenOnlineService.Realtime;
+using GenOnlineService.Rest;
+using Microsoft.EntityFrameworkCore;
+using System.Text;
+
+namespace GenOnlineService.TextRules
+{
+	// This copy rebuilds at once, the other copies on their next reload.
+	public static class TextRulesAdmin
+	{
+		public const int ListLimit = 1000;
+		public const int TestTextMaxLength = 512;
+
+		public static string? CleanTerm(string? term)
+		{
+			string text = String.Join(' ', (term ?? String.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+			text = Names.NameKey.LowerRoot(text).Normalize(NormalizationForm.FormC);
+			if (text.Length == 0 || text.Length > TextRuleTerm.TermMaxLength || text.Any(Char.IsControl))
+			{
+				return null;
+			}
+			// a term that folds to nothing or to stray spaces would make clients drop the whole filter list
+			return ChatFilterList.IsClean(ChatFilterList.ExportText(text, TextMatchModes.Word)) ? text : null;
+		}
+
+		public static async Task<List<TextRuleTerm>> Terms(AppDbContext db, string? query, string? language, string? category, string? severity)
+		{
+			IQueryable<TextRuleTerm> rows = db.TextRuleTerms.AsNoTracking();
+			if (!String.IsNullOrWhiteSpace(language))
+			{
+				rows = rows.Where(t => t.Language == language);
+			}
+			if (!String.IsNullOrWhiteSpace(category))
+			{
+				rows = rows.Where(t => t.Category == category);
+			}
+			if (!String.IsNullOrWhiteSpace(severity))
+			{
+				rows = rows.Where(t => t.Severity == severity);
+			}
+			List<TextRuleTerm> terms = await rows.OrderBy(t => t.Language).ThenBy(t => t.Term).ToListAsync();
+			string? needle = CleanTerm(query);
+			return needle == null ? terms : terms.Where(t => t.Term.Contains(needle, StringComparison.Ordinal)).ToList();
+		}
+
+		public static async Task<Result<TextRuleTerm>> AddTerm(AppDbContext db, Database.ModerationActor actor, TextTermRequest request)
+		{
+			var term = new TextRuleTerm { Source = TextRuleSources.Staff };
+			if (Apply(term, request, true) is Failure invalid)
+			{
+				return invalid;
+			}
+			term.UpdatedBy = actor.Name;
+			term.UpdatedAt = DateTime.UtcNow;
+			db.TextRuleTerms.Add(term);
+			return await SaveAsync(db, actor, TextRuleAudit.TermAdd, () => Details(term), term);
+		}
+
+		public static async Task<Result<TextRuleTerm>> UpdateTerm(AppDbContext db, Database.ModerationActor actor, Int64 id, TextTermRequest request)
+		{
+			TextRuleTerm? term = await db.TextRuleTerms.AsTracking().FirstOrDefaultAsync(t => t.ID == id);
+			if (term == null)
+			{
+				return Result.NotFound("term");
+			}
+			object before = Details(term);
+			if (Apply(term, request, false) is Failure invalid)
+			{
+				return invalid;
+			}
+			term.UpdatedBy = actor.Name;
+			term.UpdatedAt = DateTime.UtcNow;
+			return await SaveAsync(db, actor, TextRuleAudit.TermUpdate, () => new { from = before, to = Details(term) }, term);
+		}
+
+		public static async Task<Result<Empty>> RemoveTerm(AppDbContext db, Database.ModerationActor actor, Int64 id)
+		{
+			TextRuleTerm? term = await db.TextRuleTerms.AsTracking().FirstOrDefaultAsync(t => t.ID == id);
+			if (term == null)
+			{
+				return Result.NotFound("term");
+			}
+			db.TextRuleTerms.Remove(term);
+			Result<TextRuleTerm> saved = await SaveAsync(db, actor, TextRuleAudit.TermRemove, () => Details(term), term);
+			return saved.Ok ? Result.Success() : new Failure(saved.Code!, saved.Params!);
+		}
+
+		public static async Task<List<TextRuleException>> Exceptions(AppDbContext db) =>
+			await db.TextRuleExceptions.AsNoTracking().OrderBy(e => e.Language).ThenBy(e => e.Term).ToListAsync();
+
+		public static async Task<Result<TextRuleException>> AddException(AppDbContext db, Database.ModerationActor actor, TextExceptionRequest request)
+		{
+			string? term = CleanTerm(request.Term);
+			if (term == null)
+			{
+				return Result.Invalid("term");
+			}
+			if (!TextLanguages.All.Contains(request.Language ?? String.Empty, StringComparer.Ordinal))
+			{
+				return Result.Invalid("language");
+			}
+			var exception = new TextRuleException { Term = term, Language = request.Language!, Source = TextRuleSources.Staff, UpdatedBy = actor.Name, UpdatedAt = DateTime.UtcNow };
+			db.TextRuleExceptions.Add(exception);
+			return await SaveAsync(db, actor, TextRuleAudit.ExceptionAdd, () => new { id = exception.ID, term = exception.Term, language = exception.Language }, exception);
+		}
+
+		public static async Task<Result<Empty>> RemoveException(AppDbContext db, Database.ModerationActor actor, Int64 id)
+		{
+			TextRuleException? exception = await db.TextRuleExceptions.AsTracking().FirstOrDefaultAsync(e => e.ID == id);
+			if (exception == null)
+			{
+				return Result.NotFound("exception");
+			}
+			db.TextRuleExceptions.Remove(exception);
+			Result<TextRuleException> saved = await SaveAsync(db, actor, TextRuleAudit.ExceptionRemove, () => new { id = exception.ID, term = exception.Term, language = exception.Language }, exception);
+			return saved.Ok ? Result.Success() : new Failure(saved.Code!, saved.Params!);
+		}
+
+		public static async Task<ApplicationSetting?> Table(AppDbContext db) =>
+			await db.ApplicationSettings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == TextDecisionTable.SettingKey);
+
+		// The reason of a refusal is in params.reason
+		public static async Task<Result<ApplicationSetting>> SaveTable(AppDbContext db, Database.ModerationActor actor, string json)
+		{
+			(TextDecisionTable? table, string? error) = TextDecisionTable.Parse(json);
+			if (table == null)
+			{
+				return Result.Fail(ErrorCodes.InvalidArgument, new { Field = "table", Reason = error });
+			}
+			string stored = TextDecisionTable.Serialize(table);
+			ApplicationSetting? row = await db.ApplicationSettings.AsTracking().FirstOrDefaultAsync(s => s.Key == TextDecisionTable.SettingKey);
+			if (row == null)
+			{
+				row = new ApplicationSetting { Key = TextDecisionTable.SettingKey };
+				db.ApplicationSettings.Add(row);
+			}
+			string? previous = row.Value == "null" ? null : row.Value;
+			row.Value = stored;
+			row.UpdatedBy = actor.Name;
+			row.UpdatedAt = DateTime.UtcNow;
+			return await SaveAsync(db, actor, TextRuleAudit.TableUpdate, () => new { from = previous, to = stored }, row);
+		}
+
+		private static object Details(TextRuleTerm t) => new { id = t.ID, term = t.Term, language = t.Language, category = t.Category, severity = t.Severity, level = t.Level, match = t.Match };
+
+		public static Failure? Apply(TextRuleTerm term, TextTermRequest request, bool create)
+		{
+			if (request.Term != null || create)
+			{
+				string? cleaned = CleanTerm(request.Term);
+				if (cleaned == null)
+				{
+					return Result.Invalid("term");
+				}
+				term.Term = cleaned;
+			}
+			if (Pick(request.Language, term.Language, create, TextLanguages.All) is not string language)
+			{
+				return Result.Invalid("language");
+			}
+			if (Pick(request.Category, term.Category, create, TextCategories.All) is not string category)
+			{
+				return Result.Invalid("category");
+			}
+			if (Pick(request.Severity, term.Severity, create, TextSeverities.All) is not string severity)
+			{
+				return Result.Invalid("severity");
+			}
+			if (Pick(request.Match, term.Match, create, TextMatchModes.All) is not string match)
+			{
+				return Result.Invalid("match");
+			}
+			// a level that is not given follows the category when the term is new or the category changes
+			string? level = request.Level != null ? request.Level : create || category != term.Category ? TextLevels.OfCategory(category) : term.Level;
+			if (TextCategories.IsNameOnly(category) ? !String.IsNullOrEmpty(level) : level == null || !TextLevels.All.Contains(level, StringComparer.Ordinal))
+			{
+				return Result.Invalid("level");
+			}
+			(term.Language, term.Category, term.Severity, term.Match, term.Level) = (language, category, severity, match, String.IsNullOrEmpty(level) ? null : level);
+			return null;
+		}
+
+		private static string? Pick(string? requested, string current, bool create, IReadOnlyList<string> allowed)
+		{
+			if (requested == null)
+			{
+				return create ? null : current;
+			}
+			return allowed.Contains(requested, StringComparer.Ordinal) ? requested : null;
+		}
+
+		// The change, the revision and the audit row in one save, then this copy rebuilds; a taken word is a conflict
+		private static async Task<Result<T>> SaveAsync<T>(AppDbContext db, Database.ModerationActor actor, string action, Func<object> details, T value) where T : class
+		{
+			await TextChecks.TouchAsync(db, actor.Name);
+			try
+			{
+				// the audit row needs the id the first save gives a new word, a failed audit write undoes the change
+				await using var transaction = await db.Database.BeginTransactionAsync();
+				await db.SaveChangesAsync();
+				await Database.Moderation.AddAuditEntry(db, actor, action, TextRuleAudit.TargetKind, null, null, details());
+				await transaction.CommitAsync();
+			}
+			catch (DbUpdateException ex) when (DbHelpers.IsUniqueViolation(ex))
+			{
+				db.ChangeTracker.Clear();
+				return Result.Fail(RestCodes.Conflict, new { What = "term" });
+			}
+			await TextChecks.ReloadAsync(db);
+			return Result.Success(value);
+		}
+	}
+}

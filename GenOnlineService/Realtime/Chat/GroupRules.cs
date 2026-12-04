@@ -116,11 +116,16 @@ namespace GenOnlineService.Realtime
 		}
 
 		// A block is reported before a player already in a clan, and the open invite limit last. Players already invited or already members are skipped by the caller.
-		public static Failure? CheckInvites(IReadOnlySet<long> blocked, IReadOnlySet<long> inAClan, IReadOnlySet<long> alreadyInvited, int openInvites, int maxOpen, IReadOnlyCollection<long> invitees)
+		public static Failure? CheckInvites(IReadOnlySet<long> blocked, IReadOnlySet<long> friends, IReadOnlySet<long> inAClan, IReadOnlySet<long> alreadyInvited, int openInvites, int maxOpen, IReadOnlyCollection<long> invitees)
 		{
 			if (invitees.Any(blocked.Contains))
 			{
 				return Result.Fail(ErrorCodes.SocialBlocked);
+			}
+			// a clan invite goes to friends of the inviter only, invites made before this rule stay valid
+			if (!invitees.All(friends.Contains))
+			{
+				return Result.Fail(ErrorCodes.ClanInviteNotFriends);
 			}
 			if (invitees.Any(inAClan.Contains))
 			{

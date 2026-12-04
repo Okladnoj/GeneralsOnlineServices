@@ -62,6 +62,10 @@ namespace GenOnlineService.Rest
 		[HttpGet("~/api/v1/admin/players/{userID:long}/reporter_score")]
 		public async Task<IActionResult> Read(long userID)
 		{
+			if (!await StaffAccess.IsStaffAsync(m_authorization, User))
+			{
+				return RestResults.Fail(Result.Forbidden(Permissions.ModerationKick));
+			}
 			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync(HttpContext.RequestAborted);
 			if (userID <= 0 || !await Database.Users.Exists(db, userID))
 			{

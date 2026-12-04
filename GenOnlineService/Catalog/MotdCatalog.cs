@@ -25,6 +25,9 @@ namespace GenOnlineService.Catalog
 {
 	public static partial class CatalogStartup
 	{
+		static partial void RegisterMotd() => CatalogSignals.Register(CatalogResources.Motd, MotdUpdates.ReloadAsync);
+
+		static partial void AddMotdSeed(List<Func<AppDbContext, Task>> seeds) => seeds.Add(MotdSeed.EnsureAsync);
 	}
 
 	public static class MotdSeed

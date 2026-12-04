@@ -1,0 +1,105 @@
+@* The kick, mute or ban dialog of one player, shared by the player page and the chat log *@
+@inject PortalApi Api
+@inject ToastService Toasts
+
+<BbDialog Open="@Open" OpenChanged="@OpenChanged">
+    <BbDialogContent>
+        <BbDialogHeader>
+            <BbDialogTitle>@PortalWords.SanctionType(Action) @PlayerName</BbDialogTitle>
+            <BbDialogDescription>@Description</BbDialogDescription>
+        </BbDialogHeader>
+        <div class="bb:space-y-4">
+            <SanctionDecision Type="@Action" IdPrefix="sanction" Duration="@m_duration" DurationChanged="@((string? v) => m_duration = v ?? "")"
+                              Reason="@m_reason" ReasonChanged="@((string? v) => m_reason = v)" Open="@m_confirming" OpenChanged="@((bool open) => m_confirming = open)"
+                              OnConfirm="ConfirmAsync" Saving="@m_saving" PlayerName="@PlayerName" />
+        </div>
+        <BbDialogFooter>
+            <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => OpenChanged.InvokeAsync(false))" Disabled="@m_saving">Cancel</BbButton>
+            <BbButton Variant="@(Action == "ban" ? ButtonVariant.Destructive : ButtonVariant.Default)" OnClick="StartConfirmAsync" Loading="@m_saving" Disabled="@Blocked" title="@(Blocked ? "Type a reason to confirm the ban. The player sees it, and it is kept on their record and in the audit log." : null)" data-testid="confirm">@(PortalWords.SanctionType(Action) + " player")</BbButton>
+        </BbDialogFooter>
+    </BbDialogContent>
+</BbDialog>
+
+@code {
+    [Parameter]
+    public long PlayerId { get; set; }
+
+    [Parameter]
+    public string PlayerName { get; set; } = "";
+
+    // The action is kick, mute or ban
+    [Parameter]
+    public string Action { get; set; } = "kick";
+
+    [Parameter]
+    public string? Reason { get; set; }
+
+    [Parameter]
+    public bool Open { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> OpenChanged { get; set; }
+
+    // Runs after the service answered, whether the sanction was saved or not
+    [Parameter]
+    public EventCallback OnDone { get; set; }
+
+    private string m_duration = "";
+    private string? m_reason;
+    private bool m_confirming;
+    private bool m_saving;
+    private bool m_wasOpen;
+
+    private bool Blocked => SanctionDecision.Blocked(Action, m_reason);
+
+    private string Description => Action switch
+    {
+        "kick" => "Closes the connections of the player. The player may connect again at once.",
+        "mute" => "The player stays connected and cannot send chat messages until the mute ends.",
+        _ => "The player cannot play until the ban ends or is lifted. A ban needs a reason."
+    };
+
+    // The page renders again on every live chat line, so the fields reset only when the dialog opens
+    protected override void OnParametersSet()
+    {
+        if (Open && !m_wasOpen)
+        {
+            m_duration = SanctionDecision.DefaultDuration(Action);
+            m_reason = Reason;
+            m_confirming = false;
+        }
+        m_wasOpen = Open;
+    }
+
+    private async Task StartConfirmAsync()
+    {
+        if (SanctionDecision.NeedsConfirm(Action))
+        {
+            m_confirming = true;
+            return;
+        }
+        await ConfirmAsync();
+    }
+
+    private async Task ConfirmAsync()
+    {
+        string? reason = String.IsNullOrWhiteSpace(m_reason) ? null : m_reason.Trim();
+        long? duration = Action != "kick" && long.TryParse(m_duration, out long seconds) ? seconds : null;
+
+        m_saving = true;
+        PortalOutcome outcome = await Api.CreateSanctionAsync(PlayerId, Action, duration, reason);
+        m_saving = false;
+        m_confirming = false;
+        await OpenChanged.InvokeAsync(false);
+
+        if (outcome.Ok)
+        {
+            Toasts.Success("The change is saved and in the audit log.", "Done");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not done");
+        }
+        await OnDone.InvokeAsync();
+    }
+}

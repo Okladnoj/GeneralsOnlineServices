@@ -6,6 +6,7 @@ namespace GenOnlineService.Tests;
 // English and Arabic matching of the seed lists, pinned before the German and Russian folding was added
 public class EnglishMatchingPinTests
 {
+	private static IEnumerable<string> Words(string text) => TextChecks.Check(TextKinds.Chat, text).Hits.Select(h => h.Term.Term).Distinct();
 
 	[Theory]
 	[InlineData("sh1t", "shit")]
@@ -24,6 +25,7 @@ public class EnglishMatchingPinTests
 	[InlineData("сосk", "cock")]
 	public void EnglishLookAlikeAndLeetSpellingsStillHit(string text, string term)
 	{
+		Assert.Contains(term, Words(text));
 	}
 
 	[Theory]
@@ -35,11 +37,15 @@ public class EnglishMatchingPinTests
 	[InlineData("as")]
 	public void EnglishCleanTextStaysClean(string text)
 	{
+		Assert.DoesNotContain(Words(text), w => w is "ass" or "cock" or "cunt" or "shit" or "fuck");
 	}
 
 	[Fact]
 	public void TheArabicSeedStillHits()
 	{
+		string arabic = TextRuleSeeds.Terms().First(t => t.Language == TextLanguages.Arabic && t.Match == TextMatchModes.Anywhere && TextFolding.IsArabicText(t.Term)).Term;
+		Assert.Contains(arabic, Words(arabic));
+		Assert.Contains(arabic, Words("ال" + arabic));
 	}
 
 	[Fact]

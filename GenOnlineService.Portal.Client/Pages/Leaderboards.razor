@@ -1,0 +1,188 @@
+@page "/admin/leaderboards"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+
+<PageTitle>Leaderboards · Generals Online</PageTitle>
+
+<PageHeader Description="The Elo ranking of each game, and the points of its day, month and year boards. Only active players with a match in the board show.">
+    <Title>Leaderboards</Title>
+    <Actions>
+        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="Refresh">
+            <LucideIcon Name="refresh-cw" Class="bb:h-4 bb:w-4" />
+            Refresh
+        </BbButton>
+    </Actions>
+</PageHeader>
+
+@if (m_error != null)
+{
+    <BbAlert Variant="AlertVariant.Danger">
+        <Icon>
+            <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+        </Icon>
+        <ChildContent>
+            <BbAlertTitle>The leaderboard could not load</BbAlertTitle>
+            <BbAlertDescription>@PortalText.Error(m_error)</BbAlertDescription>
+        </ChildContent>
+    </BbAlert>
+}
+
+<BbCard Class="go-filtered">
+    <BbCardContent Class="bb:pt-6">
+        <div class="go-filterbar" role="search" aria-label="Choose a leaderboard">
+            <div class="go-filterbar-selects">
+                <BbNativeSelect TValue="string" Value="@m_game" ValueChanged="@((string? v) => Show(v ?? "zerohour", m_period, m_start))" AriaLabel="Game" Class="go-select">
+                    <option value="zerohour">Zero Hour</option>
+                    <option value="generals">Generals</option>
+                </BbNativeSelect>
+                <BbNativeSelect TValue="string" Value="@m_period" ValueChanged="@((string? v) => Show(m_game, v ?? "all_time", null))" AriaLabel="Period" Class="go-select">
+                    <option value="all_time">All time</option>
+                    <option value="day">Day</option>
+                    <option value="month">Month</option>
+                    <option value="year">Year</option>
+                </BbNativeSelect>
+                @if (m_period != "all_time")
+                {
+                    <BbInput Id="leaderboard-start" Type="InputType.Date" Value="@m_start" ValueChanged="@((string? v) => Show(m_game, m_period, v))" AriaLabel="@("Start of the " + m_period)" />
+                }
+            </div>
+            <PortalGridCount Paging="m_rows" One="player" Many="players" />
+        </div>
+        @if (m_period != "all_time")
+        {
+            <p class="go-muted">Shows the @m_period that starts on @(m_start ?? "the current one"). A month or year picks the one that holds the date.</p>
+        }
+
+        <BbDataGrid @key="m_viewKey" @ref="m_rows.Grid" TData="PortalLeaderboardEntry" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadAsync" ItemKey="@(e => e.UserId)" AriaLabel="Leaderboard">
+            <Columns>
+                <BbDataGridPropertyColumn TData="PortalLeaderboardEntry" TProp="int" Property="@(e => e.Rank)" Title="Rank" Width="90px">
+                    <CellTemplate>
+                        <span class="go-num">@PortalText.Count(context.Rank)</span>
+                    </CellTemplate>
+                </BbDataGridPropertyColumn>
+                <BbDataGridPropertyColumn TData="PortalLeaderboardEntry" TProp="string" Property="@(e => e.Name)" Title="Player" Hideable="false">
+                    <CellTemplate>
+                        <div class="go-cell-player">
+                            <BbLink Href="@PortalRoutes.PlayerPage(context.UserId)" data-testid="player-link"><bdi>@context.Name@if (context.Tag != null)
+                                {
+                                    <span class="go-name-tag">#@context.Tag</span>
+                                }</bdi></BbLink>
+                        </div>
+                    </CellTemplate>
+                </BbDataGridPropertyColumn>
+                <BbDataGridPropertyColumn TData="PortalLeaderboardEntry" TProp="int" Property="@(e => e.Rating)" Title="@(m_period == "all_time" ? "Elo" : "Points")" Width="110px">
+                    <CellTemplate>
+                        <span class="go-num">@context.Rating</span>
+                    </CellTemplate>
+                </BbDataGridPropertyColumn>
+                <BbDataGridPropertyColumn TData="PortalLeaderboardEntry" TProp="int" Property="@(e => e.Matches)" Title="Matches" Width="110px">
+                    <CellTemplate>
+                        <span class="go-num">@PortalText.Count(context.Matches)</span>
+                    </CellTemplate>
+                </BbDataGridPropertyColumn>
+                @if (m_period != "all_time")
+                {
+                    <BbDataGridTemplateColumn TData="PortalLeaderboardEntry" Title="Wins / losses" Width="140px">
+                        <ChildContent Context="entry">
+                            <span class="go-num">@entry.Wins / @entry.Losses</span>
+                        </ChildContent>
+                    </BbDataGridTemplateColumn>
+                }
+            </Columns>
+            <EmptyTemplate>
+                <BbEmpty Size="EmptySize.Small" Title="No ranked players" Description="Nobody has a match in this board yet.">
+                    <Icon>
+                        <LucideIcon Name="trophy" />
+                    </Icon>
+                </BbEmpty>
+            </EmptyTemplate>
+            <LoadingTemplate>
+                <p class="bb:p-4 bb:text-sm bb:text-muted-foreground" role="status">Loading…</p>
+            </LoadingTemplate>
+        </BbDataGrid>
+        <PortalPager Paging="m_rows" Label="Leaderboard pages" />
+    </BbCardContent>
+</BbCard>
+
+@code {
+    [SupplyParameterFromQuery(Name = "game")]
+    public string? Game { get; set; }
+
+    [SupplyParameterFromQuery(Name = "period")]
+    public string? Period { get; set; }
+
+    [SupplyParameterFromQuery(Name = "start")]
+    public string? Start { get; set; }
+
+    private string m_game = "zerohour";
+    private string m_period = "all_time";
+    private string? m_start;
+    private string? m_viewKey;
+    private PortalPaging<PortalLeaderboardEntry> m_rows = default!;
+    private string? m_error;
+
+    protected override void OnInitialized()
+    {
+        m_rows = new PortalPaging<PortalLeaderboardEntry>(Navigation);
+    }
+
+    protected override void OnParametersSet()
+    {
+        m_game = Game == "generals" ? "generals" : "zerohour";
+        m_period = Period is "day" or "month" or "year" ? Period : "all_time";
+        m_start = m_period == "all_time" ? null : PeriodStart(m_period, Start);
+        string? shown = m_viewKey;
+        m_viewKey = PortalRoutes.LeaderboardQuery(m_game, m_period, m_start);
+        if (shown != null && shown != m_viewKey)
+        {
+            m_rows.Reset();
+        }
+    }
+
+    // The host refuses a start that is not the first day of its period, so a picked date moves to the start of its month or year
+    private static string? PeriodStart(string period, string? text)
+    {
+        if (!DateOnly.TryParseExact(text, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out DateOnly date))
+        {
+            return null;
+        }
+        return (period switch
+        {
+            "month" => new DateOnly(date.Year, date.Month, 1),
+            "year" => new DateOnly(date.Year, 1, 1),
+            _ => date
+        }).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private void Show(string game, string period, string? start)
+    {
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["game"] = game == "zerohour" ? null : game,
+            ["period"] = period == "all_time" ? null : period,
+            ["start"] = period == "all_time" || String.IsNullOrEmpty(start) ? null : start,
+            ["page"] = null
+        }), replace: true);
+    }
+
+    private async Task Refresh()
+    {
+        if (m_rows.Grid != null)
+        {
+            await m_rows.Grid.RefreshDataAsync();
+        }
+    }
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalLeaderboardEntry>> LoadAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalPage<PortalLeaderboardEntry>> answer = await Api.ListLeaderboardAsync(m_game, m_period, m_start, request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        string? error = answer.Ok ? null : answer.Error;
+        if (error != m_error)
+        {
+            m_error = error;
+            StateHasChanged();
+        }
+        return m_rows.Take(request, answer.Value);
+    }
+}

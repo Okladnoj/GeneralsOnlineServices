@@ -84,6 +84,22 @@ namespace GenOnlineService.Api
 			return ApiResults.NoContent(await m_names.ResetNameByStaffAsync(SanctionActions.ApiActorOf(Me), userID, body?.Reason));
 		}
 
+		[AllowSignInCookie]
+		[EndpointSummary("Kicks, mutes or bans a player.")]
+		[ProducesResponseType<CreateSanctionResponse>(StatusCodes.Status200OK)]
+		[ApiRequestBody(typeof(CreateSanctionRequest))]
+		[ApiPermission(Permissions.ModerationKick, Permissions.ModerationMute, Permissions.ModerationBan)]
+		[HttpPost("~/api/v1/players/{userID:long}/sanctions")]
+		public async Task<IActionResult> CreateSanction(long userID)
+		{
+			(CreateSanctionRequest? body, Failure? malformed) = await ReadBodyAsync<CreateSanctionRequest>();
+			if (malformed != null)
+			{
+				return ApiResults.Fail(malformed.Value);
+			}
+			return ApiResults.Answer(await SanctionActions.CreateAsync(m_dbFactory, Me, userID, body ?? new CreateSanctionRequest(), RequirePermissionAsync, m_lobbyManager));
+		}
+
 		// moderation.kick or higher reads the list
 		[EndpointSummary("Lists the sanctions of a player.")]
 		[ProducesResponseType<SanctionsResponse>(StatusCodes.Status200OK)]

@@ -16,6 +16,13 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Identity;
+using Mjml.Net;
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace GenOnlineService.Mail
 {
@@ -28,5 +35,65 @@ namespace GenOnlineService.Mail
 	{
 		public const string Confirmation = "confirmation";
 		public const string PasswordReset = "password_reset";
+
+		private static readonly Dictionary<string, string> s_subjects = new(StringComparer.Ordinal)
+		{
+			[Confirmation] = "Mail.Confirmation.Subject",
+			[PasswordReset] = "Mail.PasswordReset.Subject"
+		};
+
+		private static readonly ConcurrentDictionary<(string Template, string Language), (string Html, string Text)> s_compiled = new();
+
+		[GeneratedRegex(@"\{\{\s*([a-z_]+)\s*\}\}")]
+		private static partial Regex Placeholder();
+
+		// culture: the player's language; English when none is given or it is not one players can pick
+		public static EmailMessage Render(string template, string to, IReadOnlyDictionary<string, string> values, CultureInfo? culture = null)
+		{
+			if (!s_subjects.TryGetValue(template, out string? subjectKey))
+			{
+				throw new ArgumentException($"No mail template named {template}.", nameof(template));
+			}
+
+			CultureInfo language = AccountsText.Resolve(culture);
+			string subject = AccountsText.Get(subjectKey, language);
+			(string html, string text) = s_compiled.GetOrAdd((template, language.Name), key => Compile(key.Template, key.Language));
+			var withSubject = new Dictionary<string, string>(values, StringComparer.Ordinal) { ["subject"] = subject };
+			return new EmailMessage(to, subject, Fill(html, withSubject, WebUtility.HtmlEncode), Fill(text, withSubject, v => v));
+		}
+
+		private static (string Html, string Text) Compile(string template, string language)
+		{
+			string mjml = Localized("layout", ".mjml", language).Replace("<!--body-->", Localized(template, ".mjml", language), StringComparison.Ordinal);
+			(string html, ValidationErrors errors) = new MjmlRenderer().Render(mjml, new MjmlOptions { Beautify = false });
+			if (errors.Count > 0)
+			{
+				throw new InvalidOperationException($"Mail template {template} does not compile: {String.Join("; ", errors.Select(e => e.Error))}");
+			}
+			return (html, Localized(template, ".txt", language));
+		}
+
+		private static string Fill(string content, IReadOnlyDictionary<string, string> values, Func<string, string> encode)
+			=> Placeholder().Replace(content, match => values.TryGetValue(match.Groups[1].Value, out string? value)
+				? encode(value)
+				: throw new InvalidOperationException($"Mail template value {match.Groups[1].Value} is missing."));
+
+		private static string Localized(string file, string extension, string language)
+			=> language == AccountsText.English.Name ? Resource(file + extension) : TryResource($"{file}.{language}{extension}") ?? Resource(file + extension);
+
+		private static string Resource(string file)
+			=> TryResource(file) ?? throw new InvalidOperationException($"Mail template resource GenOnlineService.Mail.Templates.{file} is missing.");
+
+		private static string? TryResource(string file)
+		{
+			Assembly assembly = typeof(EmailTemplates).Assembly;
+			using Stream? stream = assembly.GetManifestResourceStream($"GenOnlineService.Mail.Templates.{file}");
+			if (stream == null)
+			{
+				return null;
+			}
+			using var reader = new StreamReader(stream);
+			return reader.ReadToEnd();
+		}
 	}
 }

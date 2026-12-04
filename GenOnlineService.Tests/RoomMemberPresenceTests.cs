@@ -16,6 +16,7 @@ public class RoomMemberPresenceTests
 	[InlineData(PresenceStatus.DoNotDisturb, "do_not_disturb")]
 	public void ARoomMemberCarriesItsVisibleStatus(PresenceStatus status, string wire)
 	{
+		using IDisposable connected = AgreementGateTests.Connected(9101, "Idler");
 		WebSocketManager.GetSharedDataForUser(9101)!.PresenceStatus = status;
 
 		Member member = RealtimeMembers.Of(SessionOf(9101));
@@ -29,6 +30,7 @@ public class RoomMemberPresenceTests
 	[Fact]
 	public void AnInvisibleMemberSendsNoStatus()
 	{
+		using IDisposable connected = AgreementGateTests.Connected(9102, "Ghost");
 		WebSocketManager.GetSharedDataForUser(9102)!.PresenceStatus = PresenceStatus.Invisible;
 
 		Member member = RealtimeMembers.Of(SessionOf(9102));

@@ -146,3 +146,182 @@ public class MotdImageHeaderTests
 		Assert.Empty(MotdImages.ReferencedIds(""));
 	}
 }
+
+[Collection(AdminAreaCollection.Name)]
+public class MotdImageProbeTests
+{
+	private sealed class OneContextFactory(ProbeDatabase probe) : IDbContextFactory<AppDbContext>
+	{
+		public AppDbContext CreateDbContext() => probe.Open();
+	}
+
+	private sealed class Denies : IAuthorizationService
+	{
+		public Task<AuthorizationResult> AuthorizeAsync(System.Security.Claims.ClaimsPrincipal user, object? resource, IEnumerable<IAuthorizationRequirement> requirements) => Task.FromResult(AuthorizationResult.Failed());
+
+		public Task<AuthorizationResult> AuthorizeAsync(System.Security.Claims.ClaimsPrincipal user, object? resource, string policyName) => Task.FromResult(AuthorizationResult.Failed());
+	}
+
+	private static MotdImagesController Controller(ProbeDatabase probe, byte[]? body = null)
+	{
+		var http = new DefaultHttpContext();
+		http.Request.Body = new MemoryStream(body ?? []);
+		return new MotdImagesController(new OneContextFactory(probe), new Denies()) { ControllerContext = new ControllerContext { HttpContext = http } };
+	}
+
+	private static (int Status, JsonElement Body) Read(IActionResult result)
+	{
+		JsonResult json = Assert.IsType<JsonResult>(result);
+		return (json.StatusCode ?? 200, JsonSerializer.SerializeToElement(json.Value, GenOnlineService.Api.ApiResults.Json));
+	}
+
+	private static async Task<string> Upload(ProbeDatabase probe, byte[] bytes)
+	{
+		(int status, JsonElement body) = Read(await Controller(probe, bytes).Upload());
+		Assert.Equal(200, status);
+		return body.GetProperty("id").GetString()!;
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task UploadStoresOneRowAndTheSameBytesAnswerTheSameId(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		byte[] png = MotdImageHeaderTests.Png(300, 120);
+
+		(int status, JsonElement body) = Read(await Controller(probe, png).Upload());
+		Assert.Equal(200, status);
+		Assert.Equal(MotdImages.IdOf(png), body.GetProperty("id").GetString());
+		Assert.Equal(300, body.GetProperty("width").GetInt32());
+		Assert.Equal(120, body.GetProperty("height").GetInt32());
+
+		await using AppDbContext db = probe.Open();
+		ApplicationSetting row = await db.ApplicationSettings.SingleAsync(s => s.Key.StartsWith(MotdImages.KeyPrefix));
+		Assert.Equal(MotdImages.KeyOf(MotdImages.IdOf(png)), row.Key);
+		using JsonDocument stored = JsonDocument.Parse(row.Value);
+		Assert.Equal("image/png", stored.RootElement.GetProperty("type").GetString());
+		Assert.Equal(300, stored.RootElement.GetProperty("width").GetInt32());
+		Assert.Equal(120, stored.RootElement.GetProperty("height").GetInt32());
+		Assert.Equal(png, Convert.FromBase64String(stored.RootElement.GetProperty("data").GetString()!));
+
+		(status, body) = Read(await Controller(probe, png).Upload());
+		Assert.Equal(200, status);
+		Assert.Equal(MotdImages.IdOf(png), body.GetProperty("id").GetString());
+		Assert.Equal(1, await db.ApplicationSettings.CountAsync(s => s.Key.StartsWith(MotdImages.KeyPrefix)));
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task RefusedUploadsAnswer400WithTheReasonAndStoreNothing(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+
+		(int status, JsonElement body) = Read(await Controller(probe, "GIF89a......................"u8.ToArray()).Upload());
+		Assert.Equal(400, status);
+		Assert.Equal("The file is not a PNG or JPEG image.", body.GetProperty("error").GetString());
+
+		(status, body) = Read(await Controller(probe, MotdImageHeaderTests.Png(2000, 10)).Upload());
+		Assert.Equal(400, status);
+		Assert.Equal("The image is 2000 by 10 pixels. The most is 1024 by 512.", body.GetProperty("error").GetString());
+
+		byte[] big = new byte[MotdImages.MaximumBytes + 1000];
+		MotdImageHeaderTests.Png(10, 10).CopyTo(big, 0);
+		(status, body) = Read(await Controller(probe, big).Upload());
+		Assert.Equal(400, status);
+		Assert.Equal("The image is larger than 256 KB.", body.GetProperty("error").GetString());
+
+		await using AppDbContext db = probe.Open();
+		Assert.Equal(0, await db.ApplicationSettings.CountAsync(s => s.Key.StartsWith(MotdImages.KeyPrefix)));
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task TheSeventeenthImageIsRefusedButAnExistingOneStillAnswers(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		for (uint i = 1; i <= MotdImages.MaximumStored; i++)
+		{
+			await Upload(probe, MotdImageHeaderTests.Png(i, 10));
+		}
+
+		(int status, JsonElement body) = Read(await Controller(probe, MotdImageHeaderTests.Png(17, 10)).Upload());
+		Assert.Equal(400, status);
+		Assert.Equal("16 images are stored already. Save the message without the ones it no longer shows first.", body.GetProperty("error").GetString());
+
+		Assert.Equal(MotdImages.IdOf(MotdImageHeaderTests.Png(3, 10)), await Upload(probe, MotdImageHeaderTests.Png(3, 10)));
+		await using AppDbContext db = probe.Open();
+		Assert.Equal(MotdImages.MaximumStored, await db.ApplicationSettings.CountAsync(s => s.Key.StartsWith(MotdImages.KeyPrefix)));
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task DownloadAnswersTheBytesWithTheTypeAndTheImmutableCacheHeader(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		byte[] jpeg = MotdImageHeaderTests.Jpeg(64, 32);
+		string id = await Upload(probe, jpeg);
+
+		MotdImagesController controller = Controller(probe);
+		FileContentResult file = Assert.IsType<FileContentResult>(await controller.Download(id));
+		Assert.Equal(jpeg, file.FileContents);
+		Assert.Equal("image/jpeg", file.ContentType);
+		Assert.Equal("public, max-age=31536000, immutable", controller.Response.Headers.CacheControl.ToString());
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task DownloadOfAnUnknownOrMalformedIdIs404(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		await Upload(probe, MotdImageHeaderTests.Png(5, 5));
+
+		Assert.Equal(404, Read(await Controller(probe).Download(new string('0', 32))).Status);
+		Assert.Equal(404, Read(await Controller(probe).Download("motd")).Status);
+		Assert.Equal(404, Read(await Controller(probe).Download(MotdImages.IdOf(MotdImageHeaderTests.Png(5, 5)).ToUpperInvariant())).Status);
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task SavingTheMessageDeletesTheImagesItNoLongerShows(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		string kept = await Upload(probe, MotdImageHeaderTests.Png(5, 5));
+		string dropped = await Upload(probe, MotdImageHeaderTests.Png(6, 6));
+		await using AppDbContext db = probe.Open();
+		await Database.Upstream.SetSetting(db, SettingKeys.Motd, "\"x\"", "test");
+
+		await MotdImages.PruneAsync(db, $"Welcome\n[img={kept}]\nText [img={dropped}]");
+
+		Assert.Equal(new[] { MotdImages.KeyOf(kept) }, await db.ApplicationSettings.Where(s => s.Key.StartsWith(MotdImages.KeyPrefix)).Select(s => s.Key).ToArrayAsync());
+		Assert.NotNull(await Database.Upstream.GetSetting(db, SettingKeys.Motd));
+
+		await MotdImages.PruneAsync(db, null);
+		Assert.Empty(await db.ApplicationSettings.Where(s => s.Key.StartsWith(MotdImages.KeyPrefix)).ToArrayAsync());
+		Assert.NotNull(await Database.Upstream.GetSetting(db, SettingKeys.Motd));
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task TheSettingsReadAnswersOnlyTheMessageNotTheImageRows(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		await Upload(probe, MotdImageHeaderTests.Png(5, 5));
+		await using (AppDbContext db = probe.Open())
+		{
+			await Database.Upstream.SetSetting(db, SettingKeys.Motd, "\"Hello\"", "test");
+		}
+
+		(int status, JsonElement body) = Read(await new ApplicationSettingsController(new OneContextFactory(probe)).Get());
+		Assert.Equal(200, status);
+		JsonProperty only = Assert.Single(body.EnumerateObject());
+		Assert.Equal("motd", only.Name);
+		Assert.Equal("Hello", only.Value.GetString());
+	}
+}

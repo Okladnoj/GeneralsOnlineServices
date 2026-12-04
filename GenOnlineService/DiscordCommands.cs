@@ -21,6 +21,7 @@ using Discord.WebSocket;
 using GenOnlineService;
 using GenOnlineService.Api;
 using GenOnlineService.Identity;
+using GenOnlineService.Portal.Client;
 using GenOnlineService.Realtime;
 using GenOnlineService.Rest;
 using Microsoft.EntityFrameworkCore;
@@ -162,4 +163,132 @@ public static class DiscordCommands
 	}
 
 	private static string When(DateTime? utc) => utc == null ? "never" : utc.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC";
+
+	private static string? PortalLink(long userID)
+	{
+		string? issuer = ServiceLocator.Services.GetService<AccountsSettings>()?.Issuer;
+		return String.IsNullOrEmpty(issuer) ? null : issuer.TrimEnd('/') + PortalRoutes.PlayerPage(userID);
+	}
+
+	// The staff routes' own code runs, so every rule, rank check and audit row is the same as on the staff pages
+	public static async Task<string> RunAsync(string name, IReadOnlyCollection<SocketSlashCommandDataOption> command, Database.ModerationActor actor)
+	{
+		IDbContextFactory<AppDbContext> dbFactory = ServiceLocator.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+		Func<string, Task<Failure?>> requirePermission = permission => Task.FromResult<Failure?>(StaffRoles.HasPermission(actor.UserID!.Value, permission) ? null : Result.Forbidden(permission));
+		long target = Option<long>(command, "user_id");
+		string? reason = Option<string>(command, "reason");
+
+		switch (name)
+		{
+			case "stats":
+			{
+				TimeSpan uptime = DateTime.UtcNow.Subtract(Program.g_LastStartTime);
+				return $"Up since {When(Program.g_LastStartTime)} ({uptime.Days}d {uptime.Hours}h {uptime.Minutes}m). "
+					+ $"{GenOnlineService.WebSocketManager.GetNumberOfUsersOnline()} players online, peak {GenOnlineService.WebSocketManager.g_PeakConnectionCount} since the start, "
+					+ $"{ServiceLocator.Services.GetRequiredService<LobbyManager>().GetNumLobbies()} lobbies.";
+			}
+			case "whois":
+			{
+				string lookup = Option<string>(command, "name") ?? String.Empty;
+				SharedUserData? found = GenOnlineService.WebSocketManager.GetSharedDataForUser(lookup);
+				return found != null
+					? $"{Database.DisplayNames.Format(found.m_strDisplayName, found.m_NameTag)} is user {found.m_UserID}."
+					: $"{lookup} is not online, or more than one online player has that name: use Name#tag.";
+			}
+			case "player":
+			{
+				Result<PortalPlayer> read = await GenOnlineService.Rest.StaffPlayerActions.GetAsync(dbFactory, target);
+				if (!read.Ok)
+				{
+					return Explain(read.Code, read.Params, "The lookup");
+				}
+				PortalPlayer player = read.Data!;
+				var text = new StringBuilder($"{player.FullName} (user {player.Id}), {player.State}");
+				text.Append(player.Online ? (player.LobbyId is long lobby ? $", online in lobby {lobby}" : ", online") : ", offline");
+				text.Append($"\nCreated {When(player.CreatedAt)}, last sign-in {When(player.LastSignInAt)}");
+				text.Append(player.Roles.Count > 0 ? $"\nRoles: {String.Join(", ", player.Roles)}" : "\nNo staff role");
+				foreach (PortalSanction sanction in player.Sanctions.Where(s => s.Active))
+				{
+					text.Append($"\nActive {sanction.Type} until {(sanction.ExpiresAt == null ? "lifted" : When(sanction.ExpiresAt))}");
+					if (!String.IsNullOrEmpty(sanction.Reason))
+					{
+						text.Append($": {sanction.Reason}");
+					}
+				}
+				if (PortalLink(player.Id) is string link)
+				{
+					text.Append($"\n{link}");
+				}
+				return text.ToString();
+			}
+			case "kick":
+			case "mute":
+			case "ban":
+			{
+				SanctionType type = name switch { "kick" => SanctionType.Kick, "mute" => SanctionType.Mute, _ => SanctionType.Ban };
+				string? durationText = Option<string>(command, "duration");
+				long? duration = ParseDuration(durationText);
+				if (durationText != null && duration == null)
+				{
+					return Explain(ErrorCodes.InvalidArgument, new { Field = "duration_s" }, "The sanction");
+				}
+
+				var request = new CreateSanctionRequest { Type = type, DurationS = duration, Reason = String.IsNullOrWhiteSpace(reason) ? null : reason.Trim() };
+				Result<CreateSanctionResponse> applied = await SanctionActions.CreateAsync(dbFactory, actor, target, request, requirePermission);
+				if (!applied.Ok)
+				{
+					return Explain(applied.Code, applied.Params, $"The {name}");
+				}
+				return type switch
+				{
+					SanctionType.Kick => $"User {target} is kicked.",
+					SanctionType.Mute => $"User {target} is muted for {durationText}.",
+					_ => duration == null ? $"User {target} is banned permanently." : $"User {target} is banned for {durationText}."
+				};
+			}
+			case "unmute":
+			case "unban":
+			{
+				string type = name == "unmute" ? SanctionTypes.Mute : SanctionTypes.Ban;
+				long? sanctionID;
+				await using (AppDbContext db = await dbFactory.CreateDbContextAsync())
+				{
+					sanctionID = await Database.Moderation.ActiveSanctions(db, type, DateTime.UtcNow)
+						.Where(s => s.UserID == target && s.Source == AuthoritySources.Local)
+						.OrderByDescending(s => s.ID)
+						.Select(s => (long?)s.ID)
+						.FirstOrDefaultAsync();
+				}
+				if (sanctionID == null)
+				{
+					return $"User {target} has no active {type} to lift.";
+				}
+
+				Result<Empty> lifted = await SanctionActions.LiftAsync(dbFactory, actor, sanctionID.Value, reason, requirePermission);
+				return lifted.Ok ? $"The {type} of user {target} is lifted." : Explain(lifted.Code, lifted.Params, $"The {name}");
+			}
+			case "rename":
+			{
+				string newName = Option<string>(command, "name") ?? String.Empty;
+				Result<Empty> renamed = await ServiceLocator.Services.GetRequiredService<GenOnlineService.Names.PlayerNames>().RenameByStaffAsync(actor, target, newName, reason);
+				return renamed.Ok ? $"User {target} is now named {newName}." : Explain(renamed.Code, renamed.Params, "The rename");
+			}
+			case "resetname":
+			{
+				Result<Empty> reset = await ServiceLocator.Services.GetRequiredService<GenOnlineService.Names.PlayerNames>().ResetNameByStaffAsync(actor, target, reason);
+				return reset.Ok ? $"The name of user {target} is reset; they choose a new one at their next sign-in." : Explain(reset.Code, reset.Params, "The name reset");
+			}
+			case "announce":
+			{
+				string? message = Option<string>(command, "message");
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				(int deliveredTo, Failure? failure) = await Announcements.SendAsync(db, actor, message);
+				return failure != null
+					? $"An announcement is 1 to {Announcements.MaximumLength} characters."
+					: $"The announcement reached {deliveredTo} players.";
+			}
+			default:
+				return "Unknown command.";
+		}
+	}
 }

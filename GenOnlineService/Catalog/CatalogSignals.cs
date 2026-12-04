@@ -16,27 +16,96 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using GenOnlineService.Realtime;
+using Microsoft.EntityFrameworkCore;
+using StackExchange.Redis;
 using System.Collections.Concurrent;
+using System.Text.Json;
 
 namespace GenOnlineService.Catalog
 {
 	public static class CatalogResources
 	{
+		public const string Flags = "flags";
 		public const string Playlists = "playlists";
 		public const string Rules = "rules";
 		public const string Motd = "motd";
 		public const string Channels = "channels";
 	}
 
+	public sealed record CatalogChange(string Resource, long Version);
+
 	// The reconcile tick catches Redis messages a copy missed.
 	public static class CatalogSignals
 	{
+		private static readonly ILogger s_log = AppLog.For(typeof(CatalogSignals));
+		private static readonly RedisChannel s_channel = RedisChannel.Literal("realtime.catalog");
+		private static readonly JsonSerializerOptions s_json = RealtimeJson.Create();
 		private static readonly ConcurrentDictionary<string, Func<AppDbContext, Task>> s_reloaders = new(StringComparer.Ordinal);
+
+		private static ISubscriber? s_subscriber;
 
 		public static void Register(string resource, Func<AppDbContext, Task> reload) => s_reloaders[resource] = reload;
 
+		internal static async Task StartAsync(ISubscriber subscriber)
+		{
+			ChannelMessageQueue queue = await subscriber.SubscribeAsync(s_channel);
+			queue.OnMessage(message => HandleAsync(message.Message));
+			Volatile.Write(ref s_subscriber, subscriber);
+		}
+
 		public static async Task ChangedAsync(AppDbContext db, string resource, long version)
 		{
+			await ReloadAsync(db, resource);
+
+			ISubscriber? subscriber = Volatile.Read(ref s_subscriber);
+			if (subscriber == null)
+			{
+				return;
+			}
+			try
+			{
+				await subscriber.PublishAsync(s_channel, JsonSerializer.Serialize(new CatalogChange(resource, version), s_json));
+			}
+			catch (Exception ex)
+			{
+				s_log.LogWarning(ex, "Announcing a {Resource} change to the other copies failed", resource);
+			}
+		}
+
+		public static async Task ReloadAllAsync(AppDbContext db)
+		{
+			foreach (string resource in s_reloaders.Keys)
+			{
+				await ReloadAsync(db, resource);
+			}
+		}
+
+		private static async Task ReloadAsync(AppDbContext db, string resource)
+		{
+			if (s_reloaders.TryGetValue(resource, out Func<AppDbContext, Task>? reload))
+			{
+				await reload(db);
+			}
+		}
+
+		private static async Task HandleAsync(RedisValue payload)
+		{
+			try
+			{
+				CatalogChange? change = JsonSerializer.Deserialize<CatalogChange>(payload.ToString(), s_json);
+				if (change == null || ServiceLocator.Services == null)
+				{
+					return;
+				}
+				IDbContextFactory<AppDbContext> factory = ServiceLocator.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+				await using AppDbContext db = await factory.CreateDbContextAsync();
+				await ReloadAsync(db, change.Resource);
+			}
+			catch (Exception ex)
+			{
+				s_log.LogError(ex, "Reloading a catalog change from another copy failed");
+			}
 		}
 	}
 }

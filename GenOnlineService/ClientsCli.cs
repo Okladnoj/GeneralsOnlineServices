@@ -39,14 +39,17 @@ namespace GenOnlineService
 			+ "      [--min-version <yyyy.mm.patch>|none] [--builds <exe_crc:ini_crc,...>|none] [--third-party true|false] [--enabled true|false]\n"
 			+ "      [--rotate-secret true] [--partner <service account name>|none] [--reason <text>]\n"
 			+ "  GenOnlineService clients disable <client_id> [--reason <text>]\n"
-			+ "A confidential client's secret is printed once by add and by --rotate-secret.";
+			+ "A confidential client's secret is printed once by add and by --rotate-secret.\n"
+			+ "add takes a prepared secret from " + SecretVariable + " instead and then prints none.";
+
+		public const string SecretVariable = "GENONLINE_CLIENT_SECRET";
 
 		private static readonly string[] s_options =
 		{
 			"--kind", "--name", "--redirect-uris", "--game", "--type", "--third-party", "--scopes", "--min-version", "--builds", "--enabled", "--rotate-secret", "--partner", "--reason"
 		};
 
-		private sealed class CliException : Exception
+		internal sealed class CliException : Exception
 		{
 			public CliException(string message) : base(message) { }
 		}
@@ -285,7 +288,8 @@ namespace GenOnlineService
 			}
 
 			OpenIddictApplicationDescriptor descriptor = ClientRegistry.Descriptor(clientID, name, bConfidential, bFirstParty, true, redirectUris, scopes);
-			string? secret = bConfidential ? ClientRegistry.NewSecret() : null;
+			string? prepared = PreparedSecret(Environment.GetEnvironmentVariable(SecretVariable), bConfidential);
+			string? secret = bConfidential ? prepared ?? ClientRegistry.NewSecret() : null;
 			descriptor.ClientSecret = secret;
 
 			DateTime now = DateTime.UtcNow;
@@ -308,12 +312,30 @@ namespace GenOnlineService
 			}
 
 			Console.WriteLine($"Added client {clientID} ({row.ID}).");
-			if (secret != null)
+			if (secret != null && prepared == null)
 			{
 				Console.WriteLine($"Client secret (shown once): {secret}");
 			}
 
 			return 0;
+		}
+
+		// A prepared secret is as strong as a generated one, 32 random bytes in base64url
+		internal static string? PreparedSecret(string? value, bool bConfidential)
+		{
+			if (String.IsNullOrEmpty(value))
+			{
+				return null;
+			}
+			if (!bConfidential)
+			{
+				throw new CliException($"{SecretVariable} is set, but a public client has no secret.");
+			}
+			if (value.Length < 43 || !value.All(c => Char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_'))
+			{
+				throw new CliException($"{SecretVariable} must be at least 43 base64url characters.");
+			}
+			return value;
 		}
 
 		private static async Task<int> Update(AppDbContext db, IOpenIddictApplicationManager applications, string clientID, Dictionary<string, string> options, string action = "client_update")

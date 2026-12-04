@@ -16,6 +16,8 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace GenOnlineService.TextRules
 {
@@ -30,6 +32,16 @@ namespace GenOnlineService.TextRules
 		public static bool IsKnown(string? kind) => kind != null && All.Contains(kind, StringComparer.Ordinal);
 	}
 
+	public static class TextLanguages
+	{
+		public const string English = "en";
+		public const string Arabic = "ar";
+		public const string German = "de";
+		public const string Russian = "ru";
+
+		public static readonly IReadOnlyList<string> All = [English, Arabic, German, Russian];
+	}
+
 	public static class TextCategories
 	{
 		public const string Slur = "slur";
@@ -41,6 +53,8 @@ namespace GenOnlineService.TextRules
 
 		public const string Reserved = "reserved";
 
+		public static readonly IReadOnlyList<string> All = [Slur, Sexual, Profanity, Insult, Impersonation, Reserved];
+
 		// Name only categories: they count apart from the block and flag counts the rules read
 		public static bool IsNameOnly(string category) => category is Impersonation or Reserved;
 	}
@@ -50,22 +64,39 @@ namespace GenOnlineService.TextRules
 	{
 		public const string Extreme = "extreme";
 		public const string Standard = "standard";
+		public const string Strict = "strict";
+
+		public static readonly IReadOnlyList<string> All = [Extreme, Standard, Strict];
 
 		public static int Rank(string level) => level == Extreme ? 0 : level == Standard ? 1 : 2;
+
+		public static string? OfCategory(string category) => category switch
+		{
+			TextCategories.Slur => Extreme,
+			TextCategories.Sexual or TextCategories.Insult => Standard,
+			TextCategories.Profanity => Strict,
+			_ => null
+		};
 	}
 
 	public static class TextSeverities
 	{
 		public const string Block = "block";
 		public const string Flag = "flag";
+
+		public static readonly IReadOnlyList<string> All = [Block, Flag];
 	}
 
 	public static class TextMatchModes
 	{
 		public const string Word = "word";
 
+		public const string Anywhere = "anywhere";
+
 		// Lower-cased text contains the lower-cased word, no other folding
 		public const string Literal = "literal";
+
+		public static readonly IReadOnlyList<string> All = [Word, Anywhere, Literal];
 	}
 
 	// Block refuses the text, flag accepts it and tells the automated rules, and a chat flag also puts the words on the filter list
@@ -80,8 +111,76 @@ namespace GenOnlineService.TextRules
 		public static int Strength(string outcome) => outcome == Block ? 2 : outcome == Flag ? 1 : 0;
 	}
 
+	public class TextRuleTerm
+	{
+		public const int TermMaxLength = 64;
+
+		public Int64 ID { get; set; }
+		public string Term { get; set; } = String.Empty;
+		public string Language { get; set; } = TextLanguages.English;
+		public string Category { get; set; } = TextCategories.Profanity;
+		public string Severity { get; set; } = TextSeverities.Block;
+		public string Match { get; set; } = TextMatchModes.Word;
+
+		// Null for the name only categories
+		public string? Level { get; set; }
+
+		public string Source { get; set; } = TextRuleSources.Staff;
+		public string UpdatedBy { get; set; } = String.Empty;
+		public DateTime UpdatedAt { get; set; } = DateTime.UnixEpoch;
+	}
+
+	public class TextRuleException
+	{
+		public Int64 ID { get; set; }
+		public string Term { get; set; } = String.Empty;
+		public string Language { get; set; } = TextLanguages.English;
+		public string Source { get; set; } = TextRuleSources.Staff;
+		public string UpdatedBy { get; set; } = String.Empty;
+		public DateTime UpdatedAt { get; set; } = DateTime.UnixEpoch;
+	}
+
 	public static class TextRuleSources
 	{
+		public const string Seed = "seed";
+		public const string Reserved = "reserved";
 		public const string Staff = "staff";
+		public const string Ldnoobw = "ldnoobw";
+	}
+
+	public class TextRuleTermConfiguration : IEntityTypeConfiguration<TextRuleTerm>
+	{
+		public void Configure(EntityTypeBuilder<TextRuleTerm> builder)
+		{
+			builder.ToTable("text_rule_terms");
+			builder.HasKey(e => e.ID);
+			builder.Property(e => e.ID).HasColumnName("id");
+			builder.Property(e => e.Term).HasColumnName("term").HasMaxLength(TextRuleTerm.TermMaxLength);
+			builder.Property(e => e.Language).HasColumnName("language").HasMaxLength(8);
+			builder.Property(e => e.Category).HasColumnName("category").HasMaxLength(32);
+			builder.Property(e => e.Severity).HasColumnName("severity").HasMaxLength(16);
+			builder.Property(e => e.Match).HasColumnName("match_mode").HasMaxLength(16);
+			builder.Property(e => e.Level).HasColumnName("level").HasMaxLength(16);
+			builder.Property(e => e.Source).HasColumnName("source").HasMaxLength(16);
+			builder.Property(e => e.UpdatedBy).HasColumnName("updated_by").HasMaxLength(64);
+			builder.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+			builder.HasIndex(e => new { e.Language, e.Term }).IsUnique().HasDatabaseName("ux_text_rule_terms_language_term");
+		}
+	}
+
+	public class TextRuleExceptionConfiguration : IEntityTypeConfiguration<TextRuleException>
+	{
+		public void Configure(EntityTypeBuilder<TextRuleException> builder)
+		{
+			builder.ToTable("text_rule_exceptions");
+			builder.HasKey(e => e.ID);
+			builder.Property(e => e.ID).HasColumnName("id");
+			builder.Property(e => e.Term).HasColumnName("term").HasMaxLength(TextRuleTerm.TermMaxLength);
+			builder.Property(e => e.Language).HasColumnName("language").HasMaxLength(8);
+			builder.Property(e => e.Source).HasColumnName("source").HasMaxLength(16);
+			builder.Property(e => e.UpdatedBy).HasColumnName("updated_by").HasMaxLength(64);
+			builder.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+			builder.HasIndex(e => new { e.Language, e.Term }).IsUnique().HasDatabaseName("ux_text_rule_exceptions_language_term");
+		}
 	}
 }

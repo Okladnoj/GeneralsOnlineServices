@@ -786,6 +786,11 @@ namespace GenOnlineService
 			return policyBuilder.Build();
 		}
 
+		internal static string SentryEnvironmentFor(string? configured, ServiceEnvironment environment)
+		{
+			return string.IsNullOrWhiteSpace(configured) ? environment.Name : configured;
+		}
+
 		private static bool TryConfigureForwardedHeaders(IServiceCollection services, IConfiguration configuration)
 		{
 			string[] trustedProxyValues = (configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>())
@@ -987,6 +992,16 @@ namespace GenOnlineService
 				return;
 			}
 
+			if (args.Length > 0 && args[0].Equals("mail", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await GenOnlineService.Mail.MailCli.Run(args);
+				return;
+			}
+
+#if !DEBUG
+			AppDomain.CurrentDomain.UnhandledException += GlobalExceptionHandler;
+#endif
+
 			// Configure thread pool for better performance under load
 			ThreadPool.SetMinThreads(200, 200);
 
@@ -1057,6 +1072,12 @@ namespace GenOnlineService
 			// display name tags derive from this secret; outside Development a missing one stops the service here
 			Names.NameTags.Configure(builder.Configuration, builder.Environment);
 
+			// the deploy environment's name; outside Development a missing or malformed one stops the service here
+			ServiceEnvironment serviceEnvironment = ServiceEnvironment.Configure(builder.Configuration, builder.Environment);
+			builder.Services.AddSingleton(serviceEnvironment);
+
+			GenOnlineService.Investigation.GeoIpFiles.Configure(builder.Configuration);
+
 			// Process the original client IP, request scheme, and host only when
 			// one or more trusted reverse proxies are configured.
 			bool useForwardedHeaders = TryConfigureForwardedHeaders(builder.Services, builder.Configuration);
@@ -1083,6 +1104,8 @@ namespace GenOnlineService
 			{
 				throw new Exception("sentry_dsn missing in config");
 			}
+
+			sentry_env = SentryEnvironmentFor(sentry_env, serviceEnvironment);
 
 			string buildVersion = GenOnlineService.Rest.Compatibility.ServiceVersion;
 
@@ -1189,8 +1212,21 @@ namespace GenOnlineService
 
 			builder.Services.AddSingleton<GenOnlineService.Names.PlayerNames>();
 
+			builder.Services.AddSingleton<GenOnlineService.Investigation.IAddressDirectory>(_ => GenOnlineService.Investigation.MaxMindAddressDirectory.Default);
+			builder.Services.AddSingleton(_ => GenOnlineService.Investigation.OuiRegistry.Default);
+
+			// bearer tokens everywhere, and the sign-in cookie on the /api/v1 routes the staff pages call, where accounts run
+			GenOnlineService.Api.ApiAuthentication.AddApiAuthentication(builder.Services, signInCookie: accountsSettings.Enabled);
+
+			GenOnlineService.Mail.MailSetup.AddMail(builder.Services, builder.Configuration);
+
 			builder.Services.AddGenOnlineDataProtection(builder.Configuration, builder.Environment.IsDevelopment());
 			builder.Services.AddGenOnlineIdentity(accountsSettings, builder.Environment.IsDevelopment());
+
+			if (accountsSettings.Enabled)
+			{
+				GenOnlineService.Portal.PortalSetup.AddPortal(builder.Services);
+			}
 
 			builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider, PermissionPolicyProvider>();
 			builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, PermissionHandler>();
@@ -1236,6 +1272,7 @@ namespace GenOnlineService
 			{
 				options.InvalidModelStateResponseFactory = GenOnlineService.Rest.RestSetup.InvalidModelState;
 			});
+			GenOnlineService.OpenApi.ApiDocs.AddApiDocs(builder.Services, builder.Configuration);
 
 			ReloadingPemCertificateProvider? certificateProvider = null;
 
@@ -1448,11 +1485,16 @@ namespace GenOnlineService
 				app.Logger.LogWarning("Created the device HMAC key at {DeviceKeyPath}. Back it up with the database: without it stored device values can never be matched again.", deviceKeyPath);
 			}
 
+			// Loaded now rather than on the first staff page, so a missing file shows in the startup log
+			GenOnlineService.Investigation.MaxMindAddressDirectory addressDirectory = GenOnlineService.Investigation.MaxMindAddressDirectory.Default;
+			app.Logger.LogInformation("Staff enrichment: GeoIP city {HasCity}, GeoIP ASN {HasAsn}, {OuiBlocks} OUI blocks", addressDirectory.HasCity, addressDirectory.HasAsn, GenOnlineService.Investigation.OuiRegistry.Default.Count);
+
 			IConfigurationSection evasion = builder.Configuration.GetSection("Evasion");
 
 			IConfigurationSection automatedRules = builder.Configuration.GetSection("AutomatedRules");
 			GenOnlineService.Rules.RuleRunner.DuplicateWindow = TimeSpan.FromSeconds(automatedRules.GetValue("duplicate_window_s", 600));
 			GenOnlineService.Rules.RuleRunner.BreakerLimitPerHour = automatedRules.GetValue("breaker_actions_per_hour", 20);
+			GenOnlineService.Rules.RuleRunner.Configure(new GenOnlineService.Rules.RuleEnvironment(app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>(), addressDirectory, GenOnlineService.Investigation.OuiRegistry.Default));
 
 			if (useForwardedHeaders)
 			{
@@ -1506,6 +1548,7 @@ namespace GenOnlineService
 			GenOnlineService.Failover.RealtimeFailover.UseRealtimeStandbyGate(app);
 			app.UseRealtimeQueryToken();
 			app.UseAuthentication();
+			GenOnlineService.Api.ApiAuthentication.UseSignInCookieRules(app);
 			app.UseRealtimeRegistrationGate();
 			bool bTrustedProxiesConfigured = (builder.Configuration.GetSection("TrustedProxies").Get<string[]>() ?? Array.Empty<string>()).Any(v => !string.IsNullOrWhiteSpace(v));
 			app.Use((context, next) =>
@@ -1516,7 +1559,18 @@ namespace GenOnlineService
 
 			app.UseAuthorization();
 
+			if (accountsSettings.Enabled)
+			{
+				GenOnlineService.Portal.PortalSetup.UsePortal(app);
+			}
+
 			app.MapControllers();
+			GenOnlineService.OpenApi.ApiDocs.MapApiDocs(app, builder.Configuration);
+			if (accountsSettings.Enabled)
+			{
+				app.MapStaticAssets();
+				GenOnlineService.Portal.PortalSetup.MapPortal(app);
+			}
 			app.MapHub<GenOnlineService.Realtime.RealtimeHub>(GenOnlineService.Realtime.RealtimeHub.Path, options =>
 			{
 				options.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets;
@@ -1697,10 +1751,105 @@ namespace GenOnlineService
 				});
 			}
 
+			{
+				GenOnlineService.Service.SelfRestartingTimer.Start(5000, stopping, app.Logger, "Access control reload timer failed", async () =>
+				{
+					await RunObservedBackgroundJobAsync("access_control_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await AccessControl.Reload(db);
+					}, stopping);
+
+					await RunObservedBackgroundJobAsync("client_registry_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await ClientRegistry.Reload(db);
+					}, stopping);
+
+					// a separate job, so a failed ban reconcile never keeps a revoked role in place
+					await RunObservedBackgroundJobAsync("staff_roles_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await StaffRoles.Reload(db);
+					}, stopping);
+
+					// clan tags show on every member, and a clan invite past its week is told to its player
+					await RunObservedBackgroundJobAsync("clan_state_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await GenOnlineService.Realtime.ClanDirectory.Reload(db);
+						await GenOnlineService.Realtime.ClanActions.ExpireInvitesAsync(factory);
+					}, stopping);
+
+					await RunObservedBackgroundJobAsync("catalog_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await GenOnlineService.Catalog.CatalogSignals.ReloadAllAsync(db);
+					}, stopping);
+
+					await RunObservedBackgroundJobAsync("api_tokens_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await ApiTokenCache.Reload(db);
+						await ApiTokenCache.FlushLastUsed(db);
+						await ApiTokenCache.Housekeeping(db, ApiTokenSettings.Read(builder.Configuration));
+					}, stopping);
+
+					await RunObservedBackgroundJobAsync("text_rules_reload", app.Logger, async () =>
+					{
+						using var scope = app.Services.CreateScope();
+						var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+						await using var db = await factory.CreateDbContextAsync();
+						await GenOnlineService.TextRules.TextChecks.ReloadAsync(db);
+					}, stopping);
+
+					await RunObservedBackgroundJobAsync("oauth_prune", app.Logger, () => OAuthMaintenance.PruneDaily(app.Services), stopping);
+				});
+			}
+
 			AppDomain.CurrentDomain.ProcessExit += (_, _) =>
 			{
 				app.Logger.LogInformation("Exit requested");
 			};
+
+			using (var scope = app.Services.CreateScope())
+			{
+				var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+				await using var db = await factory.CreateDbContextAsync();
+
+				await Database.FactionStats.Refresh(db, DateTime.UtcNow);
+
+				// seeds user state and bans before any token is validated
+				await AccessControl.Reload(db);
+				await AccessControl.SweepBlockedUsers(factory);
+				await Database.StoredRoles.EnsureSeedAsync(db, DateTime.UtcNow);
+				await StaffRoles.Reload(db);
+				await GenOnlineService.Realtime.ClanDirectory.Reload(db);
+				await ApiTokenCache.Reload(db);
+				await ClientRegistry.Reload(db);
+
+				await GenOnlineService.TextRules.TextChecks.SeedAsync(db);
+				await GenOnlineService.TextRules.TextChecks.ReloadAsync(db);
+
+				GenOnlineService.Catalog.CatalogSignals.Register(GenOnlineService.Catalog.CatalogResources.Flags, GenOnlineService.Flags.FlagCatalog.Reload);
+
+				GenOnlineService.Catalog.CatalogSignals.Register(GenOnlineService.Catalog.CatalogResources.Rules, GenOnlineService.Rules.RuleEngine.ReloadAsync);
+				await GenOnlineService.Flags.FlagSeed.EnsureAsync(db);
+				await GenOnlineService.Catalog.CatalogStartup.RunAsync(db);
+				await GenOnlineService.Catalog.CatalogSignals.ReloadAllAsync(db);
+			}
 
 			if (accountsSettings.Enabled)
 			{

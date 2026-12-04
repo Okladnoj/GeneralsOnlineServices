@@ -101,11 +101,84 @@ namespace GenOnlineService
 		{
 			// taken before the block lists load, see the reload below
 			long blockSequence = RealtimeBlocks.Sequence;
+			(string Name, int Tag) name = await Database.DisplayNames.Get(_db, ownerID) ?? (String.Empty, 0);
+			string strDisplayName = name.Name;
 			// strCountry may be the lobby fallback; the record holds only a country GeoIP knows
 			long? sessionEventID = await Database.Users.UpdateLastLoginData(_db, ownerID, ipAddr, client_id, Realtime.GeoLocation.KnownCountry(ipAddr), bIsReconnect, sessionType, authorizationID);
 
 			// if we have cache data, that means its a reconnect, noraml connections go through login flows which reset cache data
 			UserSession? userCacheData = WebSocketManager.GetSessionFromUser(ownerID, sessionType);
+			if (bIsReconnect)
+			{
+				// this is a reconnect, re-use cache
+				s_log.LogDebug("WebSocket reconnect for user {UserId} ({SessionType})", ownerID, sessionType);
+
+				// if its a reconnect, and we dont have cache OR shared data, its probably a server restart, so return null
+				if (userCacheData == null)
+				{
+					return null;
+				}
+				else
+				{
+					// depending on what our ref count was, we MAY need to recreate our shared data
+					if (m_dictSharedUserData.TryGetValue(ownerID, out SharedUserData? sharedData))
+					{
+						// nothing to do here for shared user data, since the session was abandoned but not fully destroyed, it should still have user data
+					}
+					else
+					{
+						// get and cache social container
+						UserSocialContainer socialContainer = new();
+						socialContainer.Friends = await Database.Social.GetFriends(_db, ownerID);
+						socialContainer.PendingRequests = await Database.Social.GetPendingFriendsRequests(_db, ownerID);
+						socialContainer.Blocked = await Database.Social.GetBlocked(_db, ownerID);
+
+						// get stats
+						PlayerStats GameStats = await Database.UserStats.GetPlayerStats(_db, ownerID, ClientGames.ZeroHour);
+
+						m_dictSharedUserData[ownerID] = new SharedUserData(ownerID, socialContainer, strDisplayName, name.Tag, GameStats);
+					}
+
+					// clear abandoned flag
+					userCacheData.MarkNotAbandoned();
+
+					// NOTE: We intentionally do NOT call ClearPlayerIngameAbandon on reconnect.
+					// RecordPlayerIngameAbandon only stores the FIRST disconnect time. Clearing
+					// it here was the root cause of the wrong-winner ELO bug:
+					//   A kills game → RecordPlayerIngameAbandon(A) set
+					//   A relaunches and reconnects → ClearPlayerIngameAbandon(A) wipes the record
+					//   Fallback uses TimeMemberLeft[A] (set much later) > IngameAbandon[B]
+					//   → A incorrectly wins
+				}
+			}
+			else
+			{
+				s_log.LogDebug("WebSocket connect for user {UserId} ({SessionType})", ownerID, sessionType);
+
+				// get and cache social container
+				UserSocialContainer socialContainer = new();
+				socialContainer.Friends = await Database.Social.GetFriends(_db, ownerID);
+				socialContainer.PendingRequests = await Database.Social.GetPendingFriendsRequests(_db, ownerID);
+				socialContainer.Blocked = await Database.Social.GetBlocked(_db, ownerID);
+
+				// get stats
+				PlayerStats GameStats = await Database.UserStats.GetPlayerStats(_db, ownerID, ClientGames.ZeroHour);
+
+				userCacheData = new UserSession(ownerID, sessionType, client_id, strContinent, strCountry, dLatitude, dLongitude);
+				m_dictUserSessions[sessionType][ownerID] = userCacheData;
+				
+				// TODO_EFCORE: check reconnect again, reconnect shouldnt increment ref count (nothing is done above)
+				// create or increment shared data
+				if (m_dictSharedUserData.TryGetValue(ownerID, out SharedUserData? sharedData))
+				{
+					// increment
+					sharedData.IncrementRefCount();
+				}
+				else
+				{
+					m_dictSharedUserData[ownerID] = new SharedUserData(ownerID, socialContainer, strDisplayName, name.Tag, GameStats);
+				}
+			}
 
 			// a block change that arrived while the lists loaded found no cache to update, so the list is read again
 			if (RealtimeBlocks.Sequence != blockSequence)
@@ -119,6 +192,13 @@ namespace GenOnlineService
 			if (!bIsReconnect || userCacheData.SessionEventID == null)
 			{
 				userCacheData.SessionEventID = sessionEventID;
+			}
+
+			// a connection of the same user and session type replaces the previous one, which is told why
+			if (m_dictWebsockets[sessionType].TryRemove(ownerID, out RealtimeConnection? supersededSess) && supersededSess != null)
+			{
+				s_log.LogDebug("Closing superseded connection for {UserId} ({DisplayName})", ownerID, strDisplayName);
+				await supersededSess.CloseAsync(CloseCodes.SessionSuperseded, allowReconnect: false);
 			}
 
 			RealtimeConnection newSess = new RealtimeConnection(transport, sessionType, ownerID, userCacheData);

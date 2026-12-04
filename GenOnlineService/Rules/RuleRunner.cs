@@ -223,6 +223,29 @@ namespace GenOnlineService.Rules
 			RuleNode? Pick(string kind) => result.Actions.FirstOrDefault(a => a.Action == kind);
 
 			bool banned = await Database.Moderation.GetActivePlayBan(db, ev.UserID) != null;
+			if (Pick(RuleActionKinds.Ban) is RuleNode ban && !banned)
+			{
+				if (await ApplyAsync(environment, rule, ev, SanctionType.Ban, ban))
+				{
+					taken.Add(RuleActionKinds.Ban);
+				}
+				// another evaluation may have banned the player meanwhile, so no kick follows either way
+				banned = true;
+			}
+			if (Pick(RuleActionKinds.Mute) is RuleNode mute && await Database.Moderation.GetActiveMute(db, ev.UserID) == null)
+			{
+				if (await ApplyAsync(environment, rule, ev, SanctionType.Mute, mute))
+				{
+					taken.Add(RuleActionKinds.Mute);
+				}
+			}
+			if (Pick(RuleActionKinds.Kick) is RuleNode kick && !banned)
+			{
+				if (await ApplyAsync(environment, rule, ev, SanctionType.Kick, kick))
+				{
+					taken.Add(RuleActionKinds.Kick);
+				}
+			}
 
 			bool flagged = Pick(RuleActionKinds.Flag) != null;
 			if (flagged)
@@ -232,6 +255,16 @@ namespace GenOnlineService.Rules
 			}
 			match.Actions = taken.Count == 0 ? null : String.Join(',', taken);
 			match.Outcome = taken.Any(a => a != RuleActionKinds.Flag) ? RuleOutcomes.Enforced : flagged ? RuleOutcomes.Flagged : RuleOutcomes.NothingToDo;
+		}
+
+		private static async Task<bool> ApplyAsync(RuleEnvironment environment, CompiledRule rule, RuleEvent ev, SanctionType type, RuleNode action)
+		{
+			Result<CreateSanctionResponse> applied = await SanctionActions.ApplyAsync(environment.Factory, rule.Actor, ev.UserID, type, action.DurationS, action.Reason);
+			if (!applied.Ok && applied.Code != ErrorCodes.ModerationTargetOffline && applied.Code != GenOnlineService.Rest.RestCodes.Conflict)
+			{
+				s_log.LogWarning("Automated rule {RuleId} could not {Action} user {UserId}: {Code}", rule.RuleID, action.Action, ev.UserID, applied.Code);
+			}
+			return applied.Ok;
 		}
 
 		private static async Task<AutomatedRuleMatch> SaveAsync(AppDbContext db, AutomatedRuleMatch match)

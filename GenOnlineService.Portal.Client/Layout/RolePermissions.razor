@@ -1,0 +1,67 @@
+<div class="bb:space-y-4" data-testid="role-permissions">
+    @foreach ((string area, IReadOnlyList<PortalPermissionEntry> entries) in PortalRoleText.ByArea(Permissions))
+    {
+        <div class="bb:space-y-2">
+            <p class="bb:text-xs bb:uppercase bb:tracking-wide bb:text-muted-foreground">@area</p>
+            <div class="go-permission-grid">
+            @foreach (PortalPermissionEntry entry in entries)
+            {
+                bool kept = Protected.Contains(entry.Name);
+                bool locked = ReadOnly || !entry.Held || kept;
+                <div class="bb:flex bb:items-center bb:gap-2">
+                    <BbSwitch Id="@($"{IdPrefix}-{entry.Name}")" Checked="@(kept || Chosen.Contains(entry.Name))" CheckedChanged="@((bool on) => Set(entry.Name, on))" Disabled="@locked" />
+                    <div class="bb:min-w-0">
+                        <BbLabel For="@($"{IdPrefix}-{entry.Name}")" title="@entry.Name">@entry.Label</BbLabel>
+                        <p class="bb:text-xs bb:text-muted-foreground">
+                            @entry.Description
+                            @if (kept)
+                            {
+                                <span> Always on, so roles can still be managed.</span>
+                            }
+                            else if (!ReadOnly && !entry.Held)
+                            {
+                                <span> You do not hold this permission.</span>
+                            }
+                        </p>
+                    </div>
+                </div>
+            }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<PortalPermissionEntry> Permissions { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public HashSet<string> Chosen { get; set; } = new(StringComparer.Ordinal);
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    // permissions the role always keeps, shown on and locked
+    [Parameter]
+    public IReadOnlyCollection<string> Protected { get; set; } = [];
+
+    // keeps switch ids apart when two lists share a page
+    [Parameter]
+    public string IdPrefix { get; set; } = "permission";
+
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    private async Task Set(string name, bool on)
+    {
+        if (on)
+        {
+            Chosen.Add(name);
+        }
+        else
+        {
+            Chosen.Remove(name);
+        }
+        await Changed.InvokeAsync();
+    }
+}

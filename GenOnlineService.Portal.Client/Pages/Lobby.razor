@@ -1,0 +1,181 @@
+@* Reports outlive the lobby by 30 days; the host audits each read *@
+@page "/admin/live/{Id:long}"
+@page "/admin/lobbies/{Id:long}"
+@implements IDisposable
+@inject PortalApi Api
+
+<PageTitle>Lobby @Id · Generals Online</PageTitle>
+
+<PageHeader Description="@(!m_loaded ? "Loading…" : m_lobby != null ? "Open on this copy now, updated every 10 seconds." : "Closed, or open on another copy. The connection reports stay 30 days.")">
+    <Title>@(m_lobby?.Name ?? $"Lobby {Id}")</Title>
+    <Actions>
+        @if (m_lobby?.MatchId is long match)
+        {
+            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Href="@PortalRoutes.MatchPage(match)" data-testid="lobby-match">
+                <LucideIcon Name="swords" Class="bb:h-4 bb:w-4" />
+                Match @match
+            </BbButton>
+        }
+        @if (Api.Session!.Can(PortalPermissions.ChatLogs))
+        {
+            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Href="@PortalRoutes.ChatLogsOf("lobby:" + Id)" data-testid="lobby-chat-log">
+                <LucideIcon Name="messages-square" Class="bb:h-4 bb:w-4" />
+                Chat log
+            </BbButton>
+        }
+        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Href="@PortalRoutes.LivePage">
+            <LucideIcon Name="activity" Class="bb:h-4 bb:w-4" />
+            All lobbies
+        </BbButton>
+    </Actions>
+    <Below>
+        @if (m_lobby is PortalLobby open)
+        {
+            <div class="go-cell-badges">
+                <BbBadge Variant="BadgeVariant.Outline">@PortalText.LobbyState(open.State)</BbBadge>
+                <BbBadge Variant="BadgeVariant.Outline">@(open.Type == "quick_match" ? "quick match" : "custom")</BbBadge>
+                <BbBadge Variant="BadgeVariant.Outline">@open.Map.Name</BbBadge>
+                @if (open.Visibility == "friends")
+                {
+                    <BbBadge Variant="BadgeVariant.Outline">friends</BbBadge>
+                }
+                @if (open.HasPassword)
+                {
+                    <BbBadge Variant="BadgeVariant.Outline">password</BbBadge>
+                }
+            </div>
+        }
+    </Below>
+</PageHeader>
+
+@if (m_error != null)
+{
+    <BbAlert Variant="AlertVariant.Danger" Class="bb:mb-4">
+        <Icon>
+            <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+        </Icon>
+        <ChildContent>
+            <BbAlertTitle>The lobby could not load</BbAlertTitle>
+            <BbAlertDescription>@PortalText.Error(m_error)</BbAlertDescription>
+        </ChildContent>
+    </BbAlert>
+}
+
+<div class="bb:space-y-4">
+    @if (m_lobby is PortalLobby lobby)
+    {
+        <BbCard>
+            <BbCardHeader>
+                <BbCardTitle As="h2">Members</BbCardTitle>
+                <BbCardDescription>The players seated in the lobby now.</BbCardDescription>
+            </BbCardHeader>
+            <BbCardContent>
+                <div class="go-list" data-testid="lobby-members">
+                    @foreach (PortalSlot slot in lobby.Players)
+                    {
+                        <a href="@PortalRoutes.PlayerPage(slot.Member!.Id)" class="go-list-item">
+                            <LucideIcon Name="@(slot.Member.Id == lobby.HostId ? "crown" : "user")" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                            <span class="bb:flex-1 bb:text-sm">@slot.Member.FullName</span>
+                            <BbBadge Variant="@(slot.Ready ? BadgeVariant.Soft : BadgeVariant.Outline)">@(slot.Ready ? "ready" : "not ready")</BbBadge>
+                        </a>
+                    }
+                </div>
+            </BbCardContent>
+        </BbCard>
+    }
+
+    @if (m_loaded)
+    {
+        <BbCard>
+            <BbCollapsible Open="@m_reportsOpen" OpenChanged="@((bool open) => m_reportsOpen = open)">
+                <BbCardHeader>
+                    <div class="bb:flex bb:items-center bb:justify-between bb:gap-2">
+                        <BbCardTitle As="h2">Connection reports</BbCardTitle>
+                        @if (m_lobby != null)
+                        {
+                            <BbCollapsibleTrigger>
+                                <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" data-testid="lobby-reports-toggle">
+                                    <LucideIcon Name="@(m_reportsOpen ? "chevron-up" : "chevron-down")" Class="bb:h-4 bb:w-4" />
+                                    @(m_reportsOpen ? "Hide" : "Show")
+                                </BbButton>
+                            </BbCollapsibleTrigger>
+                        }
+                    </div>
+                    <BbCardDescription>Each connection attempt one member made to another, grouped by pair.</BbCardDescription>
+                </BbCardHeader>
+                <BbCollapsibleContent>
+                    <BbCardContent>
+                        <ConnectionReportTable @key="Id" Load="@((start, count, token) => Api.GetLobbyConnectionsAsync(Id, start, count, token))" EmptyText="No member of this lobby reported a connection attempt in the last 30 days." />
+                    </BbCardContent>
+                </BbCollapsibleContent>
+            </BbCollapsible>
+        </BbCard>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public long Id { get; set; }
+
+    [CascadingParameter]
+    public PortalLayout? Shell { get; set; }
+
+    private PortalLobby? m_lobby;
+    private string? m_error;
+    private bool m_loaded;
+    private bool m_loading;
+    private bool m_reportsOpen;
+    private readonly CancellationTokenSource m_stop = new();
+
+    protected override void OnInitialized() => _ = PollAsync();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        m_lobby = null;
+        m_loaded = false;
+        await LoadAsync();
+        m_loaded = true;
+        m_reportsOpen = m_lobby == null;
+        Shell?.SetCrumb(m_lobby?.Name);
+    }
+
+    private async Task LoadAsync()
+    {
+        m_loading = true;
+        long id = Id;
+        PortalAnswer<PortalLobbyList> lobbies = await Api.GetLobbiesAsync(m_stop.Token);
+        m_loading = false;
+        if (id != Id)
+        {
+            return;
+        }
+        m_error = lobbies.Ok ? null : lobbies.Error;
+        if (lobbies.Ok)
+        {
+            m_lobby = lobbies.Value?.Lobbies.FirstOrDefault(l => l.Id == Id);
+        }
+    }
+
+    // A closed lobby never opens again, so the timer only reloads while the lobby is open
+    private async Task PollAsync()
+    {
+        using PeriodicTimer timer = new(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(m_stop.Token))
+            {
+                if (m_loaded && !m_loading && m_lobby != null)
+                {
+                    await LoadAsync();
+                    m_reportsOpen |= m_lobby == null;
+                    StateHasChanged();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public void Dispose() => m_stop.Cancel();
+}

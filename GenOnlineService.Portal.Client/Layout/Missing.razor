@@ -1,0 +1,7 @@
+@* A value that is not there reads as a muted sentence such as "No standby copy", or as a dash, never as "none" *@
+<span class="go-muted">@(String.IsNullOrEmpty(Text) ? "—" : Text)</span>
+
+@code {
+    [Parameter]
+    public string? Text { get; set; }
+}

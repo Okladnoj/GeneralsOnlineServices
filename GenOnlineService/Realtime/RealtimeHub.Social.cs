@@ -24,6 +24,12 @@ namespace GenOnlineService.Realtime
 		private partial async Task SendFriendsSnapshotAsync(UserSession session)
 		{
 			SocialLists lists;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				lists = await SocialActions.ListsAsync(db, session.m_UserID);
+			}
+
+			await Clients.Caller.Friends(new FriendsEvent { Friends = lists.Friends, Incoming = lists.Incoming, Outgoing = lists.Outgoing, Blocked = lists.Blocked });
 		}
 
 		private partial Task OnConnectionOpenedAsync(UserSession session)

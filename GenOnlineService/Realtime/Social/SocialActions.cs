@@ -38,6 +38,46 @@ namespace GenOnlineService.Realtime
 		private static Task<bool> HasIncomingAsync(AppDbContext db, Int64 userID, Int64 fromID) => Database.Social.HasFriendRequest(db, fromID, userID);
 		private static Task<bool> HasBlockedAsync(AppDbContext db, Int64 userID, Int64 otherID) => Database.Social.IsBlocked(db, userID, otherID);
 
+		public static async Task<SocialLists> ListsAsync(AppDbContext db, Int64 me)
+		{
+			long[] friends = await FriendsOf(db, me);
+			long[] incoming = await IncomingOf(db, me);
+			long[] blocked = await BlockedOf(db, me);
+			HashSet<long> outgoing = await Database.Social.GetOutgoingFriendRequests(db, me);
+			List<long> everyone = friends.Concat(incoming).Concat(blocked).Concat(outgoing).Distinct().ToList();
+			Dictionary<long, (string Name, int Tag)> names = await Database.DisplayNames.GetBulk(db, everyone);
+
+			// online users show their live name, users without a row no longer exist and are left out
+			Member? MemberOf(long userID)
+			{
+				SharedUserData? online = WebSocketManager.GetSharedDataForUser(userID);
+				if (online != null)
+				{
+					return RealtimeMembers.Of(userID, online.m_strDisplayName, null, online.m_NameTag);
+				}
+				return names.TryGetValue(userID, out (string Name, int Tag) stored) ? RealtimeMembers.Of(userID, stored.Name, null, stored.Tag) : null;
+			}
+
+			List<FriendMember> friendList = new();
+			foreach (long friendID in friends)
+			{
+				Member? member = MemberOf(friendID);
+				if (member == null)
+				{
+					continue;
+				}
+
+				FriendPresenceEvent presence = RealtimePresence.Of(friendID);
+				friendList.Add(new FriendMember { Id = member.Id, Name = member.Name, Tag = member.Tag, Badges = member.Badges, Online = presence.Online, Activity = presence.Activity, ChannelId = presence.ChannelId, Status = presence.Status, Clan = member.Clan });
+			}
+
+			return new SocialLists(
+				friendList,
+				incoming.Select(MemberOf).OfType<Member>().ToArray(),
+				outgoing.Select(MemberOf).OfType<Member>().ToArray(),
+				blocked.Select(MemberOf).OfType<Member>().ToArray());
+		}
+
 		public static async Task<Result<Empty>> SendFriendRequestAsync(IDbContextFactory<AppDbContext> dbFactory, Int64 me, Int64 target)
 		{
 			await using AppDbContext db = await dbFactory.CreateDbContextAsync();

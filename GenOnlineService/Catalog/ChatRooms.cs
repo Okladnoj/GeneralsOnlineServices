@@ -64,6 +64,9 @@ namespace GenOnlineService.Catalog
 {
 	public static partial class CatalogStartup
 	{
+		static partial void RegisterChannels() => CatalogSignals.Register(CatalogResources.Channels, RoomCatalog.ReloadAsync);
+
+		static partial void AddChannelSeed(List<Func<AppDbContext, Task>> seeds) => seeds.Add(ChatRoomSeed.EnsureAsync);
 	}
 
 	public static class RoomRules

@@ -250,6 +250,12 @@ namespace GenOnlineService.Realtime
 				return Result.Fail(ErrorCodes.ChatRateLimited, new { RetryAfterMs = retryAfterMs });
 			}
 
+			// the text rules may block the message, the text itself is stored and delivered as written
+			if (TextRules.TextChecks.ChatRefusal(content, author) is Failure refused)
+			{
+				return refused;
+			}
+
 			// stored before delivery, so the wire id and created_at are the stored ones and history never misses a delivered message
 			ChatMessage stored;
 			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())

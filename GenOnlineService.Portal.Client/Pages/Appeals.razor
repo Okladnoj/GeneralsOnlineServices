@@ -1,0 +1,316 @@
+@page "/admin/appeals"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+@inject ToastService Toasts
+@using DataGridRequest = BlazorBlueprint.Primitives.DataGrid.DataGridRequest
+
+<PageTitle>Appeals · Generals Online</PageTitle>
+
+<PageHeader Description="Players appeal their mutes and bans. A decision is final, and the reason you write is the answer the player reads. Every decision is in the audit log.">
+    <Title>Appeals</Title>
+    <Actions>
+        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="Refresh">
+            <LucideIcon Name="refresh-cw" Class="bb:h-4 bb:w-4" />
+            Refresh
+        </BbButton>
+    </Actions>
+</PageHeader>
+
+@if (!Session.Can(PortalPermissions.AppealsReview))
+{
+    <Refusal Title="Appeals" Description="Reading appeals needs the appeals.review permission." Icon="lock" />
+}
+else
+{
+    @if (m_error != null)
+    {
+        <BbAlert Variant="AlertVariant.Danger">
+            <Icon>
+                <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+            </Icon>
+            <ChildContent>
+                <BbAlertTitle>The appeals could not load</BbAlertTitle>
+                <BbAlertDescription>@PortalText.Error(m_error)</BbAlertDescription>
+            </ChildContent>
+        </BbAlert>
+    }
+
+    <BbCard>
+        <BbCardHeader>
+            <BbCardTitle As="h2">@StatusTitle appeals</BbCardTitle>
+            <BbCardDescription>Oldest first. The sanction shows as it stands now.</BbCardDescription>
+        </BbCardHeader>
+        <BbCardContent>
+            <div class="go-filterbar">
+                <div class="go-filterbar-selects">
+                    <BbNativeSelect TValue="string" Value="@m_status" ValueChanged="@((string? v) => Show(v))" AriaLabel="Status" Class="go-select" data-testid="appeal-status">
+                        <option value="open">Open</option>
+                        <option value="upheld">Upheld</option>
+                        <option value="lifted">Lifted</option>
+                        <option value="shortened">Shortened</option>
+                    </BbNativeSelect>
+                    @if (m_status != "open")
+                    {
+                        <BbButton Type="ButtonType.Button" Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" OnClick="@(() => Show(null))">
+                            <LucideIcon Name="x" Class="bb:h-4 bb:w-4" />
+                            Clear
+                        </BbButton>
+                    }
+                </div>
+            </div>
+                <PortalGridCount Paging="m_rows" One="appeal" Many="appeals" />
+                <BbDataGrid @key="m_viewKey" @ref="m_rows.Grid" TData="PortalAppeal" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadAsync" ItemKey="@(a => a.Id)" AriaLabel="Appeals">
+                    <Columns>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Appealed" CellClass="go-nowrap">
+                            <ChildContent Context="row">
+                                <When Value="@row.CreatedAt" />
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Player">
+                            <ChildContent Context="row">
+                                <BbLink Href="@PortalRoutes.PlayerPage(row.Player.Id)">@row.Player.FullName</BbLink>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Sanction">
+                            <ChildContent Context="row">
+                                <div class="bb:space-y-1">
+                                    <BbBadge Variant="@PortalBadges.OfSanction(row.SanctionLiftedAt == null)">@PortalWords.SanctionType(row.SanctionType)</BbBadge>
+                                    <div class="bb:text-xs bb:text-muted-foreground">@(String.IsNullOrEmpty(row.SanctionReason) ? "No reason given" : row.SanctionReason)</div>
+                                    <div class="bb:text-xs bb:text-muted-foreground">
+                                        @if (row.SanctionLiftedAt is DateTime lifted)
+                                        {
+                                            <span>Lifted <When Value="@lifted" Exact="true" /></span>
+                                        }
+                                        else if (row.SanctionExpiresAt is DateTime ends)
+                                        {
+                                            <span>Ends <When Value="@ends" Exact="true" /></span>
+                                        }
+                                        else
+                                        {
+                                            <span>No end date</span>
+                                        }
+                                    </div>
+                                </div>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Appeal">
+                            <ChildContent Context="row">
+                                <span style="white-space: pre-wrap; overflow-wrap: anywhere" data-testid="appeal-text">@row.Text</span>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Status" Visible="@(m_status != "open")">
+                            <ChildContent Context="row">
+                                <div class="bb:space-y-1">
+                                    <BbBadge Variant="@PortalBadges.OfAppeal(row.Status)">@row.Status</BbBadge>
+                                    @if (row.DecidedAt is DateTime decided)
+                                    {
+                                        <div class="bb:text-xs bb:text-muted-foreground">
+                                            @if (row.DecidedBy != null)
+                                            {
+                                                <span>by @row.DecidedBy.FullName, </span>
+                                            }
+                                            <When Value="@decided" />
+                                        </div>
+                                        @if (!String.IsNullOrEmpty(row.DecisionReason))
+                                        {
+                                            <div class="bb:text-xs" style="overflow-wrap: anywhere">@row.DecisionReason</div>
+                                        }
+                                    }
+                                </div>
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                        <BbDataGridTemplateColumn TData="PortalAppeal" Title="Decide" HeaderClass="go-sr-header">
+                            <ChildContent Context="row">
+                                @if (row.Status == "open" && row.Player.Id == Session.UserId)
+                                {
+                                    <span class="bb:text-xs bb:text-muted-foreground go-nowrap">Your own appeal</span>
+                                }
+                                else if (row.Status == "open")
+                                {
+                                    <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => OpenDecision(row))" aria-label="@($"Decide the appeal of {row.Player.FullName}")" data-testid="decide-appeal">Decide</BbButton>
+                                }
+                            </ChildContent>
+                        </BbDataGridTemplateColumn>
+                    </Columns>
+                    <EmptyTemplate>
+                        <BbEmpty Size="EmptySize.Small" Title="@($"No {StatusTitle.ToLowerInvariant()} appeals")" Description="@(m_status == "open" ? "Every appeal is decided." : $"No appeal is {m_status} yet.")">
+                            <Icon>
+                                <LucideIcon Name="inbox" />
+                            </Icon>
+                        </BbEmpty>
+                    </EmptyTemplate>
+                    <LoadingTemplate>
+                        <FeedSkeleton />
+                    </LoadingTemplate>
+                </BbDataGrid>
+                <PortalPager Paging="m_rows" Label="Appeal pages" />
+        </BbCardContent>
+    </BbCard>
+
+    <BbDialog @bind-Open="m_dialogOpen">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>Decide the appeal of @m_deciding?.Player.FullName</BbDialogTitle>
+                <BbDialogDescription>
+                    A @PortalWords.SanctionType(m_deciding?.SanctionType)@(String.IsNullOrEmpty(m_deciding?.SanctionReason) ? "." : ": " + m_deciding.SanctionReason) The decision is final.
+                </BbDialogDescription>
+            </BbDialogHeader>
+            @if (m_deciding != null)
+            {
+                <p class="bb:text-sm bb:text-muted-foreground">
+                    Issued <When Value="@m_deciding.SanctionCreatedAt" Exact="true" />,
+                    @if (m_deciding.SanctionExpiresAt is DateTime ends)
+                    {
+                        <span>ends <When Value="@ends" Exact="true" />.</span>
+                    }
+                    else
+                    {
+                        <span>never ends.</span>
+                    }
+                </p>
+                <p class="bb:text-sm bb:rounded-md bb:border bb:p-3" style="white-space: pre-wrap; overflow-wrap: anywhere">@m_deciding.Text</p>
+            }
+            <div class="bb:space-y-4">
+                <div class="bb:space-y-2">
+                    <BbLabel For="appeal-decision">Decision</BbLabel>
+                    <BbNativeSelect TValue="string" Id="appeal-decision" @bind-Value="m_decision" Class="bb:w-full">
+                        <option value="uphold">Uphold: the sanction stays</option>
+                        @if (m_canChange)
+                        {
+                            <option value="lift">Lift: end the sanction now</option>
+                            @if (m_shortenDays.Count > 0)
+                            {
+                                <option value="shorten">Shorten: end it sooner</option>
+                            }
+                        }
+                    </BbNativeSelect>
+                    @if (!m_canChange)
+                    {
+                        <p class="bb:text-xs bb:text-muted-foreground">Lifting or shortening a @(PortalWords.SanctionType(m_deciding?.SanctionType).ToLowerInvariant()) needs the permission to set one.</p>
+                    }
+                </div>
+                @if (m_decision == "shorten")
+                {
+                    <div class="bb:space-y-2">
+                        <BbLabel For="appeal-days">Ends in</BbLabel>
+                        <BbNativeSelect TValue="string" Id="appeal-days" @bind-Value="m_days" Class="bb:w-full">
+                            @foreach (int days in m_shortenDays)
+                            {
+                                <option value="@days">@days @(days == 1 ? "day" : "days")</option>
+                            }
+                        </BbNativeSelect>
+                    </div>
+                }
+                <div class="bb:space-y-2">
+                    <BbLabel For="appeal-reason">Answer to the player</BbLabel>
+                    <BbTextarea Id="appeal-reason" @bind-Value="m_reason" Placeholder="The player reads this…" autocomplete="off" />
+                </div>
+            </div>
+            <BbDialogFooter>
+                <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_dialogOpen = false)" Disabled="@m_saving">Cancel</BbButton>
+                <BbButton OnClick="DecideAsync" Loading="@m_saving" Disabled="@String.IsNullOrWhiteSpace(m_reason)" data-testid="confirm-appeal">Confirm</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "status")]
+    public string? Status { get; set; }
+
+    private static readonly string[] Statuses = ["open", "upheld", "lifted", "shortened"];
+    private static readonly int[] ShortenDays = [1, 3, 7, 14, 30];
+
+    private string m_status = "";
+    private string m_viewKey = "";
+    private PortalPaging<PortalAppeal> m_rows = default!;
+    private string? m_error;
+    private bool m_dialogOpen;
+    private bool m_saving;
+    private PortalAppeal? m_deciding;
+    private bool m_canChange;
+    private List<int> m_shortenDays = [];
+    private string m_decision = "uphold";
+    private string m_days = "7";
+    private string? m_reason;
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    private string StatusTitle => Char.ToUpperInvariant(m_status[0]) + m_status[1..];
+
+    protected override void OnInitialized()
+    {
+        m_rows = new PortalPaging<PortalAppeal>(Navigation);
+    }
+
+    // The pager also writes the address, so the grid is keyed again only when the status itself changes
+    protected override void OnParametersSet()
+    {
+        string status = Status != null && Statuses.Contains(Status) ? Status : "open";
+        if (status != m_status)
+        {
+            m_status = status;
+            m_viewKey = status;
+        }
+    }
+
+    private void Show(string? status)
+    {
+        m_rows.Reset();
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["status"] = status is "upheld" or "lifted" or "shortened" ? status : null,
+            ["page"] = null
+        }));
+    }
+
+    private void Refresh() => m_viewKey = m_status + "#" + DateTime.UtcNow.Ticks;
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalAppeal>> LoadAsync(DataGridRequest request)
+    {
+        PortalAnswer<PortalPage<PortalAppeal>> answer = await Api.ListAppealsAsync(m_status, request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        if (answer.Error != m_error)
+        {
+            m_error = answer.Error;
+            StateHasChanged();
+        }
+        return m_rows.Take(request, answer.Value);
+    }
+
+    private void OpenDecision(PortalAppeal appeal)
+    {
+        DateTime now = DateTime.UtcNow;
+        m_deciding = appeal;
+        m_canChange = Session.Can(String.Equals(appeal.SanctionType, "mute", StringComparison.OrdinalIgnoreCase) ? PortalPermissions.Mute : PortalPermissions.Ban);
+        m_shortenDays = ShortenDays.Where(days => appeal.SanctionExpiresAt is not DateTime ends || now.AddDays(days) < ends.ToUniversalTime()).ToList();
+        m_decision = "uphold";
+        m_days = m_shortenDays.Count > 0 ? m_shortenDays[^1].ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
+        m_reason = null;
+        m_dialogOpen = true;
+    }
+
+    private async Task DecideAsync()
+    {
+        if (m_deciding == null || String.IsNullOrWhiteSpace(m_reason))
+        {
+            return;
+        }
+
+        m_saving = true;
+        DateTime? expiresAt = m_decision == "shorten" && int.TryParse(m_days, out int days) ? DateTime.UtcNow.AddDays(days) : null;
+        PortalOutcome outcome = await Api.DecideAppealAsync(m_deciding.Id, m_decision, m_reason.Trim(), expiresAt);
+        m_saving = false;
+        m_dialogOpen = false;
+
+        if (outcome.Ok)
+        {
+            Toasts.Success($"The appeal of {m_deciding.Player.FullName} is decided.", "Appeal decided");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Appeal not decided");
+        }
+
+        Refresh();
+    }
+}

@@ -1,0 +1,1606 @@
+@page "/admin/players/{Id:long}"
+@inject PortalApi Api
+@inject ToastService Toasts
+@inject NavigationManager Navigation
+
+<PageTitle>@(m_player?.FullName ?? "Player") · Generals Online</PageTitle>
+
+@if (m_error != null)
+{
+    @if (m_error == "not_found")
+    {
+        <Refusal Title="@($"No player {Id}")" Description="No account has this id." Icon="user-x" />
+    }
+    else
+    {
+        <Refusal Title="The player could not load" Description="@PortalText.Error(m_error)" Icon="circle-alert" />
+    }
+}
+else if (m_player == null)
+{
+    <div class="bb:space-y-4">
+        <div class="bb:flex bb:items-center bb:gap-4">
+            <BbSkeleton Class="bb:h-16 bb:w-16" />
+            <div class="bb:flex-1 bb:space-y-2">
+                <BbSkeleton Class="bb:h-8 bb:w-full bb:max-w-sm" />
+                <BbSkeleton Class="bb:h-4 bb:w-full bb:max-w-md" />
+            </div>
+        </div>
+        <div class="go-stats">
+            @for (int i = 0; i < 4; i++)
+            {
+                <BbSkeleton Class="go-skeleton-card" />
+            }
+        </div>
+        <BbSkeleton Class="go-skeleton-panel" />
+    </div>
+}
+else
+{
+    PortalPlayer player = m_player;
+    List<PortalSanction> active = player.Sanctions.Where(s => s.Active).OrderByDescending(s => s.CreatedAt).ToList();
+    string shownTab = VisibleTabs(player).Contains(m_tab) ? m_tab : "activity";
+    <PageHeader>
+        <Title>
+            <span data-testid="player-name">@player.Name<span class="bb:text-muted-foreground">#@player.Tag</span></span>
+        </Title>
+        <Below>
+            <div class="bb:flex bb:flex-wrap bb:items-center bb:gap-2 bb:pt-1">
+                <BbBadge Variant="@PortalBadges.OfPlayerState(player.State)">@PortalWords.PlayerState(player.State)</BbBadge>
+                @if (player.Online)
+                {
+                    <BbBadge Variant="@PortalBadges.Live" Class="go-badge-live"><span class="go-dot" aria-hidden="true"></span>online</BbBadge>
+                }
+                else
+                {
+                    <BbBadge Variant="BadgeVariant.Outline"><BbBadgeIcon Name="wifi-off" />offline</BbBadge>
+                }
+                @if (player.Sanctions.Any(s => s.Active && s.Type == "ban"))
+                {
+                    <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="gavel" />banned</BbBadge>
+                }
+                @if (player.Sanctions.Any(s => s.Active && s.Type == "mute"))
+                {
+                    <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="mic-off" />muted</BbBadge>
+                }
+                @if (player.Roles.Count == 0)
+                {
+                    <BbBadge Variant="BadgeVariant.Outline">player</BbBadge>
+                }
+                @foreach (string role in player.Roles)
+                {
+                    <BbBadge Variant="BadgeVariant.Soft"><BbBadgeIcon Name="shield" />@role</BbBadge>
+                }
+                @if (player.Flagged && CanSeeCases)
+                {
+                    <BbLink Href="@PortalRoutes.PlayerCasePage(player.Id)" data-testid="player-in-queue">
+                        <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="flag" />In review queue (@player.WaitingSignals)</BbBadge>
+                    </BbLink>
+                }
+            </div>
+        </Below>
+        <Actions>
+            @if (player.Flagged && CanSeeCases)
+            {
+                <BbButton Size="ButtonSize.Small" Href="@PortalRoutes.PlayerCasePage(player.Id)" data-testid="header-open-case">
+                    <LucideIcon Name="inbox" Class="bb:h-4 bb:w-4" />
+                    Open the waiting case
+                </BbButton>
+            }
+            @if (Session.Can(PortalPermissions.Kick) && player.Online)
+            {
+                <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => Open("kick"))" data-testid="kick">
+                    <LucideIcon Name="log-out" Class="bb:h-4 bb:w-4" />
+                    Kick
+                </BbButton>
+            }
+            @if (Session.Can(PortalPermissions.Mute))
+            {
+                <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => Open("mute"))" data-testid="mute">
+                    <LucideIcon Name="mic-off" Class="bb:h-4 bb:w-4" />
+                    Mute
+                </BbButton>
+            }
+            @if (Session.Can(PortalPermissions.Rename) || Session.Can(PortalPermissions.AccountsSupport) || Session.Can(PortalPermissions.AuditRead) || Session.Can(PortalPermissions.ChatLogs) || Session.Can(PortalPermissions.AnticheatReview) || (Session.Can(PortalPermissions.Kick) && !player.Online))
+            {
+                <BbDropdownMenu>
+                    <BbDropdownMenuTrigger>
+                        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" data-testid="more-menu">
+                            More
+                            <LucideIcon Name="chevron-down" Class="bb:h-4 bb:w-4" />
+                        </BbButton>
+                    </BbDropdownMenuTrigger>
+                    <BbDropdownMenuContent Align="PopoverAlign.End">
+                        @if (Session.Can(PortalPermissions.Kick) && !player.Online)
+                        {
+                            <BbDropdownMenuItem Disabled="true" title="Not connected" data-testid="kick">
+                                <LucideIcon Name="log-out" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                Kick
+                                <span class="bb:ms-2 bb:text-xs bb:text-muted-foreground">Not connected</span>
+                            </BbDropdownMenuItem>
+                            @if (Session.Can(PortalPermissions.Rename) || Session.Can(PortalPermissions.AccountsSupport))
+                            {
+                                <BbDropdownMenuSeparator />
+                            }
+                        }
+                        @if (Session.Can(PortalPermissions.Rename))
+                        {
+                            <BbDropdownMenuItem OnClick="@(_ => Open("rename"))" Disabled="@(!player.CanRename)" title="@(player.CanRename ? null : RenameBlocked)" data-testid="rename">
+                                <LucideIcon Name="pencil" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                Rename
+                                @if (!player.CanRename)
+                                {
+                                    <span class="bb:ms-2 bb:text-xs bb:text-muted-foreground">@RenameBlocked</span>
+                                }
+                            </BbDropdownMenuItem>
+                            <BbDropdownMenuItem OnClick="@(_ => Open("reset_name"))" Disabled="@(!player.CanRename)" title="@(player.CanRename ? null : RenameBlocked)" data-testid="reset-name">
+                                <LucideIcon Name="eraser" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                Reset name
+                                @if (!player.CanRename)
+                                {
+                                    <span class="bb:ms-2 bb:text-xs bb:text-muted-foreground">@RenameBlocked</span>
+                                }
+                            </BbDropdownMenuItem>
+                        }
+                        @if (Session.Can(PortalPermissions.Rename) && Session.Can(PortalPermissions.AccountsSupport))
+                        {
+                            <BbDropdownMenuSeparator />
+                        }
+                        @if (Session.Can(PortalPermissions.AccountsSupport))
+                        {
+                            <BbDropdownMenuItem OnClick="@(_ => Open("password_reset"))" data-testid="reset-password">
+                                <LucideIcon Name="key-round" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                Reset password
+                            </BbDropdownMenuItem>
+                            <BbDropdownMenuItem OnClick="@(_ => Open("two_factor_reset"))" data-testid="reset-two-factor">
+                                <LucideIcon Name="shield-off" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                Reset two-factor
+                            </BbDropdownMenuItem>
+                        }
+                        @if (Session.Can(PortalPermissions.AuditRead) || Session.Can(PortalPermissions.ChatLogs) || Session.Can(PortalPermissions.AnticheatReview))
+                        {
+                            @if (Session.Can(PortalPermissions.Rename) || Session.Can(PortalPermissions.AccountsSupport) || (Session.Can(PortalPermissions.Kick) && !player.Online))
+                            {
+                                <BbDropdownMenuSeparator />
+                            }
+                            @if (Session.Can(PortalPermissions.AuditRead))
+                            {
+                                <BbDropdownMenuItem OnClick="@(_ => Navigation.NavigateTo(PortalRoutes.AuditOf(player.Id)))" data-testid="player-audit">
+                                    <LucideIcon Name="scroll-text" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                    Audit log
+                                </BbDropdownMenuItem>
+                            }
+                            @if (Session.Can(PortalPermissions.ChatLogs))
+                            {
+                                <BbDropdownMenuItem OnClick="@(_ => Navigation.NavigateTo(PortalRoutes.ChatLogsOfPlayer(player.Id)))" data-testid="player-chat">
+                                    <LucideIcon Name="messages-square" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                    Chat
+                                </BbDropdownMenuItem>
+                            }
+                            @if (Session.Can(PortalPermissions.AnticheatReview))
+                            {
+                                <BbDropdownMenuItem OnClick="@(_ => Navigation.NavigateTo(PortalRoutes.RuleMatchesOfPlayer(player.Id)))" data-testid="player-rule-hits">
+                                    <LucideIcon Name="shield-alert" Class="bb:h-4 bb:w-4 bb:me-2" />
+                                    Rule hits
+                                </BbDropdownMenuItem>
+                            }
+                        }
+                    </BbDropdownMenuContent>
+                </BbDropdownMenu>
+            }
+            @if (Session.Can(PortalPermissions.Ban))
+            {
+                <BbButton Variant="ButtonVariant.Destructive" Size="ButtonSize.Small" OnClick="@(() => Open("ban"))" data-testid="ban">
+                    <LucideIcon Name="gavel" Class="bb:h-4 bb:w-4" />
+                    Ban
+                </BbButton>
+            }
+        </Actions>
+    </PageHeader>
+
+    <div class="bb:flex bb:flex-wrap bb:items-center bb:gap-4 bb:text-sm" data-testid="player-facts">
+        @if (active.Count > 0)
+        {
+            PortalSanction newest = active[0];
+            <BbLink Href="@Navigation.GetUriWithQueryParameter("tab", "sanctions")" data-testid="fact-sanction">@PortalWords.SanctionType(newest.Type) @(newest.ExpiresAt == null ? "with no end" : "until " + PortalText.Date(newest.ExpiresAt) + " UTC")@(active.Count > 1 ? $", {active.Count - 1} more active" : "")</BbLink>
+        }
+        else
+        {
+            <span class="go-muted">No active sanction</span>
+        }
+        <span><span class="go-num">@PortalText.Count(player.Matches)</span> <span class="go-muted">@(player.Matches == 1 ? "match" : "matches")</span></span>
+        @foreach (PortalGameRating rating in player.Ratings)
+        {
+            <span title="@($"Quickmatch, {rating.MonthlyEloRating} this month, {PortalText.Count(rating.EloMatches)} rated matches")">
+                @if (rating.EloMatches == 0)
+                {
+                    <span class="go-muted">@PortalText.Game(rating.Game) Elo unrated</span>
+                }
+                else
+                {
+                    <span class="go-muted">@PortalText.Game(rating.Game) Elo</span>@(" ")<span class="go-num">@rating.EloRating</span>
+                }
+            </span>
+        }
+        @if (m_inspection is PortalInspection last && last.LastIp != null)
+        {
+            <span data-testid="fact-address">
+                <span class="go-muted">Last IP</span> <span class="bb:font-mono">@last.LastIp</span>@if (last.LastCountry != null)
+                {
+                    <text> (<CountryFlag Country="@last.LastCountry" />@last.LastCountry)</text>
+                }
+            </span>
+        }
+        <span class="go-muted">Player id @player.Id · created @PortalText.Day(player.CreatedAt) · last sign-in @(player.LastSignInAt == null ? "never" : PortalText.Date(player.LastSignInAt) + " UTC")</span>
+    </div>
+
+    <BbTabs Value="@shownTab" ValueChanged="@((string tab) => ShowTab(tab))">
+        <BbTabsList>
+            <BbTabsTrigger Value="activity">Activity</BbTabsTrigger>
+            <BbTabsTrigger Value="sanctions">Sanctions (@player.Sanctions.Count)</BbTabsTrigger>
+            @if (CanSeeCases)
+            {
+                <BbTabsTrigger Value="cases" data-testid="tab-cases">Cases</BbTabsTrigger>
+            }
+            <BbTabsTrigger Value="matches">Matches (@PortalText.Count(player.Matches))</BbTabsTrigger>
+            @if (Session.Can(PortalPermissions.PlayersInspect))
+            {
+                <BbTabsTrigger Value="signins">Sign-ins and devices</BbTabsTrigger>
+                <BbTabsTrigger Value="duplicates">Possible duplicates@(m_inspection is PortalInspection counted ? $" ({counted.Duplicates.Count})" : "")</BbTabsTrigger>
+            }
+            <BbTabsTrigger Value="connections">Connections</BbTabsTrigger>
+            @if (ShowsRoles(player))
+            {
+                <BbTabsTrigger Value="roles">Roles (@player.RoleGrants.Count)</BbTabsTrigger>
+            }
+        </BbTabsList>
+
+        <BbTabsContent Value="activity" Class="bb:mt-4">
+            <div class="go-dashboard">
+                <BbCard>
+                    <BbCardHeader>
+                        <BbCardTitle As="h2">Sessions</BbCardTitle>
+                        <BbCardDescription>The clients of this player connected to the service now.</BbCardDescription>
+                    </BbCardHeader>
+                    <BbCardContent>
+                        @if (player.Sessions.Count == 0)
+                        {
+                            <BbEmpty Size="EmptySize.Small" Title="Not connected" Description="No registered session.">
+                                <Icon>
+                                    <LucideIcon Name="plug-zap" />
+                                </Icon>
+                            </BbEmpty>
+                        }
+                        else
+                        {
+                            <div class="go-list">
+                                @foreach (PortalPlayerSession session in player.Sessions)
+                                {
+                                    <div class="go-list-item">
+                                        <LucideIcon Name="@(session.Kind == "game" ? "gamepad-2" : session.Kind == "chat" ? "message-square" : "rocket")" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                                        <span class="bb:flex-1 bb:text-sm">@PortalWords.SessionKind(session.Kind) <span class="bb:font-mono bb:text-xs bb:text-muted-foreground">@session.ClientId</span></span>
+                                        <span class="bb:text-xs bb:text-muted-foreground">since <When Value="@session.RegisteredAt" /></span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @if (player.LobbyId is long lobbyID)
+                        {
+                            <p class="bb:mt-4 bb:text-sm">In a lobby now <BbLink Href="@PortalRoutes.LobbyPage(lobbyID)" Class="go-id go-muted" data-testid="player-lobby">(lobby @lobbyID)</BbLink>.</p>
+                        }
+                    </BbCardContent>
+                </BbCard>
+
+                @if (Session.Can(PortalPermissions.PlayersInspect))
+                {
+                    <BbCard>
+                        <BbCardHeader>
+                            <BbCardTitle As="h2">Last seen</BbCardTitle>
+                            <BbCardDescription>The address of the newest session, from the personal data.</BbCardDescription>
+                        </BbCardHeader>
+                        <BbCardContent>
+                            @if (m_inspection is PortalInspection seen)
+                            {
+                                @if (seen.LastIp == null)
+                                {
+                                    <div data-testid="last-address">
+                                        <BbEmpty Size="EmptySize.Small" Title="No address on record" Description="No session with an address in the last 90 days.">
+                                            <Icon>
+                                                <LucideIcon Name="map-pin-off" />
+                                            </Icon>
+                                        </BbEmpty>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <p class="bb:text-sm" data-testid="last-address">
+                                        <text>Last address <span class="bb:font-mono">@seen.LastIp</span>@if (seen.LastCountry != null)
+                                        {
+                                            <text> (<CountryFlag Country="@seen.LastCountry" />@seen.LastCountry)</text>
+                                        }@(seen.LastSeenAt != null ? ", seen " + PortalText.Date(seen.LastSeenAt) : "")</text>
+                                    </p>
+                                }
+                            }
+                            else
+                            {
+                                <InspectionNote Permitted="true" Error="@m_inspectionError" />
+                            }
+                        </BbCardContent>
+                    </BbCard>
+                }
+
+                @if (player.Agreements.Count > 0)
+                {
+                    <BbCard>
+                        <BbCardHeader>
+                            <BbCardTitle As="h2">Agreements</BbCardTitle>
+                            <BbCardDescription>The versions of the rules and terms this player agreed to.</BbCardDescription>
+                        </BbCardHeader>
+                        <BbCardContent>
+                            <div class="go-list" data-testid="agreements">
+                                @foreach (PortalAgreement agreement in player.Agreements)
+                                {
+                                    <div class="go-list-item">
+                                        <LucideIcon Name="@(agreement.Current ? "circle-check" : "circle-alert")" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                                        <span class="bb:flex-1 bb:text-sm">@(agreement.Document == "rules" ? "Rules" : "Terms of Service") <span class="bb:font-mono bb:text-xs bb:text-muted-foreground">current @agreement.Version</span></span>
+                                        <span class="bb:text-xs bb:text-muted-foreground">@(agreement.AgreedVersion == null ? "not agreed" : $"agreed {agreement.AgreedVersion} on {PortalText.Date(agreement.AgreedAt)} UTC")</span>
+                                    </div>
+                                }
+                            </div>
+                        </BbCardContent>
+                    </BbCard>
+                }
+            </div>
+        </BbTabsContent>
+
+        <BbTabsContent Value="sanctions" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Sanctions</BbCardTitle>
+                    <BbCardDescription>Active and past kicks, mutes and bans. The service records who acted.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent>
+                    <BbDataTable TData="PortalSanction" Data="@player.Sanctions" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Sanctions">
+                        <Columns>
+                            <BbDataTableColumn TData="PortalSanction" TValue="string" Property="@(s => s.Type)" Header="Type">
+                                <CellTemplate Context="sanction">
+                                    <span class="bb:inline-flex bb:items-center bb:gap-2 go-capitalize">
+                                        <LucideIcon Name="@PortalBadges.IconOfSanction(sanction.Type)" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                                        @PortalWords.SanctionType(sanction.Type)
+                                    </span>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="string" Property="@(s => StateOf(s))" Header="State">
+                                <CellTemplate Context="sanction">
+                                    <BbBadge Variant="@PortalBadges.OfSanction(sanction.Active)">@StateOf(sanction)</BbBadge>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="string" Property="@(s => s.Reason)" Header="Reason">
+                                <CellTemplate Context="sanction">
+                                    @if (String.IsNullOrEmpty(sanction.Reason))
+                                    {
+                                        <span class="go-muted">No reason given</span>
+                                    }
+                                    else
+                                    {
+                                        @sanction.Reason
+                                    }
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="string" Property="@(s => MakerOf(s))" Header="By">
+                                <CellTemplate Context="sanction">
+                                    @if (sanction.CreatedBy is PortalMember by)
+                                    {
+                                        <BbLink Href="@PortalRoutes.PlayerPage(by.Id)">@by.FullName</BbLink>
+                                    }
+                                    else if (sanction.CreatedByKind == "automation" && PortalText.RuleActor(sanction.CreatedByName) is (long ruleID, _))
+                                    {
+                                        @* rules.manage opens the rule page, others read the rule by its number *@
+                                        @if (Session.Can(PortalPermissions.RulesManage))
+                                        {
+                                            <BbLink Href="@PortalRoutes.RulePage(ruleID)" title="@sanction.CreatedByName">@PortalText.RuleActorText(sanction.CreatedByName, m_ruleNames.GetValueOrDefault(ruleID))</BbLink>
+                                        }
+                                        else
+                                        {
+                                            <span title="@sanction.CreatedByName">@PortalText.RuleActorText(sanction.CreatedByName, null)</span>
+                                        }
+                                    }
+                                    else if (sanction.CreatedByKind is string kind && kind != "user")
+                                    {
+                                        <span class="go-muted">@PortalText.ActorKind(kind)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="go-muted">the service</span>
+                                    }
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="DateTime" Property="@(s => s.CreatedAt)" Header="Created">
+                                <CellTemplate Context="sanction">
+                                    <When Value="@sanction.CreatedAt" Exact="true" />
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="string" Property="@(s => s.Type == "kick" ? "" : s.ExpiresAt == null ? "never" : PortalText.Date(s.ExpiresAt))" Header="Ends">
+                                <CellTemplate Context="sanction">
+                                    @if (sanction.LiftedAt is DateTime lifted)
+                                    {
+                                        <div class="bb:space-y-1" data-testid="sanction-lift">
+                                            <div>lifted <When Value="@lifted" Exact="true" /></div>
+                                            @if (sanction.LifterName != null)
+                                            {
+                                                <div class="bb:text-xs bb:text-muted-foreground">by @sanction.LifterName</div>
+                                            }
+                                            @if (sanction.LiftReason != null)
+                                            {
+                                                <div class="bb:text-xs go-clamp" title="@sanction.LiftReason">@sanction.LiftReason</div>
+                                            }
+                                        </div>
+                                    }
+                                    else if (sanction.Type == "kick")
+                                    {
+                                        <span class="go-muted">at once</span>
+                                    }
+                                    else
+                                    {
+                                        <When Value="@sanction.ExpiresAt" Exact="true" Empty="never" />
+                                    }
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalSanction" TValue="long" Property="@(s => s.Id)" Header="Actions" HeaderClass="go-sr-header">
+                                <CellTemplate Context="sanction">
+                                    <div class="go-row-actions">
+                                        @if (sanction.Active && Session.Can(sanction.Type == "mute" ? PortalPermissions.Mute : PortalPermissions.Ban))
+                                        {
+                                            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => Open("lift", sanction))">Lift</BbButton>
+                                        }
+                                        @if (Session.Can(PortalPermissions.SanctionsDelete))
+                                        {
+                                            <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" Class="bb:text-destructive" OnClick="@(() => Open("delete_sanction", sanction))" data-testid="delete-sanction">Delete</BbButton>
+                                        }
+                                    </div>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                        </Columns>
+                        <EmptyTemplate>
+                            <BbEmpty Size="EmptySize.Small" Title="A clean record" Description="No sanction on record.">
+                                <Icon>
+                                    <LucideIcon Name="shield-check" />
+                                </Icon>
+                            </BbEmpty>
+                        </EmptyTemplate>
+                    </BbDataTable>
+                </BbCardContent>
+            </BbCard>
+        </BbTabsContent>
+
+        <BbTabsContent Value="cases" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <div class="bb:flex bb:items-center bb:justify-between bb:gap-2">
+                        <BbCardTitle As="h2">Cases</BbCardTitle>
+                    </div>
+                    <BbCardDescription>The cases staff decided for this player, the newest first.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent>
+                    @if (m_casesError != null)
+                    {
+                        <BbAlert Variant="AlertVariant.Danger" Class="bb:mb-4">
+                            <Icon>
+                                <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+                            </Icon>
+                            <ChildContent>
+                                <BbAlertTitle>The cases could not load</BbAlertTitle>
+                                <BbAlertDescription>@PortalText.Error(m_casesError)</BbAlertDescription>
+                            </ChildContent>
+                        </BbAlert>
+                    }
+                    @if (m_cases == null)
+                    {
+                        <BbSkeleton Class="go-skeleton-panel" />
+                    }
+                    else
+                    {
+                        <BbDataTable TData="PortalCaseSummary" Data="@m_cases" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Decided cases" data-testid="player-cases">
+                            <Columns>
+                                <BbDataTableColumn TData="PortalCaseSummary" TValue="DateTime?" Property="@(c => c.ClosedAt)" Header="Closed">
+                                    <CellTemplate Context="c">
+                                        <BbLink Href="@PortalRoutes.DecidedCasePage(c.Id)">
+                                            @if (c.ClosedAt is DateTime closed)
+                                            {
+                                                <When Value="@closed" />
+                                            }
+                                            else
+                                            {
+                                                <span class="go-muted">—</span>
+                                            }
+                                        </BbLink>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalCaseSummary" TValue="string" Property="@(c => c.ClosedBy!.FullName)" Header="Closed by">
+                                    <CellTemplate Context="c">
+                                        @(c.ClosedBy?.FullName ?? "—")
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalCaseSummary" TValue="string" Property="@(c => c.Outcome!)" Header="Outcome">
+                                    <CellTemplate Context="c">
+                                        @(c.Outcome == "sanctioned" ? "Sanctioned" : c.Outcome == "no_action" ? "No action" : "—")
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalCaseSummary" TValue="string" Property="@(c => c.Note!)" Header="Note">
+                                    <CellTemplate Context="c">
+                                        @(c.Note ?? "")
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                            </Columns>
+                            <EmptyTemplate>
+                                <BbEmpty Size="EmptySize.Small" Title="No decided cases" Description="No case of this player has been decided yet.">
+                                    <Icon>
+                                        <LucideIcon Name="inbox" />
+                                    </Icon>
+                                </BbEmpty>
+                            </EmptyTemplate>
+                        </BbDataTable>
+                        <CapNote Count="@m_cases.Count" Cap="PortalLimits.PriorCases" />
+                    }
+                </BbCardContent>
+            </BbCard>
+            <BbCard Class="bb:mt-4" data-testid="player-reports-filed">
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Reports filed</BbCardTitle>
+                    <BbCardDescription>How often the decided reports of this player ended in a sanction. It is context for reviewers and never changes the queue.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent>
+                    @if (m_filed == null)
+                    {
+                        <span class="go-muted">Not loaded</span>
+                    }
+                    else
+                    {
+                        <div class="bb:flex bb:flex-wrap bb:items-center bb:gap-2">
+                            <ReporterScoreBadge Score="@m_filed" />
+                            @if (m_filed.Decided == 0)
+                            {
+                                <span class="go-muted">No decided reports yet</span>
+                            }
+                        </div>
+                    }
+                </BbCardContent>
+            </BbCard>
+            @if (m_eac.Count > 0)
+            {
+                <BbCard Class="bb:mt-4" data-testid="player-eac">
+                    <BbCardHeader>
+                        <BbCardTitle As="h2">Waiting Easy Anti-Cheat findings (@m_eac.Count)</BbCardTitle>
+                        <BbCardDescription title="@EacFindingFacts.TrustNote">What game clients reported about this player, decided in the waiting case.</BbCardDescription>
+                    </BbCardHeader>
+                    <BbCardContent Class="bb:space-y-4">
+                        @foreach (PortalCaseSignal signal in m_eac)
+                        {
+                            <EacFindingFacts Signal="@signal" />
+                        }
+                    </BbCardContent>
+                </BbCard>
+            }
+            @if (m_epic.Count > 0)
+            {
+                <BbCard Class="bb:mt-4" data-testid="player-epic">
+                    <BbCardHeader>
+                        <BbCardTitle As="h2">Waiting Epic verified sanctions (@m_epic.Count)</BbCardTitle>
+                        <BbCardDescription title="@EpicSanctionFacts.TrustNote">Sanctions Epic holds on the linked Epic account of this player, decided in the waiting case.</BbCardDescription>
+                    </BbCardHeader>
+                    <BbCardContent Class="bb:space-y-4">
+                        @foreach (PortalCaseSignal signal in m_epic)
+                        {
+                            <EpicSanctionFacts Signal="@signal" />
+                        }
+                    </BbCardContent>
+                </BbCard>
+            }
+        </BbTabsContent>
+
+        <BbTabsContent Value="roles" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Staff roles</BbCardTitle>
+                    <BbCardDescription>Local roles are granted here or with the roles CLI. A role from a sign-in provider follows that provider’s sign-ins and cannot be changed here. Every change is in the audit log.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent Class="bb:space-y-4">
+                    <BbDataTable TData="PortalRoleGrant" Data="@player.RoleGrants" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Staff roles">
+                        <Columns>
+                            <BbDataTableColumn TData="PortalRoleGrant" TValue="string" Property="@(g => g.Role)" Header="Role">
+                                <CellTemplate Context="grant">
+                                    <span class="bb:inline-flex bb:items-center bb:gap-2" data-testid="role-row">
+                                        <LucideIcon Name="shield" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                                        @if (Session.Can(PortalPermissions.RolesManage))
+                                        {
+                                            <BbLink Href="@PortalRoutes.RolePage(grant.Role)">@grant.Role</BbLink>
+                                        }
+                                        else
+                                        {
+                                            @grant.Role
+                                        }
+                                    </span>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalRoleGrant" TValue="string" Property="@(g => g.Source)" Header="Source">
+                                <CellTemplate Context="grant">
+                                    @if (grant.Local)
+                                    {
+                                        <BbBadge Variant="BadgeVariant.Outline">local</BbBadge>
+                                    }
+                                    else
+                                    {
+                                        <BbBadge Variant="BadgeVariant.Secondary"><BbBadgeIcon Name="link" />from <span class="go-capitalize">@grant.Provider</span></BbBadge>
+                                    }
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalRoleGrant" TValue="string" Property="@(g => g.Role)" Header="Actions" HeaderClass="go-sr-header">
+                                <CellTemplate Context="grant">
+                                    @if (grant.Local && player.AssignableRoles.Contains(grant.Role))
+                                    {
+                                        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="@(() => OpenRevoke(grant.Role))" data-testid="revoke-role">Revoke</BbButton>
+                                    }
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                        </Columns>
+                        <EmptyTemplate>
+                            <BbEmpty Size="EmptySize.Small" Title="A player" Description="No staff role, local or from a sign-in provider.">
+                                <Icon>
+                                    <LucideIcon Name="shield-off" />
+                                </Icon>
+                            </BbEmpty>
+                        </EmptyTemplate>
+                    </BbDataTable>
+
+                    @if (Session.Can(PortalPermissions.RolesManage))
+                    {
+                        string[] grantable = Grantable(player);
+                        @if (player.AssignableRoles.Count == 0)
+                        {
+                            <p class="bb:text-sm bb:text-muted-foreground" data-testid="roles-out-of-reach">You can change the roles of players you outrank only, and only roles below your own rank.</p>
+                        }
+                        else if (grantable.Length > 0)
+                        {
+                            <form class="bb:flex bb:flex-wrap bb:items-end bb:gap-2" @onsubmit="GrantAsync">
+                                <div class="bb:space-y-2">
+                                    <BbLabel For="grant-role">Grant a role</BbLabel>
+                                    <BbNativeSelect TValue="string" Id="grant-role" Value="@GrantChoice(grantable)" ValueChanged="@((string value) => m_grantRole = value)" Class="bb:w-40">
+                                        @foreach (string role in grantable)
+                                        {
+                                            <option value="@role">@role</option>
+                                        }
+                                    </BbNativeSelect>
+                                </div>
+                                <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" Loading="@m_granting" data-testid="grant-role">
+                                    <LucideIcon Name="shield-plus" Class="bb:h-4 bb:w-4" />
+                                    Grant
+                                </BbButton>
+                            </form>
+                        }
+                    }
+                </BbCardContent>
+            </BbCard>
+
+            @if (Session.Can(PortalPermissions.RolesManage))
+            {
+                <BbCard Class="bb:mt-4">
+                    <BbCardHeader>
+                        <BbCardTitle As="h2">Discord bot</BbCardTitle>
+                        <BbCardDescription>The Discord account the bot treats as this player, so it can use the bot's staff commands with this player's permissions. It is not a sign-in and the player doesn't see it. Every change is in the audit log.</BbCardDescription>
+                    </BbCardHeader>
+                    <BbCardContent Class="bb:space-y-4">
+                        @if (player.DiscordBotUserId != null)
+                        {
+                            <div class="bb:flex bb:flex-wrap bb:items-center bb:gap-2" data-testid="discord-bot-link">
+                                <LucideIcon Name="bot" Class="bb:h-4 bb:w-4 bb:text-muted-foreground" />
+                                <span class="bb:font-mono">@player.DiscordBotUserId</span>
+                                @if (player.CanLinkDiscordBot)
+                                {
+                                    <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Loading="@m_linkingDiscord" OnClick="UnlinkDiscordAsync" data-testid="discord-bot-unlink">Remove</BbButton>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <p class="bb:text-sm bb:text-muted-foreground">No Discord account is linked for the bot.</p>
+                        }
+
+                        @if (player.CanLinkDiscordBot)
+                        {
+                            <form class="bb:flex bb:flex-wrap bb:items-end bb:gap-2" @onsubmit="LinkDiscordAsync">
+                                <div class="bb:space-y-2">
+                                    <BbLabel For="discord-bot-id">Discord user id</BbLabel>
+                                    <BbInput Id="discord-bot-id" @bind-Value="m_discordID" Placeholder="123456789012345678" inputmode="numeric" autocomplete="off" Class="bb:w-56" />
+                                </div>
+                                <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" Loading="@m_linkingDiscord" data-testid="discord-bot-save">
+                                    <LucideIcon Name="link" Class="bb:h-4 bb:w-4" />
+                                    @(player.DiscordBotUserId == null ? "Link" : "Replace")
+                                </BbButton>
+                            </form>
+                        }
+                        else
+                        {
+                            <p class="bb:text-sm bb:text-muted-foreground" data-testid="discord-bot-out-of-reach">You can link the Discord account of players you outrank only.</p>
+                        }
+                    </BbCardContent>
+                </BbCard>
+            }
+        </BbTabsContent>
+
+        <BbTabsContent Value="matches" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <div class="go-card-head">
+                        <div class="go-card-head-text">
+                            <BbCardTitle As="h2">Recent matches</BbCardTitle>
+                            <BbCardDescription>The matches of this player, running and finished, the newest first, with what each came to for this player.</BbCardDescription>
+                        </div>
+                        <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Href="@PortalRoutes.MatchesOf(player.Id)" data-testid="player-all-matches">
+                            <LucideIcon Name="swords" Class="bb:h-4 bb:w-4" />
+                            All matches
+                        </BbButton>
+                    </div>
+                </BbCardHeader>
+                <BbCardContent>
+                    @if (m_matchesError != null)
+                    {
+                        <BbAlert Variant="AlertVariant.Danger" Class="bb:mb-4">
+                            <Icon>
+                                <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+                            </Icon>
+                            <ChildContent>
+                                <BbAlertTitle>The matches could not load</BbAlertTitle>
+                                <BbAlertDescription>@PortalText.Error(m_matchesError)</BbAlertDescription>
+                            </ChildContent>
+                        </BbAlert>
+                    }
+                    <PortalGridCount Paging="m_matches" One="match" Many="matches" Beyond="10,000+" />
+                    <BbDataGrid @key="player.Id" @ref="m_matches.Grid" TData="PortalMatchRow" State="@m_matches.State" ShowPagination="false" ItemsProvider="@LoadMatchesAsync" ItemKey="@(m => m.Id)" AriaLabel="Recent matches" data-testid="player-matches">
+                        <Columns>
+                            <BbDataGridPropertyColumn TData="PortalMatchRow" TProp="long" Property="@(m => m.Id)" Title="Match" Width="150px" Hideable="false">
+                                <CellTemplate>
+                                    <BbLink Href="@PortalRoutes.MatchPage(context.Id)" Class="go-id" data-testid="match-link">@context.Id</BbLink>
+                                </CellTemplate>
+                            </BbDataGridPropertyColumn>
+                            <BbDataGridPropertyColumn TData="PortalMatchRow" TProp="DateTime" Property="@(m => m.StartedAt)" Title="Started" Width="140px">
+                                <CellTemplate>
+                                    <When Value="@context.StartedAt" />
+                                </CellTemplate>
+                            </BbDataGridPropertyColumn>
+                            <BbDataGridPropertyColumn TData="PortalMatchRow" TProp="string" Property="@(m => PortalText.Duration(m.DurationS))" Title="Length" Width="100px">
+                                <CellTemplate>
+                                    @if (context.DurationS is long seconds)
+                                    {
+                                        <span class="go-num">@PortalText.Duration(seconds)</span>
+                                    }
+                                    else
+                                    {
+                                        <BbBadge Variant="BadgeVariant.Secondary"><span class="go-dot" aria-hidden="true"></span>running</BbBadge>
+                                    }
+                                </CellTemplate>
+                            </BbDataGridPropertyColumn>
+                            <BbDataGridPropertyColumn TData="PortalMatchRow" TProp="string" Property="@(m => PortalText.MatchType(m.Type))" Title="Type" Width="120px">
+                                <CellTemplate>
+                                    <span class="@(context.Type == null ? "go-muted" : "")">@PortalText.MatchType(context.Type)</span>
+                                </CellTemplate>
+                            </BbDataGridPropertyColumn>
+                            <BbDataGridPropertyColumn TData="PortalMatchRow" TProp="string" Property="@(m => m.Map.Name)" Title="Map">
+                                <CellTemplate>
+                                    @context.Map.Name
+                                    @if (!context.Map.Official)
+                                    {
+                                        <span class="go-muted"> (unofficial)</span>
+                                    }
+                                </CellTemplate>
+                            </BbDataGridPropertyColumn>
+                            <BbDataGridTemplateColumn TData="PortalMatchRow" Title="Result" Width="130px">
+                                <ChildContent Context="match">
+                                    @switch (match.ResultFor(player.Id))
+                                    {
+                                        case "won":
+                                            <span class="go-result-won" data-testid="match-result">
+                                                <LucideIcon Name="trophy" Class="bb:h-4 bb:w-4 go-icon-inline" />
+                                                won
+                                            </span>
+                                            break;
+                                        case "lost":
+                                            <span data-testid="match-result">lost</span>
+                                            break;
+                                        case string other:
+                                            <span class="go-muted" data-testid="match-result">@other</span>
+                                            break;
+                                    }
+                                </ChildContent>
+                            </BbDataGridTemplateColumn>
+                            <BbDataGridTemplateColumn TData="PortalMatchRow" Title="Flags" Width="150px">
+                                <ChildContent Context="match">
+                                    <div class="go-cell-badges">
+                                        @foreach (string flag in match.Flags)
+                                        {
+                                            <BbBadge Variant="@(flag == "no_result" ? BadgeVariant.Outline : BadgeVariant.SoftDestructive)">@PortalText.MatchFlag(flag)</BbBadge>
+                                        }
+                                    </div>
+                                </ChildContent>
+                            </BbDataGridTemplateColumn>
+                        </Columns>
+                        <EmptyTemplate>
+                            <BbEmpty Size="EmptySize.Small" Title="No matches yet" Description="This player has not played a match.">
+                                <Icon>
+                                    <LucideIcon Name="swords" />
+                                </Icon>
+                            </BbEmpty>
+                        </EmptyTemplate>
+                        <LoadingTemplate>
+                            <p class="bb:p-4 bb:text-sm bb:text-muted-foreground" role="status">Loading…</p>
+                        </LoadingTemplate>
+                    </BbDataGrid>
+                    <PortalPager Paging="m_matches" Label="Match pages" Beyond="10,000+" />
+                </BbCardContent>
+            </BbCard>
+        </BbTabsContent>
+
+        <BbTabsContent Value="signins" Class="bb:mt-4">
+            @if (m_inspection is PortalInspection inspection)
+            {
+                <div class="bb:space-y-4">
+                    <BbCard>
+                        <BbCardHeader>
+                            <BbCardTitle As="h2">Sign-ins</BbCardTitle>
+                            <BbCardDescription>The accounts at sign-in providers linked to this player.</BbCardDescription>
+                        </BbCardHeader>
+                        <BbCardContent>
+                            <BbDataTable TData="PortalIdentity" Data="@inspection.Identities" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Sign-ins">
+                                <Columns>
+                                    <BbDataTableColumn TData="PortalIdentity" TValue="string" Property="@(i => i.Provider)" Header="Provider" CellClass="go-capitalize" />
+                                    <BbDataTableColumn TData="PortalIdentity" TValue="string" Property="@(i => i.ExternalId)" Header="External id">
+                                        <CellTemplate Context="identity">
+                                            @if (identity.ProfileUrl != null)
+                                            {
+                                                <BbLink Href="@identity.ProfileUrl" Target="_blank" ShowExternalIcon="true"><span class="bb:font-mono">@identity.ExternalId</span></BbLink>
+                                            }
+                                            else
+                                            {
+                                                <span class="bb:font-mono">@identity.ExternalId</span>
+                                            }
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalIdentity" TValue="DateTime" Property="@(i => i.LinkedAt)" Header="Linked">
+                                        <CellTemplate Context="identity">
+                                            <When Value="@identity.LinkedAt" />
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalIdentity" TValue="DateTime?" Property="@(i => i.LastUsedAt)" Header="Last used">
+                                        <CellTemplate Context="identity">
+                                            <When Value="@identity.LastUsedAt" Empty="never" />
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                </Columns>
+                                <EmptyTemplate>
+                                    <BbEmpty Size="EmptySize.Small" Title="No sign-in linked" Description="This player signs in with a password only, or not at all." />
+                                </EmptyTemplate>
+                            </BbDataTable>
+                        </BbCardContent>
+                    </BbCard>
+
+                    <BbCard>
+                        <BbCardHeader>
+                            <BbCardTitle As="h2">Devices</BbCardTitle>
+                            <BbCardDescription>Identifiers the game sent together at one sign-in form one device, listed with every address that device signed in from. A fingerprint is the start of the keyed hash the service stores. Open one to find every account that used it. Show values reveals what the clients sent, and every reveal is in the audit log.</BbCardDescription>
+                            @if (m_devicesRevealed)
+                            {
+                                <p class="bb:text-sm go-muted" data-testid="devices-revealed">The values the clients sent are shown; this reveal is in the audit log.</p>
+                            }
+                            else if (inspection.Devices.Any(d => d.HasValue))
+                            {
+                                <div>
+                                    <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Disabled="@m_revealing" OnClick="RevealDevicesAsync" data-testid="devices-reveal">
+                                        <LucideIcon Name="eye" Class="bb:h-4 bb:w-4" />
+                                        Show values
+                                    </BbButton>
+                                </div>
+                            }
+                        </BbCardHeader>
+                        <BbCardContent>
+                            @if (inspection.Devices.Count == 0)
+                            {
+                                <div class="go-table-frame">
+                                    <BbEmpty Size="EmptySize.Small" Title="No device on record" Description="The game has not sent identifiers at a sign-in of this player." />
+                                </div>
+                            }
+                            @for (int i = 0; i < inspection.Machines.Count; i++)
+                            {
+                                int number = i + 1;
+                                PortalMachine machine = inspection.Machines[i];
+                                <section class="go-machine" aria-label="@("Device " + number)" data-testid="device-machine">
+                                    <h3 class="go-machine-title">Device @number</h3>
+                                    <p class="go-muted bb:text-sm">First seen <When Value="@machine.FirstSeenAt" />, last seen <When Value="@machine.LastSeenAt" /></p>
+                                    @IdentifierTable(machine.Keys.Select(k => inspection.Devices.FirstOrDefault(d => d.Key == k)).OfType<PortalDevice>().ToList())
+                                    <BbDataTable TData="PortalMachineAddress" Data="@machine.Addresses" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="@("Addresses of device " + number)">
+                                        <Columns>
+                                            <BbDataTableColumn TData="PortalMachineAddress" TValue="string" Property="@(a => a.Ip)" Header="Address">
+                                                <CellTemplate Context="address">
+                                                    @if (address.Ip.Length > 0)
+                                                    {
+                                                        <BbLink Href="@PortalRoutes.InvestigateOf("ip", address.Ip)"><span class="bb:font-mono">@address.Ip</span></BbLink>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="go-muted">Unknown</span>
+                                                    }
+                                                </CellTemplate>
+                                            </BbDataTableColumn>
+                                            <BbDataTableColumn TData="PortalMachineAddress" TValue="string" Property="@(a => a.Country)" Header="Country">
+                                                <CellTemplate Context="address">
+                                                    @if (address.Country != null)
+                                                    {
+                                                        <CountryFlag Country="@address.Country" /><BbLink Href="@PortalRoutes.InvestigateOf("country", address.Country)">@address.Country</BbLink>
+                                                    }
+                                                </CellTemplate>
+                                            </BbDataTableColumn>
+                                            <BbDataTableColumn TData="PortalMachineAddress" TValue="DateTime" Property="@(a => a.FirstSeenAt)" Header="First seen">
+                                                <CellTemplate Context="address">
+                                                    <When Value="@address.FirstSeenAt" />
+                                                </CellTemplate>
+                                            </BbDataTableColumn>
+                                            <BbDataTableColumn TData="PortalMachineAddress" TValue="DateTime" Property="@(a => a.LastSeenAt)" Header="Last seen">
+                                                <CellTemplate Context="address">
+                                                    <When Value="@address.LastSeenAt" />
+                                                </CellTemplate>
+                                            </BbDataTableColumn>
+                                            <BbDataTableColumn TData="PortalMachineAddress" TValue="int" Property="@(a => a.SignIns)" Header="Sign-ins" />
+                                        </Columns>
+                                    </BbDataTable>
+                                    <CapNote Count="@machine.Addresses.Count" Cap="PortalLimits.InspectionRows" />
+                                    @if (machine.Matches.Count > 0)
+                                    {
+                                        <p class="bb:text-sm" data-testid="device-matches">
+                                            <span class="go-muted">Latest matches on this device</span>
+                                            @foreach (PortalMachineMatch played in machine.Matches)
+                                            {
+                                                <BbLink Href="@PortalRoutes.MatchPage(played.Id)"><span class="bb:font-mono">@played.Id</span></BbLink>
+                                                <span class="go-muted"><When Value="@played.StartedAt" /></span>
+                                            }
+                                        </p>
+                                    }
+                                </section>
+                            }
+                            @if (Ungrouped(inspection).Count > 0)
+                            {
+                                <section class="go-machine" aria-label="Identifiers not grouped" data-testid="device-ungrouped">
+                                    @if (inspection.Machines.Count > 0)
+                                    {
+                                        <h3 class="go-machine-title">Other identifiers</h3>
+                                        <p class="go-muted bb:text-sm">Identifiers whose device is past the list above or was removed.</p>
+                                    }
+                                    @IdentifierTable(Ungrouped(inspection))
+                                    <CapNote Count="@inspection.Devices.Count" Cap="PortalLimits.InspectionRows" />
+                                </section>
+                            }
+                        </BbCardContent>
+                    </BbCard>
+
+                    <BbCard>
+                        <BbCardHeader>
+                            <BbCardTitle As="h2">IP addresses</BbCardTitle>
+                            <BbCardDescription>The addresses of the sessions of the last 90 days, with the place and network the GeoIP databases give. Open an address or a country to find every account seen there.</BbCardDescription>
+                        </BbCardHeader>
+                        <BbCardContent>
+                            <BbDataTable TData="PortalAddress" Data="@inspection.Addresses" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="IP addresses">
+                                <Columns>
+                                    <BbDataTableColumn TData="PortalAddress" TValue="string" Property="@(a => a.Ip)" Header="Address">
+                                        <CellTemplate Context="address">
+                                            <BbLink Href="@PortalRoutes.InvestigateOf("ip", address.Ip)" data-testid="address-investigate"><span class="bb:font-mono">@address.Ip</span></BbLink>
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalAddress" TValue="string" Property="@(a => a.Country)" Header="Country">
+                                        <CellTemplate Context="address">
+                                            @if (address.Country != null)
+                                            {
+                                                <CountryFlag Country="@address.Country" /><BbLink Href="@PortalRoutes.InvestigateOf("country", address.Country)">@address.Country</BbLink>
+                                            }
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalAddress" TValue="string" Property="@(a => a.City ?? "")" Header="City" />
+                                    <BbDataTableColumn TData="PortalAddress" TValue="string" Property="@(a => PortalText.Network(a.Asn, a.NetworkOwner))" Header="Network" />
+                                    <BbDataTableColumn TData="PortalAddress" TValue="DateTime" Property="@(a => a.FirstSeenAt)" Header="First seen">
+                                        <CellTemplate Context="address">
+                                            <When Value="@address.FirstSeenAt" />
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalAddress" TValue="DateTime" Property="@(a => a.LastSeenAt)" Header="Last seen">
+                                        <CellTemplate Context="address">
+                                            <When Value="@address.LastSeenAt" />
+                                        </CellTemplate>
+                                    </BbDataTableColumn>
+                                    <BbDataTableColumn TData="PortalAddress" TValue="int" Property="@(a => a.Events)" Header="Sessions" />
+                                </Columns>
+                                <EmptyTemplate>
+                                    <BbEmpty Size="EmptySize.Small" Title="No session on record" />
+                                </EmptyTemplate>
+                            </BbDataTable>
+                            <CapNote Count="@inspection.Addresses.Count" Cap="PortalLimits.InspectionRows" />
+                        </BbCardContent>
+                    </BbCard>
+                </div>
+            }
+            else
+            {
+                <BbCard>
+                    <BbCardContent Class="bb:pt-6">
+                        <InspectionNote Permitted="@Session.Can(PortalPermissions.PlayersInspect)" Error="@m_inspectionError" />
+                    </BbCardContent>
+                </BbCard>
+            }
+        </BbTabsContent>
+
+        <BbTabsContent Value="duplicates" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Possible duplicate accounts</BbCardTitle>
+                    <BbCardDescription>Other accounts seen on the same device (strong) or only on the same address (weak). A match is a hint: validate it manually before acting.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent>
+                    @if (m_inspection is PortalInspection found)
+                    {
+                        <BbDataTable TData="PortalDuplicate" Data="@found.Duplicates" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Possible duplicate accounts">
+                            <Columns>
+                                <BbDataTableColumn TData="PortalDuplicate" TValue="string" Property="@(d => d.FullName)" Header="Player">
+                                    <CellTemplate Context="duplicate">
+                                        <BbLink Href="@PortalRoutes.PlayerPage(duplicate.Id)">@duplicate.FullName</BbLink>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalDuplicate" TValue="string" Property="@(d => d.State)" Header="State">
+                                    <CellTemplate Context="duplicate">
+                                        <BbBadge Variant="@PortalBadges.OfPlayerState(duplicate.State)">@PortalWords.PlayerState(duplicate.State)</BbBadge>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalDuplicate" TValue="string" Property="@(d => d.Match == "device" ? $"{d.Shared} shared device value(s)" : $"{d.Shared} shared address(es)")" Header="Match" />
+                                <BbDataTableColumn TData="PortalDuplicate" TValue="string" Property="@(d => d.Match)" Header="Confidence">
+                                    <CellTemplate Context="duplicate">
+                                        <BbBadge Variant="@(duplicate.Match == "device" ? BadgeVariant.SoftDestructive : BadgeVariant.Outline)">@(duplicate.Match == "device" ? "strong" : "weak")</BbBadge>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalDuplicate" TValue="DateTime?" Property="@(d => d.LastSeenAt)" Header="Last seen">
+                                    <CellTemplate Context="duplicate">
+                                        <When Value="@duplicate.LastSeenAt" Empty="never" />
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                            </Columns>
+                            <EmptyTemplate>
+                                <BbEmpty Size="EmptySize.Small" Title="No duplicates" Description="No other account shares a device or an address.">
+                                    <Icon>
+                                        <LucideIcon Name="users" />
+                                    </Icon>
+                                </BbEmpty>
+                            </EmptyTemplate>
+                        </BbDataTable>
+                        <CapNote Count="@found.Duplicates.Count" Cap="PortalLimits.Duplicates" />
+                    }
+                    else
+                    {
+                        <InspectionNote Permitted="@Session.Can(PortalPermissions.PlayersInspect)" Error="@m_inspectionError" />
+                    }
+                </BbCardContent>
+            </BbCard>
+        </BbTabsContent>
+
+        <BbTabsContent Value="connections" Class="bb:mt-4">
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2">Connection reports</BbCardTitle>
+                    <BbCardDescription>The connection attempts this player reported and the ones other players reported to this player, the newest first. Opening the tab is in the audit log.</BbCardDescription>
+                </BbCardHeader>
+                <BbCardContent>
+                    <ConnectionReportTable @key="Id" Load="@((start, count, token) => Api.GetPlayerConnectionsAsync(Id, start, count, token))" ShowLobby="true" />
+                </BbCardContent>
+            </BbCard>
+        </BbTabsContent>
+    </BbTabs>
+
+    <BbDialog @bind-Open="m_dialogOpen">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>@TitleOf(player)</BbDialogTitle>
+                <BbDialogDescription>@DescriptionOf()</BbDialogDescription>
+            </BbDialogHeader>
+            <div class="bb:space-y-4">
+                @if (m_action == "rename")
+                {
+                    <div class="bb:space-y-2">
+                        <BbLabel For="new-name">New player name</BbLabel>
+                        <BbInput Id="new-name" @bind-Value="m_name" autocomplete="off" spellcheck="false" />
+                    </div>
+                }
+                @if (m_action != "revoke_role")
+                {
+                    <div class="bb:space-y-2">
+                        <BbLabel For="reason">Reason@(ReasonRequired ? " (required)" : " (optional)")</BbLabel>
+                        <BbTextarea Id="reason" @bind-Value="m_reason" UpdateTiming="UpdateTiming.Immediate" Placeholder="Kept in the audit log…" autocomplete="off" />
+                        @if (NeedsReason)
+                        {
+                            <p id="reason-needed" class="bb:flex bb:items-center bb:gap-2 bb:text-sm bb:font-medium" data-testid="reason-needed">
+                                <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4 bb:shrink-0" />
+                                @ReasonNeededText
+                            </p>
+                        }
+                    </div>
+                }
+            </div>
+            <BbDialogFooter>
+                <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_dialogOpen = false)" Disabled="@m_saving">Cancel</BbButton>
+                <BbButton Variant="@(m_action is "delete_sanction" or "revoke_role" or "reset_name" or "password_reset" or "two_factor_reset" ? ButtonVariant.Destructive : ButtonVariant.Default)" OnClick="ConfirmAsync" Loading="@m_saving" Disabled="@NeedsReason" title="@(NeedsReason ? ReasonNeededText : null)" aria-describedby="@(NeedsReason ? "reason-needed" : null)" data-testid="confirm">@ConfirmLabel</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+
+    <SanctionDialog PlayerId="@Id" PlayerName="@player.FullName" Action="@m_sanction" @bind-Open="m_sanctionOpen" OnDone="LoadAsync" />
+
+    <BbDialog Open="@(m_password != null)" OpenChanged="@((bool open) => { if (!open) m_password = null; })">
+        <BbDialogContent>
+            <BbDialogHeader>
+                <BbDialogTitle>Copy the new password now</BbDialogTitle>
+                <BbDialogDescription>The new password of @player.FullName</BbDialogDescription>
+            </BbDialogHeader>
+            <div class="bb:space-y-4">
+                <BbAlert Variant="AlertVariant.Warning">
+                    <Icon>
+                        <LucideIcon Name="triangle-alert" Class="bb:h-4 bb:w-4" />
+                    </Icon>
+                    <ChildContent>
+                        <BbAlertTitle>This is the only time the password is shown</BbAlertTitle>
+                        <BbAlertDescription>Give it only to the owner of the account, in a private message after checking who they are, never in a public channel. Ask them to change it after signing in. Once this dialog closes, a lost password can only be reset again.</BbAlertDescription>
+                    </ChildContent>
+                </BbAlert>
+                <div class="bb:flex bb:items-center bb:gap-2">
+                    <BbInput Value="@m_password" readonly Class="bb:font-mono bb:flex-1" AriaLabel="The new password" data-testid="password-secret" />
+                    <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="CopyPasswordAsync" data-testid="copy-password">
+                        <LucideIcon Name="copy" Class="bb:h-4 bb:w-4" />
+                        Copy
+                    </BbButton>
+                </div>
+            </div>
+            <BbDialogFooter>
+                <BbButton OnClick="@(() => m_password = null)" data-testid="password-done">I passed it on</BbButton>
+            </BbDialogFooter>
+        </BbDialogContent>
+    </BbDialog>
+}
+
+@code {
+    [Parameter]
+    public long Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    [SupplyParameterFromQuery(Name = "action")]
+    public string? Action { get; set; }
+
+    [CascadingParameter]
+    public PortalLayout? Shell { get; set; }
+
+    private const string RenameBlocked = "Name is managed by the sign-in provider";
+
+    private string m_tab = "activity";
+    private PortalPaging<PortalMatchRow> m_matches = default!;
+
+    private bool CanSeeCases => Session.Can(PortalPermissions.Kick) || Session.Can(PortalPermissions.Mute) || Session.Can(PortalPermissions.Ban) || Session.Can(PortalPermissions.AnticheatReview);
+
+    private bool ShowsRoles(PortalPlayer player) => player.RoleGrants.Count > 0 || Session.Can(PortalPermissions.RolesManage);
+
+    // An address tab the viewer cannot see falls back to activity
+    private IEnumerable<string> VisibleTabs(PortalPlayer player)
+    {
+        yield return "activity";
+        yield return "sanctions";
+        if (CanSeeCases)
+        {
+            yield return "cases";
+        }
+        yield return "matches";
+        if (Session.Can(PortalPermissions.PlayersInspect))
+        {
+            yield return "signins";
+            yield return "duplicates";
+        }
+        yield return "connections";
+        if (ShowsRoles(player))
+        {
+            yield return "roles";
+        }
+    }
+
+    private PortalPlayer? m_player;
+    private PortalInspection? m_inspection;
+    // the Connections tab loads on first open; the host audits that read
+    private string? m_error;
+    private string? m_inspectionError;
+    // the devices carry the values the clients sent, each reveal is a device_reveal audit row on the host
+    private bool m_devicesRevealed;
+    private bool m_revealing;
+
+    private bool m_dialogOpen;
+    private bool m_saving;
+    private string m_action = "kick";
+    private PortalSanction? m_lifting;
+    private string? m_name;
+    private string? m_reason;
+    private string m_sanction = "kick";
+    private bool m_sanctionOpen;
+    private string? m_role;
+    private string? m_grantRole;
+    private string m_discordID = "";
+    private bool m_linkingDiscord;
+    private bool m_granting;
+
+    private string? m_password;
+
+    private bool ReasonRequired => m_action is "delete_sanction" or "password_reset" or "two_factor_reset";
+
+    private string? m_matchesError;
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    protected override void OnInitialized()
+    {
+        m_matches = new PortalPaging<PortalMatchRow>(Navigation);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        m_tab = Tab ?? "activity";
+        if (m_player?.Id == Id)
+        {
+            await LoadCasesAsync();
+            return;
+        }
+
+        m_player = null;
+        m_inspection = null;
+        m_inspectionError = null;
+        m_devicesRevealed = false;
+        m_cases = null;
+        m_filed = null;
+        m_casesError = null;
+        m_eac = [];
+        m_epic = [];
+        await LoadAsync();
+
+        // the host audits this read, so it runs once per opened page and not after each action
+        if (m_player != null && Session.Can(PortalPermissions.PlayersInspect))
+        {
+            PortalAnswer<PortalInspection> answer = await Api.GetInspectionAsync(Id);
+            m_inspection = answer.Value;
+            m_inspectionError = answer.Ok ? null : answer.Error;
+        }
+        await LoadCasesAsync();
+        OpenFromQuery();
+    }
+
+    private static List<PortalDevice> Ungrouped(PortalInspection inspection)
+    {
+        var grouped = inspection.Machines.SelectMany(m => m.Keys).ToHashSet();
+        return inspection.Devices.Where(d => !grouped.Contains(d.Key)).ToList();
+    }
+
+    private RenderFragment IdentifierTable(IReadOnlyList<PortalDevice> devices) =>
+        @<BbDataTable TData="PortalDevice" Data="@devices" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Identifiers">
+            <Columns>
+                <BbDataTableColumn TData="PortalDevice" TValue="string" Property="@(d => PortalInvestigation.LabelOf(d.Kind))" Header="Identifier" />
+                <BbDataTableColumn TData="PortalDevice" TValue="string" Property="@(d => d.Fingerprint)" Header="Fingerprint">
+                    <CellTemplate Context="device">
+                        @if (device.Key.Length > 0)
+                        {
+                            <BbLink Href="@PortalRoutes.InvestigateDevice(device.Kind, device.Key)" data-testid="device-investigate"><span class="bb:font-mono">@device.Fingerprint</span></BbLink>
+                        }
+                        else
+                        {
+                            <span class="bb:font-mono">@device.Fingerprint</span>
+                        }
+                        @if (device.Value != null)
+                        {
+                            <div class="bb:font-mono bb:text-xs" data-testid="device-value">@device.Value</div>
+                        }
+                    </CellTemplate>
+                </BbDataTableColumn>
+                <BbDataTableColumn TData="PortalDevice" TValue="string" Property="@(d => d.Vendor ?? "")" Header="Vendor" />
+                <BbDataTableColumn TData="PortalDevice" TValue="DateTime" Property="@(d => d.FirstSeenAt)" Header="First seen">
+                    <CellTemplate Context="device">
+                        <When Value="@device.FirstSeenAt" />
+                    </CellTemplate>
+                </BbDataTableColumn>
+                <BbDataTableColumn TData="PortalDevice" TValue="DateTime" Property="@(d => d.LastSeenAt)" Header="Last seen">
+                    <CellTemplate Context="device">
+                        <When Value="@device.LastSeenAt" />
+                    </CellTemplate>
+                </BbDataTableColumn>
+            </Columns>
+        </BbDataTable>;
+
+    private async Task RevealDevicesAsync()
+    {
+        m_revealing = true;
+        PortalAnswer<PortalInspection> answer = await Api.GetInspectionAsync(Id, raw: true);
+        m_revealing = false;
+        if (answer.Ok)
+        {
+            m_inspection = answer.Value;
+            m_devicesRevealed = true;
+        }
+        else
+        {
+            m_inspectionError = answer.Error;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        PortalAnswer<PortalPlayer> answer = await Api.GetPlayerAsync(Id);
+        m_player = answer.Value;
+        m_error = answer.Ok ? null : answer.Error;
+        if (m_player != null)
+        {
+            Shell?.SetCrumb(m_player.FullName);
+        }
+
+        // a sanction an automated rule made names the rule, which staff with rules.manage read by its name
+        if (m_ruleNames.Count == 0 && Session.Can(PortalPermissions.RulesManage) && m_player?.Sanctions.Any(s => s.CreatedByKind == "automation") == true)
+        {
+            foreach (bool archived in new[] { false, true })
+            {
+                foreach (PortalRule rule in (await Api.ListRulesAsync(archived)).Value?.Rules ?? [])
+                {
+                    m_ruleNames[rule.Id] = rule.Name;
+                }
+            }
+        }
+    }
+
+    private Dictionary<long, string> m_ruleNames = new();
+
+    private string MakerOf(PortalSanction sanction) => sanction switch
+    {
+        { CreatedBy: PortalMember by } => by.FullName,
+        { CreatedByKind: "automation" } => PortalText.RuleActorText(sanction.CreatedByName, PortalText.RuleActor(sanction.CreatedByName) is (long id, _) ? m_ruleNames.GetValueOrDefault(id) : null),
+        { CreatedByKind: string kind } when kind != "user" => PortalText.ActorKind(kind),
+        _ => "the service"
+    };
+
+    private async ValueTask<BlazorBlueprint.Primitives.DataGrid.DataGridResult<PortalMatchRow>> LoadMatchesAsync(BlazorBlueprint.Primitives.DataGrid.DataGridRequest request)
+    {
+        PortalAnswer<PortalMatchPage> answer = await Api.ListMatchesAsync(PortalMatchQuery.OfPlayer(Id), request.StartIndex, PortalGrid.CountOf(request), request.CancellationToken);
+        string? error = answer.Ok ? null : answer.Error;
+        if (error != m_matchesError)
+        {
+            m_matchesError = error;
+            StateHasChanged();
+        }
+        return m_matches.Take(request, answer.Value is PortalMatchPage page ? new PortalPage<PortalMatchRow>(page.Matches, page.Total, page.HasNext) : null);
+    }
+
+    // the Cases tab loads on first open; the host audits that read
+    private List<PortalCaseSummary>? m_cases;
+    private string? m_casesError;
+    private PortalReporterScore? m_filed;
+    private List<PortalCaseSignal> m_eac = [];
+    private List<PortalCaseSignal> m_epic = [];
+
+    private async Task LoadCasesAsync()
+    {
+        if (m_cases != null || m_tab != "cases" || !CanSeeCases)
+        {
+            return;
+        }
+        PortalAnswer<PortalCase> answer = await Api.GetWaitingCaseAsync(Id);
+        m_casesError = answer.Ok ? null : answer.Error;
+        m_cases = (answer.Value?.Standing.PriorCases ?? []).ToList();
+        m_filed = (await Api.GetReporterScoreAsync(Id)).Value?.ReporterScore;
+        m_eac = (answer.Value?.Signals ?? []).Where(signal => signal.Kind == "eac").ToList();
+        m_epic = (answer.Value?.Signals ?? []).Where(signal => signal.Kind == "epic").ToList();
+    }
+
+    private bool NeedsReason => ReasonRequired && String.IsNullOrWhiteSpace(m_reason);
+
+    private string ReasonNeededText => "Type a reason to confirm. It is kept in the audit log.";
+
+    // a link with ?action=mute opens the mute dialog, the same dialog and reason rules apply
+    private void OpenFromQuery()
+    {
+        if (Action == "mute" && m_player != null && Session.Can(PortalPermissions.Mute))
+        {
+            Open("mute");
+        }
+        if (Action != null)
+        {
+            Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("action", (string?)null), replace: true);
+        }
+    }
+
+    private void ShowTab(string tab)
+    {
+        m_tab = tab;
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("tab", tab == "activity" ? null : tab), replace: true);
+    }
+
+    private static string StateOf(PortalSanction sanction) => sanction.Active ? "active" : sanction.LiftedAt != null ? "lifted" : sanction.Type == "kick" ? "done" : "expired";
+
+    private string TitleOf(PortalPlayer player) => m_action switch
+    {
+        "lift" => $"Lift the {m_lifting?.Type} of {player.FullName}",
+        "delete_sanction" => $"Delete the {m_lifting?.Type} of {player.FullName}",
+        "revoke_role" => $"Revoke {m_role} from {player.FullName}",
+        "rename" => $"Rename {player.FullName}",
+        "reset_name" => $"Reset the name of {player.FullName}",
+        "password_reset" => $"Reset the password of {player.FullName}",
+        "two_factor_reset" => $"Turn off two-factor sign-in of {player.FullName}",
+        _ => $"{char.ToUpperInvariant(m_action[0])}{m_action.Substring(1)} {player.FullName}"
+    };
+
+    private string ConfirmLabel => m_action switch
+    {
+        "lift" => "Lift sanction",
+        "delete_sanction" => "Delete sanction",
+        "revoke_role" => "Revoke role",
+        "rename" => "Rename player",
+        "reset_name" => "Reset name",
+        "password_reset" => "Reset password",
+        "two_factor_reset" => "Turn off two-factor",
+        _ => "Confirm"
+    };
+
+    private string DescriptionOf() => m_action switch
+    {
+        "rename" => "Replaces an offensive name. The tag stays.",
+        "reset_name" => "A placeholder replaces the name and every sign-in of the player ends now. The player picks a new name at the next sign-in.",
+        "password_reset" => "A new random password replaces the current one at once and is shown to you once. The old password stops working, a lockout ends, the player is signed out of the game everywhere at once and website sign-ins end within a minute. Only do this after checking that you are talking to the owner of the account.",
+        "two_factor_reset" => "Two-factor sign-in turns off at once: the authenticator app and every recovery code are removed, the password stays. A lockout ends, the player is signed out of the game everywhere at once and website sign-ins end within a minute. The player can set it up again. Only do this after checking that you are talking to the owner of the account.",
+        "revoke_role" => "The player loses this role and its permissions at once. The change is in the audit log.",
+        "delete_sanction" => "The record, its appeal and its evidence are removed for good. An active mute or ban ends first. The audit log keeps one row with the type, the dates and the reason given.",
+        _ => "The sanction ends now and stays on record."
+    };
+
+    private void Open(string action, PortalSanction? sanction = null)
+    {
+        if (action is "kick" or "mute" or "ban")
+        {
+            m_sanction = action;
+            m_sanctionOpen = true;
+            return;
+        }
+        m_action = action;
+        m_lifting = sanction;
+        m_name = m_player?.Name;
+        m_reason = null;
+        m_dialogOpen = true;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        string? reason = String.IsNullOrWhiteSpace(m_reason) ? null : m_reason.Trim();
+
+        m_saving = true;
+        if (m_action == "password_reset")
+        {
+            PortalAnswer<PortalPasswordReset> reset = await Api.ResetPasswordAsync(Id, reason);
+            m_saving = false;
+            m_dialogOpen = false;
+            if (reset.Ok)
+            {
+                m_password = reset.Value!.Password;
+            }
+            else
+            {
+                Toasts.Error(PortalText.Error(reset.Error), "Not done");
+            }
+            return;
+        }
+
+        PortalOutcome outcome = m_action switch
+        {
+            "revoke_role" => await Api.RevokeRoleAsync(Id, m_role!),
+            "lift" => await Api.LiftSanctionAsync(m_lifting!.Id, reason),
+            "delete_sanction" => await Api.DeleteSanctionAsync(m_lifting!.Id, reason),
+            "rename" => await Api.RenamePlayerAsync(Id, m_name, reason),
+            "reset_name" => await Api.ResetNameAsync(Id, reason),
+            "two_factor_reset" => await Api.ResetTwoFactorAsync(Id, reason),
+            _ => throw new InvalidOperationException("Unknown action " + m_action)
+        };
+        m_saving = false;
+        m_dialogOpen = false;
+
+        if (outcome.Ok)
+        {
+            Toasts.Success("The change is saved and in the audit log.", "Done");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not done");
+        }
+        await LoadAsync();
+    }
+
+    private async Task CopyPasswordAsync()
+    {
+        if (m_password != null && await Api.CopyAsync(m_password))
+        {
+            Toasts.Success("The password is on the clipboard.", "Copied");
+        }
+    }
+
+    // Revoking asks first; the dialog carries no reason, the roles routes take none
+    private void OpenRevoke(string role)
+    {
+        m_role = role;
+        Open("revoke_role");
+    }
+
+    private static string[] Grantable(PortalPlayer player) => player.AssignableRoles.Where(role => !player.RoleGrants.Any(g => g.Local && g.Role == role)).ToArray();
+
+    private string GrantChoice(string[] grantable) => m_grantRole != null && grantable.Contains(m_grantRole) ? m_grantRole : grantable[0];
+
+    private async Task GrantAsync()
+    {
+        string[] grantable = m_player == null ? [] : Grantable(m_player);
+        if (grantable.Length == 0)
+        {
+            return;
+        }
+
+        string role = GrantChoice(grantable);
+        m_granting = true;
+        PortalOutcome outcome = await Api.GrantRoleAsync(Id, role);
+        m_granting = false;
+        m_grantRole = null;
+
+        if (outcome.Ok)
+        {
+            Toasts.Success($"{role} is granted and in the audit log.", "Done");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not done");
+        }
+        await LoadAsync();
+    }
+
+    private async Task LinkDiscordAsync()
+    {
+        string discordID = m_discordID.Trim();
+        if (discordID.Length == 0)
+        {
+            return;
+        }
+
+        m_linkingDiscord = true;
+        PortalOutcome outcome = await Api.LinkDiscordBotAsync(Id, discordID);
+        m_linkingDiscord = false;
+
+        if (outcome.Ok)
+        {
+            m_discordID = "";
+            Toasts.Success("The Discord account is linked for the bot and in the audit log.", "Done");
+        }
+        else
+        {
+            Toasts.Error(outcome.Error == "invalid_argument" ? "That isn't a Discord user id: 15 to 20 digits." : PortalText.Error(outcome.Error), "Not done");
+        }
+        await LoadAsync();
+    }
+
+    private async Task UnlinkDiscordAsync()
+    {
+        m_linkingDiscord = true;
+        PortalOutcome outcome = await Api.UnlinkDiscordBotAsync(Id);
+        m_linkingDiscord = false;
+
+        if (outcome.Ok)
+        {
+            Toasts.Success("The Discord account is no longer linked for the bot.", "Done");
+        }
+        else
+        {
+            Toasts.Error(PortalText.Error(outcome.Error), "Not done");
+        }
+        await LoadAsync();
+    }
+}

@@ -1,0 +1,13 @@
+@* The host cuts the list at Cap rows, so a full list may hold more *@
+@if (Count >= Cap)
+{
+    <p class="bb:mt-2 bb:text-xs bb:text-muted-foreground" role="note" data-testid="cap-note">Only the first @PortalText.Count(Cap) are listed.</p>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public int Count { get; set; }
+
+    [Parameter, EditorRequired]
+    public int Cap { get; set; }
+}

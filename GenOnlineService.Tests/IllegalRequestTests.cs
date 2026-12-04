@@ -1,5 +1,6 @@
 using Database;
 using GenOnlineService.Failover;
+using GenOnlineService.Portal.Client;
 using GenOnlineService.Realtime;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -85,7 +86,12 @@ namespace GenOnlineService.Tests
 		public void NoListOrCaseKindNamesTheDroppedKinds()
 		{
 			string[] dropped = ["new_accounts", "quickmatch_rules"];
+
+			Assert.DoesNotContain(PortalReviewList.All, list => dropped.Contains(list.Kind));
+			Assert.DoesNotContain(PortalCaseKinds.All, kind => dropped.Contains(kind));
 			Assert.DoesNotContain(AntiCheatReviewKinds.All, kind => dropped.Contains(kind));
+			Assert.Equal("Illegal requests", PortalReviewList.Find("illegal_requests")?.Title);
+			Assert.Equal(PortalReviewList.All.Select(list => list.Kind).Order(), AntiCheatReviewKinds.All.Order());
 		}
 
 		[ProbeTheory]

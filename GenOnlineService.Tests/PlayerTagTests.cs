@@ -110,11 +110,21 @@ public class PlayerTagTests
 		db.Blocks.Add(new UserBlock { UserId = me, BlockedUserId = blocked, CreatedAt = now });
 		await db.SaveChangesAsync();
 		db.ChangeTracker.Clear();
+
+		SocialLists lists = await SocialActions.ListsAsync(db, me);
+		Assert.Equal("0042", lists.Friends.Single(f => f.Id == friend).Tag);
+		Assert.Null(lists.Friends.Single(f => f.Id == untagged).Tag);
+		Assert.Equal("0007", Assert.Single(lists.Incoming).Tag);
+		Assert.Equal("0008", Assert.Single(lists.Outgoing).Tag);
+		Assert.Equal("0009", Assert.Single(lists.Blocked).Tag);
 	}
+
+	// Other tests put small user ids online with their own name and tag, so these users take ids no other test uses
+	private static long s_nextID = 9_000_000;
 
 	private static async Task<long> AddUser(AppDbContext db, string name, int tag)
 	{
-		User user = new User { Username = name, UsernameNormalized = NameNormalizer.Normalize(name), NameTag = tag, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
+		User user = new User { ID = Interlocked.Increment(ref s_nextID), Username = name, UsernameNormalized = NameNormalizer.Normalize(name), NameTag = tag, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow };
 		db.Users.Add(user);
 		await db.SaveChangesAsync();
 		return user.ID;

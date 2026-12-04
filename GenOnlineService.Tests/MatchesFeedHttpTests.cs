@@ -32,6 +32,14 @@ public class MatchesFeedHttpTests
 {
 	private sealed record Answer(int Status, JsonElement Body, string Link);
 
+	private static async Task<Answer> Get(ProbeDatabase probe, string query, long? player = null)
+	{
+		MatchesController controller = Controller(probe, player == null ? "/api/v1/matches" : $"/api/v1/players/{player}/matches", query);
+		(int status, JsonElement body) = Read(player == null ? await controller.List() : await controller.OfPlayer(player.Value));
+		var headers = controller.HttpContext.Response.Headers;
+		return new Answer(status, body, headers.Link.ToString());
+	}
+
 	// The query of one rel of a Link header
 	private static string LinkQuery(string link, string rel)
 	{
@@ -60,6 +68,33 @@ public class MatchesFeedHttpTests
 	{
 		await using ProbeDatabase? probe = await Seeded(provider);
 		if (probe == null) return;
+
+		Answer first = await Get(probe, "?per_page=2");
+		Assert.Equal(200, first.Status);
+		Assert.Equal(new long[] { 5, 4 }, IdsOf(first.Body));
+		Assert.False(first.Body.TryGetProperty("prev_cursor", out _));
+		Assert.False(first.Body.TryGetProperty("partial", out _));
+		string nextQuery = LinkQuery(first.Link, "next");
+		Assert.Equal($"?cursor={first.Body.GetProperty("next_cursor").GetString()}&per_page=2", nextQuery);
+		Assert.DoesNotContain("rel=\"prev\"", first.Link);
+
+		Answer second = await Get(probe, nextQuery);
+		Assert.Equal(new long[] { 3, 2 }, IdsOf(second.Body));
+		Answer third = await Get(probe, LinkQuery(second.Link, "next"));
+		Assert.Equal(new long[] { 1 }, IdsOf(third.Body));
+		Assert.False(third.Body.TryGetProperty("next_cursor", out _));
+		Answer back = await Get(probe, LinkQuery(third.Link, "prev"));
+		Assert.Equal(new long[] { 3, 2 }, IdsOf(back.Body));
+		Answer start = await Get(probe, LinkQuery(back.Link, "prev"));
+		Assert.Equal(new long[] { 5, 4 }, IdsOf(start.Body));
+
+		// the cursor keeps the filters and the player of the route
+		Answer filtered = await Get(probe, "?map=Tournament%20Desert&order=asc&per_page=2", player: 5);
+		Assert.Equal(new long[] { 1, 3 }, IdsOf(filtered.Body));
+		Assert.Equal(new long[] { 4, 5 }, IdsOf((await Get(probe, LinkQuery(filtered.Link, "next"), player: 5)).Body));
+		Assert.Equal(400, (await Get(probe, LinkQuery(filtered.Link, "next"), player: 6)).Status);
+
+		Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, IdsOf((await Get(probe, "?sort=id&order=asc")).Body));
 	}
 
 	[ProbeTheory]
@@ -68,6 +103,13 @@ public class MatchesFeedHttpTests
 	{
 		await using ProbeDatabase? probe = await Seeded(provider);
 		if (probe == null) return;
+
+		Answer unknown = await Get(probe, "", player: 99);
+		Assert.Equal(404, unknown.Status);
+		Assert.Equal("not_found", unknown.Body.GetProperty("error").GetString());
+		Assert.Equal(404, (await Get(probe, "?map=x", player: 99)).Status);
+
+		Assert.Equal(new long[] { 5, 4, 3, 2, 1 }, IdsOf((await Get(probe, "", player: 5)).Body));
 	}
 
 	[ProbeTheory]
@@ -76,11 +118,24 @@ public class MatchesFeedHttpTests
 	{
 		await using ProbeDatabase? probe = await Seeded(provider);
 		if (probe == null) return;
+
+		foreach ((string query, long? player, string name) in new (string, long?, string)[] { ("?after_id=1", null, "after_id"), ("?since=2026-11-01T00:00:00Z", null, "since"), ("?before_id=3", 5, "before_id") })
+		{
+			Answer answer = await Get(probe, query, player);
+			Assert.True(answer.Status == 400, $"{query}: {answer.Status} {answer.Body}");
+			Assert.Equal("unknown_parameter", answer.Body.GetProperty("error").GetString());
+			Assert.Equal(name, answer.Body.GetProperty("params").GetProperty("parameter").GetString());
+		}
 	}
 
 	[Fact]
 	public void TheListsNeedMatchHistoryRead()
 	{
+		foreach (string action in new[] { nameof(MatchesController.List), nameof(MatchesController.OfPlayer) })
+		{
+			AuthorizeAttribute authorize = typeof(MatchesController).GetMethod(action)!.GetCustomAttribute<AuthorizeAttribute>()!;
+			Assert.Equal(PermissionPolicies.For(Permissions.MatchHistoryRead), authorize.Policy);
+		}
 	}
 
 	private static string CursorWith(string cursor, Action<JsonObject> change)
@@ -96,6 +151,48 @@ public class MatchesFeedHttpTests
 	{
 		await using ProbeDatabase? probe = await Seeded(provider);
 		if (probe == null) return;
+		string cursor = (await Get(probe, "?per_page=1&map=Tournament%20Desert")).Body.GetProperty("next_cursor").GetString()!;
 		string Q(string value) => Uri.EscapeDataString(value);
+
+		(string Query, long? Player, string Code, string? Parameter)[] cases =
+		[
+			("?per_page=0", null, "invalid_argument", null),
+			("?per_page=101", null, "invalid_argument", null),
+			("?finished_after=2026-11-01", null, "invalid_parameter", "finished_after"),
+			("?finished_after=2026-11-02T00:00:00Z&finished_before=2026-11-01T00:00:00Z", null, "invalid_parameter", "finished_before"),
+			("?duration_min=10&duration_max=5", null, "invalid_parameter", "duration_max"),
+			("?team_size=5", null, "invalid_parameter", "team_size"),
+			("?type=ranked", null, "invalid_parameter", "type"),
+			("?player=5,5", null, "invalid_parameter", "player"),
+			("?player=1&player=2&player=3&player=4&player=6", null, "invalid_parameter", "player"),
+			("?player=1,2,3,4", 5, "invalid_parameter", "player"),
+			("?map=a&map=b", null, "invalid_parameter", "map"),
+			("?sort=id&map=Tournament%20Desert", null, "invalid_parameter", "map"),
+			("?sort=name", null, "invalid_parameter", "sort"),
+			("?faction=1", null, "filter_requires_player", "faction"),
+			("?faction=1", 5, "filter_requires_game", "faction"),
+			("?game=none", null, "invalid_parameter", "game"),
+			("?result=win", null, "filter_requires_player", "result"),
+			("?maps=x", null, "unknown_parameter", "maps"),
+			("?cursor=" + Q(cursor) + "&map=Alpine%20Assault", null, "invalid_cursor", null),
+			("?cursor=" + Q(cursor.Substring(0, cursor.Length - 4)), null, "invalid_cursor", null),
+			("?cursor=" + Q("x" + cursor), null, "invalid_cursor", null),
+			("?cursor=" + Q(CursorWith(cursor, json => json["v"] = 2)), null, "invalid_cursor", null),
+			("?cursor=" + Q(CursorWith(cursor, json => json["f"]!["map"] = "Alpine Assault")), null, "invalid_cursor", null),
+			("?cursor=" + Q(new string('a', 513)), null, "invalid_cursor", null),
+		];
+		foreach ((string query, long? player, string code, string? parameter) in cases)
+		{
+			Answer answer = await Get(probe, query, player);
+			Assert.True(answer.Status == 400, $"{query}: {answer.Status} {answer.Body}");
+			Assert.True(code == answer.Body.GetProperty("error").GetString(), $"{query}: {answer.Body}");
+			if (parameter != null)
+			{
+				Assert.Equal(parameter, answer.Body.GetProperty("params").GetProperty("parameter").GetString());
+			}
+		}
+
+		// a cursor with its own filters edited consistently still only reads what the filters allow
+		Assert.Equal(200, (await Get(probe, "?cursor=" + Q(cursor) + "&per_page=3")).Status);
 	}
 }

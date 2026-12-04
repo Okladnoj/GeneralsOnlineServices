@@ -1324,7 +1324,6 @@ namespace GenOnlineService
 
         public const int DefaultSlotCount = 8;
 		public const int ExtendedSlotCount = 12;
-		public const string TwelveSlotsFlag = "client.lobby.twelve_slots";
 		public static int SlotCountFor(int maxPlayers) => maxPlayers > DefaultSlotCount ? ExtendedSlotCount : DefaultSlotCount;
 
 		// The slot ranges the game itself accepts (GameInfo.cpp ParseAsciiStringToGameInfo), the client indexes arrays with these
@@ -1865,7 +1864,9 @@ public async Task FinalizeACChecks()
 			m_EverMemberUserIDs[playerSession.m_UserID] = 0;
 			RefreshLobbyNamesLocked();
 
+			Int16 oldRoom = playerSession.networkRoomID;
 			playerSession.TryUpdateSessionNetworkRoom(-1);
+			RealtimeHub.LeaveRoomForLobby(playerSession, oldRoom);
 
 			playerSession.UpdateSessionLobbyID(LobbyID);
 

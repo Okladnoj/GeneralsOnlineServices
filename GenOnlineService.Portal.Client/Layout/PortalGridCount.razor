@@ -1,0 +1,34 @@
+@* The short count above a paged list, as "687 words", see PortalPager for the usage *@
+@typeparam T where T : class
+@implements IDisposable
+
+<span class="go-grid-count go-num" data-testid="grid-count">@(Paging.Loaded ? PortalGrid.Summary(Paging.Page, Paging.Size, Paging.Shown, Paging.Total, Paging.HasNext, One, Many, Beyond) : "")</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public PortalPaging<T> Paging { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string One { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Many { get; set; } = "";
+
+    [Parameter]
+    public string Beyond { get; set; } = "many";
+
+    protected override void OnInitialized()
+    {
+        Paging.Changed += OnChanged;
+    }
+
+    private void OnChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        Paging.Changed -= OnChanged;
+    }
+}

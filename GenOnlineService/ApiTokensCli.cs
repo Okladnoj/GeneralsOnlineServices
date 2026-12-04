@@ -39,9 +39,12 @@ namespace GenOnlineService
 			+ "  GenOnlineService tokens list [--owner service:<name>|user:<id>] [--all true]\n"
 			+ "  GenOnlineService tokens create --owner service:<name>|user:<id> --name <name> --scopes <p1,p2> --expires <yyyy-mm-dd> [--allowed-ips <cidr,cidr>]\n"
 			+ "  GenOnlineService tokens rotate <id> [--overlap-minutes <0-1440>] [--expires <yyyy-mm-dd>]\n"
-			+ "  GenOnlineService tokens revoke <id> [--reason <text>]";
+			+ "  GenOnlineService tokens revoke <id> [--reason <text>]\n"
+			+ "create takes a prepared token from " + TokenVariable + " instead and then prints none.";
 
-		private sealed class CliException : Exception
+		public const string TokenVariable = "GENONLINE_API_TOKEN";
+
+		internal sealed class CliException : Exception
 		{
 			public CliException(string message) : base(message) { }
 		}
@@ -266,12 +269,33 @@ namespace GenOnlineService
 			List<string> scopes = ApiTokenFormat.ParseScopes(parsed.Options.GetValueOrDefault("--scopes", String.Empty));
 			string? allowedIPs = parsed.Options.GetValueOrDefault("--allowed-ips");
 
+			string? prepared = PreparedToken(Environment.GetEnvironmentVariable(TokenVariable));
+
 			(ApiToken token, string secret) = await ApiTokenAdmin.Mint(db, settings, s_actor, owner, name, scopes, allowedIPs,
-				() => ParseExpiry(parsed.Options.GetValueOrDefault("--expires") ?? throw new CliException("--expires is required.")), bFromHost: true);
+				() => ParseExpiry(parsed.Options.GetValueOrDefault("--expires") ?? throw new CliException("--expires is required.")), bFromHost: true, prepared);
+
+			if (prepared != null)
+			{
+				Console.WriteLine($"Token {token.ID} ({name}) for {owner.Label}, expires {token.ExpiresAt:yyyy-MM-dd}, from {TokenVariable}.");
+				return 0;
+			}
 
 			Console.WriteLine($"Token {token.ID} ({name}) for {owner.Label}, expires {token.ExpiresAt:yyyy-MM-dd}. It is shown once:");
 			Console.WriteLine(secret);
 			return 0;
+		}
+
+		internal static string? PreparedToken(string? value)
+		{
+			if (String.IsNullOrEmpty(value))
+			{
+				return null;
+			}
+			if (!ApiTokenFormat.IsWellFormed(value))
+			{
+				throw new CliException($"{TokenVariable} must be a token as {ApiTokenFormat.Prefix} and {ApiTokenFormat.SecretLength} letters or digits.");
+			}
+			return value;
 		}
 
 		private static async Task<ApiToken> RequireToken(AppDbContext db, string text)

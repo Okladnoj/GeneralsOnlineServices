@@ -42,6 +42,40 @@ namespace GenOnlineService.TextRules
 
 		public string Etag => "\"" + Revision + "\"";
 
+		public static ChatFilterList Of(TextRuleSet set)
+		{
+			List<TextTermInfo> listed = set.Table.Filtering ? set.Terms.Where(t => t.Level != null && !TextCategories.IsNameOnly(t.Category)).ToList() : [];
+			IEnumerable<ChatFilterTerm> terms = listed.Select(t => new ChatFilterTerm(TextOf(t), t.Match, t.Language, t.Level!));
+			var list = new ChatFilterList(
+				String.Empty,
+				new ChatFilterFold(Clean(TextFolding.FoldTable()), Clean(TextFolding.LeetTable()), Clean(TextFolding.LeetAlternativeTable()), TextFolding.ArabicPrefixes),
+				terms.Where(t => IsClean(t.Text)).Distinct().OrderBy(t => t.Match, StringComparer.Ordinal).ThenBy(t => t.Language, StringComparer.Ordinal).ThenBy(t => t.Text, StringComparer.Ordinal).ToList(),
+				ExceptionsOf(set.Exceptions, listed));
+			return list with { Revision = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(list, s_json)), 0, 16).ToLowerInvariant() };
+		}
+
+		private static List<ChatFilterException> ExceptionsOf(IReadOnlyList<TextTermInfo> exceptions, List<TextTermInfo> listed)
+		{
+			var matcher = new TextMatcher();
+			foreach (TextTermInfo term in listed.Where(t => t.Match != TextMatchModes.Literal))
+			{
+				matcher.Add(term, TextFolding.Latin(TextFolding.Words(TextFolding.Fold(term.Term), false), false), term.Match == TextMatchModes.Word);
+			}
+			matcher.Build();
+			return exceptions
+				.Where(e => IsClean(TextOf(e)))
+				.Select(e => new ChatFilterException(
+					TextOf(e),
+					matcher.Find(TextFolding.Latin(TextFolding.Words(TextFolding.Fold(e.Term), false), false)).Select(h => h.Term.Level!).MinBy(l => TextLevels.Rank(l)) ?? TextLevels.Extreme))
+				.Distinct().OrderBy(e => e.Text, StringComparer.Ordinal).ToList();
+		}
+
+		private static string TextOf(TextTermInfo term) => ExportText(term.Term, term.Match);
+
+		public static string ExportText(string term, string match) => match == TextMatchModes.Literal
+			? Names.NameKey.LowerRoot(term)
+			: TextFolding.Latin(TextFolding.Words(TextFolding.Fold(term), false), false).Text;
+
 		// Clients refuse the whole list over one entry that is empty or carries stray whitespace, so such an entry never leaves the service
 		public static bool IsClean(string text) =>
 			text.Length > 0 && text[0] != ' ' && text[^1] != ' ' && !text.Contains("  ", StringComparison.Ordinal) && !text.Any(c => c != ' ' && Char.IsWhiteSpace(c));

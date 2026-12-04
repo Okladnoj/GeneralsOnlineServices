@@ -58,6 +58,86 @@ namespace GenOnlineService.Identity
 
 		private static object Problem(string error, object? parameters = null) => new { error, @params = parameters ?? new { } };
 
+		[EndpointSummary("Registers the game session of the access token.")]
+		[ProducesResponseType<GenOnlineService.OpenApi.AuthSessionResponse>(StatusCodes.Status200OK)]
+		[HttpPost("~/api/v1/auth/session")]
+		[Authorize(Roles = "GameClient,ChatClient,GameLauncher")]
+		public async Task<IActionResult> Register([FromBody] AuthSessionRequest? body)
+		{
+			Int64 userID = TokenHelper.GetUserID(this);
+			EUserSessionType sessionType = TokenHelper.GetSessionType(this);
+			RegisteredClient? client = ClientRegistry.FindEnabled(TokenHelper.GetClientID(this));
+			string authorizationID = User.FindFirst(SessionTokenHandler.AuthorizationIDClaim)?.Value ?? String.Empty;
+
+			if (userID <= 0 || sessionType == EUserSessionType.None || client == null || client.SessionType != sessionType || authorizationID.Length == 0)
+			{
+				return StatusCode(StatusCodes.Status403Forbidden, Problem("session.forbidden"));
+			}
+
+			// a signed-out or revoked sign-in cannot register again while its access token is still unexpired
+			object? authorization = await m_authorizations.FindByIdAsync(authorizationID);
+			if (authorization == null || !await m_authorizations.HasStatusAsync(authorization, OpenIddictConstants.Statuses.Valid)
+				|| await m_authorizations.GetSubjectAsync(authorization) != userID.ToString(CultureInfo.InvariantCulture))
+			{
+				return StatusCode(StatusCodes.Status401Unauthorized, UniformAuthResponses.UnauthorizedBody);
+			}
+
+			body ??= new AuthSessionRequest();
+			string? tooLong = new[] { ("machine_guid", body.MachineGuid), ("mac_addr", body.MacAddress), ("vol_serial", body.VolumeSerial) }
+				.FirstOrDefault(v => v.Item2 != null && v.Item2.Length > MaximumDeviceValueLength).Item1;
+			if (tooLong != null)
+			{
+				return BadRequest(Problem("invalid_argument", new { field = tooLong }));
+			}
+
+			string? missing = sessionType != EUserSessionType.GameClient ? null
+				: body.ExeCrc == null ? "exe_crc" : body.IniCrc == null ? "ini_crc" : body.AnticheatID == null ? "anticheat_id" : null;
+			if (missing != null)
+			{
+				return BadRequest(Problem("invalid_argument", new { field = missing }));
+			}
+
+			// a client that lists its builds only plays with one of them; an unlisted build is left to anti-cheat
+			if (sessionType == EUserSessionType.GameClient && !client.AcceptsBuild(body.ExeCrc!.Value, body.IniCrc!.Value))
+			{
+				AppMetrics.RecordAuthentication("session", client.ClientID, "build_not_accepted");
+				return StatusCode(StatusCodes.Status403Forbidden, Problem("session.build_not_accepted"));
+			}
+
+			string ipAddress = IPHelpers.NormalizeIP(HttpContext.Connection.RemoteIpAddress?.ToString());
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+
+			long? machineID = null;
+
+			(string Name, int Tag) name = await Database.DisplayNames.Get(db, userID) ?? (String.Empty, 0);
+
+			await SessionHelpers.SetUsedLoggedIn(userID, sessionType);
+			await WebSocketManager.ClearDataFromUser(userID, sessionType);
+			await GameSessions.RegisterAsync(db, userID, sessionType, new GameSessionRegistration(authorizationID, client.ClientID, client.Game, DateTime.UtcNow, body.ExeCrc, body.IniCrc, body.AnticheatID ?? -1));
+			if (sessionType == EUserSessionType.GameClient)
+			{
+				await Database.GameSessionStore.SetMachine(db, userID, sessionType, authorizationID, machineID);
+
+				// staff review the finding, the player is not told, and an open finding with the same text is not raised again
+				if (AntiCheatDataRules.Finding(client.Game, body.ContentHashes, body.DataArchives) is string finding
+					&& !await db.AnticheatProbeReports.AnyAsync(r => r.UserId == userID && r.MatchId == 0 && r.ReviewedAt == null && r.Reason == finding))
+				{
+					await Database.AntiCheat.FlagAccountForReview_SuspectProbes(db, userID, 0, finding);
+				}
+			}
+			AppMetrics.RecordAuthentication("session", client.ClientID, "success");
+			GenOnlineService.Rules.RuleRunner.Raise(GenOnlineService.Rules.RuleEvent.Of(GenOnlineService.Rules.RuleTriggers.GameSession, userID, ipAddress, (GenOnlineService.Rules.RuleEventFields.Client, client.ClientID)));
+
+			return Ok(new
+			{
+				user_id = userID,
+				display_name = name.Name,
+				name_tag = Database.DisplayNames.FormatTag(name.Tag),
+				session_type = sessionType.ToString(),
+				ws_url = $"{(Request.IsHttps ? "wss" : "ws")}://{Request.Host}{Request.PathBase}{GenOnlineService.Realtime.RealtimeHub.Path}"
+			});
+		}
+
 		[EndpointSummary("Lists the data tables a game client hashes for its session registration.")]
 		[ProducesResponseType<GenOnlineService.OpenApi.AuthContentTablesResponse>(StatusCodes.Status200OK)]
 		[HttpGet("~/api/v1/auth/session/content")]

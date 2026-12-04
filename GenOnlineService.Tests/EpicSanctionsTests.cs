@@ -1,4 +1,5 @@
 using Database;
+using GenOnlineService.Portal.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using System.Net;
@@ -227,6 +228,8 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public void ThePortalListsEpicFindingsApartFromClientReports()
 		{
+			Assert.Equal("Epic verified sanctions", PortalReviewList.Find("epic")?.Title);
+			Assert.Contains("epic", PortalCaseKinds.All);
 			Assert.Contains(AntiCheatReviewKinds.Epic, CaseSignalKinds.All);
 		}
 	}

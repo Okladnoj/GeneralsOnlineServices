@@ -83,6 +83,38 @@ namespace GenOnlineService.Identity
 			body.Append(PortalLook.Submit(T("Confirm.Resend"), outline: true, large: true, fill: true)).Append("</div></form>");
 			return Page(status, T("CheckEmail.Title"), body.ToString(), T("Confirm.Pending.Description"), icon: "mail");
 		}
+
+		[HttpPost("~" + AccountMail.ConfirmationPath)]
+		public async Task<IActionResult> ResendConfirmation([FromForm(Name = ReturnUrlField)] string? returnUrl)
+		{
+			if (!m_mail.Enabled)
+			{
+				return NotFound();
+			}
+			if (!await ValidForm())
+			{
+				return Expired();
+			}
+
+			string target = SafeReturnUrl(returnUrl);
+			User? user = await CookieUser();
+			if (user == null)
+			{
+				return SignInFirst(target);
+			}
+			if (!m_mail.MustConfirm(user))
+			{
+				return LocalRedirect(target);
+			}
+
+			if (!m_mailLimiter.TryConsume(("confirmation:user:" + user.ID, AccountMailLimiter.PerAccount), ("confirmation:client:" + ClientAddressKey, AccountMailLimiter.PerClientAddress)))
+			{
+				return ConfirmationPendingForm(429, user, target, T("Mail.TooMany"), success: false);
+			}
+			return await m_mail.SendConfirmation(user, Culture)
+				? ConfirmationPendingForm(200, user, target, T("Confirm.Resent"), success: true)
+				: ConfirmationPendingForm(503, user, target, T("Mail.SendFailed"), success: false);
+		}
 	
 
 		// the request never tells whether an account uses the address
@@ -131,6 +163,11 @@ namespace GenOnlineService.Identity
 			}
 
 			User? user = address.Length == 0 || address.Length > global::User.EmailMaxLength ? null : await m_users.FindByEmailAsync(address);
+			// a failed send is logged and answered the same
+			if (user != null && user.PasswordHash != null && user.State == UserStates.Active)
+			{
+				await m_mail.SendPasswordReset(user, Culture);
+			}
 			return Page(200, T("CheckEmail.Title"), PortalLook.Alert(T("Reset.Sent"), success: true) + PortalLook.Way("/users/sign_in", T("BackToSignIn")), icon: "mail");
 		}
 

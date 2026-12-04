@@ -1,0 +1,89 @@
+/* The staff area's Blazor Blueprint theme: a copy of genonline-design dist/portal/theme.css, unchanged below this line. */
+
+/* Generated from tokens/tokens.json by `npm run build`. Do not edit by hand.
+ * Generals Online theme for Blazor Blueprint (shadcn variable names). Dark only.
+ * Replaces the stock neutral theme in wwwroot/portal/theme.css. The page must also load the
+ * Play and IBM Plex Sans Arabic fonts (400/600/700); this file only names them. */
+
+@layer base {
+:root,
+.dark {
+  color-scheme: dark;
+  --background: #0B1114;
+  --foreground: #F2EDE0;
+  --card: #141C1F;
+  --card-foreground: #F2EDE0;
+  --popover: #1A2427;
+  --popover-foreground: #F2EDE0;
+  --primary: #E3BA6C;
+  --primary-foreground: #0D151B;
+  --secondary: #223034;
+  --secondary-foreground: #F2EDE0;
+  --muted: #1A2427;
+  --muted-foreground: #A9A396;
+  --accent: #223034;
+  --accent-foreground: #F2EDE0;
+  --destructive: #C9302C;
+  --destructive-foreground: #F2EDE0;
+  --border: #2C3B3F;
+  --input: #6E7C86;
+  --ring: rgb(227 186 108 / 0.55);
+  --chart-1: #E3BA6C;
+  --chart-2: #7CC46D;
+  --chart-3: #F7DB9C;
+  --chart-4: #BF9048;
+  --chart-5: #C9584A;
+  --sidebar: #080D0F;
+  --sidebar-foreground: #D9D3C5;
+  --sidebar-primary: #E3BA6C;
+  --sidebar-primary-foreground: #0D151B;
+  --sidebar-accent: rgb(227 186 108 / 0.1);
+  --sidebar-accent-foreground: #F2EDE0;
+  --sidebar-border: #1A2326;
+  --sidebar-ring: rgb(227 186 108 / 0.55);
+  --alert-success: #7CC46D;
+  --alert-success-foreground: #F2EDE0;
+  --alert-success-bg: rgb(124 196 109 / 0.14);
+  --alert-info: #D9D3C5;
+  --alert-info-foreground: #F2EDE0;
+  --alert-info-bg: #223034;
+  --alert-warning: #E3BA6C;
+  --alert-warning-foreground: #F2EDE0;
+  --alert-warning-bg: rgb(227 186 108 / 0.1);
+  --alert-danger: #C9584A;
+  --alert-danger-foreground: #F1B2A6;
+  --alert-danger-bg: rgb(201 88 74 / 0.14);
+  --font-sans: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display: Play, "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --radius: 4px;
+  --font-serif: ui-serif, Georgia, serif;
+  --shadow-x: 0;
+  --shadow-y: 1px;
+  --shadow-blur: 3px;
+  --shadow-spread: 0px;
+  --shadow-opacity: 0.4;
+  --shadow-color: rgb(0 0 0);
+  --shadow-2xs: none;
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow: none;
+  --shadow-md: none;
+  --shadow-lg: 0 6px 14px -2px rgb(0 0 0 / 0.5);
+  --shadow-xl: 0 12px 24px -4px rgb(0 0 0 / 0.55);
+  --shadow-2xl: 0 24px 48px -8px rgb(0 0 0 / 0.6);
+  --tracking-normal: 0em;
+  --spacing: 0.25rem;
+}
+
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    letter-spacing: var(--tracking-normal);
+  }
+}

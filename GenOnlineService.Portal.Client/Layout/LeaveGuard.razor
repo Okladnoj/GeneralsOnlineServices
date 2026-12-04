@@ -1,0 +1,50 @@
+@* Asks before a page with unsaved changes is left, as <LeaveGuard Dirty="@m_dirty" /> anywhere on the page *@
+@inject NavigationManager Navigation
+
+<NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeNavigation" />
+
+<BbDialog Open="@(m_target != null)" OpenChanged="@((bool open) => { if (!open) m_target = null; })">
+    <BbDialogContent>
+        <BbDialogHeader>
+            <BbDialogTitle>Leave without saving?</BbDialogTitle>
+            <BbDialogDescription>@Description</BbDialogDescription>
+        </BbDialogHeader>
+        <BbDialogFooter>
+            <BbButton Variant="ButtonVariant.Outline" OnClick="@(() => m_target = null)" data-testid="leave-stay">Stay</BbButton>
+            <BbButton Variant="ButtonVariant.Destructive" OnClick="Leave" data-testid="leave-confirm">Leave</BbButton>
+        </BbDialogFooter>
+    </BbDialogContent>
+</BbDialog>
+
+@code {
+    [Parameter]
+    public bool Dirty { get; set; }
+
+    [Parameter]
+    public string Description { get; set; } = "The changes on this page are not saved and are lost when you leave.";
+
+    private string? m_target;
+    private bool m_leaving;
+
+    // A change of the query alone keeps the page and its edits, as a tab or a pager does
+    private void OnBeforeNavigation(LocationChangingContext context)
+    {
+        if (!Dirty || m_leaving || Navigation.ToAbsoluteUri(context.TargetLocation).AbsolutePath == new Uri(Navigation.Uri).AbsolutePath)
+        {
+            return;
+        }
+        context.PreventNavigation();
+        m_target = context.TargetLocation;
+    }
+
+    private void Leave()
+    {
+        string? target = m_target;
+        m_target = null;
+        if (target != null)
+        {
+            m_leaving = true;
+            Navigation.NavigateTo(target);
+        }
+    }
+}

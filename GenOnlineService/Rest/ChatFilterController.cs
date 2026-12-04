@@ -28,5 +28,22 @@ namespace GenOnlineService.Rest
 	[AllowAnonymous]
 	public sealed class ChatFilterController : ControllerBase
 	{
+		[EndpointSummary("Reads the chat filter list; If-None-Match with the ETag answers 304.")]
+		[ProducesResponseType<ChatFilterList>(StatusCodes.Status200OK)]
+		[ProducesResponseType(StatusCodes.Status304NotModified)]
+		[HttpGet("~/api/v1/chat/filter")]
+		public IActionResult Get()
+		{
+			TextRuleSet set = TextChecks.Current;
+			ChatFilterList list = set.ChatFilter;
+			Response.Headers[HeaderNames.ETag] = list.Etag;
+			Response.Headers[HeaderNames.CacheControl] = "public, max-age=300";
+
+			if (ChatFilterList.EtagMatches(Request.Headers.IfNoneMatch.Select(v => (string?)v), list.Etag))
+			{
+				return StatusCode(StatusCodes.Status304NotModified);
+			}
+			return File(set.ChatFilterJson, "application/json");
+		}
 	}
 }

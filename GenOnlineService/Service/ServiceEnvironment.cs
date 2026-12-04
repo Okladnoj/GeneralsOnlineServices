@@ -22,5 +22,46 @@ namespace GenOnlineService
 	// It is separate from the ASP.NET environment, which only switches framework behaviour, so a live and a test pod can both run as Production.
 	public sealed class ServiceEnvironment
 	{
+		public const string ConfigSection = "Service";
+		public const string ConfigKey = "environment";
+
+		public const string Dev = "dev";
+
+		// a label for flag targeting and Sentry: lower case letters, digits and dashes, starting with a letter
+		private static readonly System.Text.RegularExpressions.Regex s_name =
+			new System.Text.RegularExpressions.Regex("^[a-z][a-z0-9-]{0,31}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+		public string Name { get; }
+
+		private ServiceEnvironment(string name)
+		{
+			Name = name;
+		}
+
+		// An unset value is dev on an ASP.NET Development host and stops the start everywhere else, so a live pod never reports itself as test or dev by accident
+		public static ServiceEnvironment Read(IConfiguration config, bool isDevelopment)
+		{
+			string? value = config.GetSection(ConfigSection)[ConfigKey];
+			if (string.IsNullOrWhiteSpace(value))
+			{
+				if (isDevelopment)
+				{
+					return new ServiceEnvironment(Dev);
+				}
+				throw new InvalidOperationException($"{ConfigSection}:{ConfigKey} is not set. Set it to the name of this deploy environment, for example live or test.");
+			}
+			if (!s_name.IsMatch(value))
+			{
+				throw new InvalidOperationException($"{ConfigSection}:{ConfigKey} is `{value}`. It must be 1 to 32 lower case letters, digits and dashes, starting with a letter.");
+			}
+			return new ServiceEnvironment(value);
+		}
+
+		public static ServiceEnvironment Configure(IConfiguration config, IHostEnvironment environment)
+		{
+			return Read(config, environment.IsDevelopment());
+		}
+
+		public override string ToString() => Name;
 	}
 }

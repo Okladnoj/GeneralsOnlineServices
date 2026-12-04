@@ -1,0 +1,97 @@
+@*
+    The pager under a BbDataGrid, used with PortalGridCount above it, as on the Text rules Words tab:
+        m_rows = new PortalPaging<Row>(Navigation) in OnInitialized
+        <PortalGridCount Paging="m_rows" One="word" Many="words" />
+        <BbDataGrid @key="m_filterKey" @ref="m_rows.Grid" State="@m_rows.State" ShowPagination="false" ItemsProvider="@LoadAsync" ...>
+        <PortalPager Paging="m_rows" />
+        LoadAsync returns m_rows.Take(request, answer.Value)
+    The grid key holds the filters only, never the page or size, and a filter change calls m_rows.Reset() first.
+*@
+@typeparam T where T : class
+@implements IDisposable
+@inject NavigationManager Navigation
+
+@if (Paging.Loaded && Paging.Shown > 0)
+{
+    <nav class="go-pager @((Paging.HasPrevious || Paging.CanGoNext) ? "go-pager-paged" : null)" aria-label="@Label" data-testid="pager">
+        <span class="go-pager-range go-num">@PortalGrid.Showing(Paging.Page, Paging.Size, Paging.Shown, Paging.Total, Paging.HasNext, Beyond)</span>
+        @if (Paging.HasPrevious || Paging.CanGoNext)
+        {
+            <div class="go-pager-pages">
+                <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" Disabled="@(!Paging.HasPrevious)" OnClick="@(() => Paging.GoToAsync(Paging.Page - 1))" AriaLabel="Previous page" data-testid="pager-previous">
+                    <LucideIcon Name="chevron-left" Class="bb:h-4 bb:w-4" />
+                    <span class="go-pager-word">Previous</span>
+                </BbButton>
+                @if (Paging.Total is int total)
+                {
+                    foreach (int? number in PortalGrid.PageWindow(Paging.Page, PortalGrid.PageCount(total, Paging.Size)))
+                    {
+                        if (number is int target)
+                        {
+                            <BbButton Variant="@(target == Paging.Page ? ButtonVariant.Outline : ButtonVariant.Ghost)" Size="ButtonSize.Small" Class="go-pager-number go-num" OnClick="@(() => Paging.GoToAsync(target))" AriaLabel="@($"Page {target}")" aria-current="@(target == Paging.Page ? "page" : null)">@target</BbButton>
+                        }
+                        else
+                        {
+                            <span class="go-pager-gap" aria-hidden="true">…</span>
+                        }
+                    }
+                }
+                <BbButton Variant="ButtonVariant.Ghost" Size="ButtonSize.Small" Disabled="@(!Paging.CanGoNext)" OnClick="@(() => Paging.GoToAsync(Paging.Page + 1))" AriaLabel="Next page" data-testid="pager-next">
+                    <span class="go-pager-word">Next</span>
+                    <LucideIcon Name="chevron-right" Class="bb:h-4 bb:w-4" />
+                </BbButton>
+            </div>
+        }
+        @if (!(Paging.Total is int counted && counted <= PortalGrid.PageSizes[0]))
+        {
+            <label class="go-pager-size">
+                <span>Rows</span>
+                <BbNativeSelect TValue="int" Value="@Paging.Size" ValueChanged="@((int value) => Paging.ResizeAsync(value))" AriaLabel="Rows per page">
+                    @foreach (int size in PortalGrid.PageSizes)
+                    {
+                        <option value="@size">@size</option>
+                    }
+                </BbNativeSelect>
+            </label>
+        }
+    </nav>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public PortalPaging<T> Paging { get; set; } = default!;
+
+    [Parameter]
+    public string Label { get; set; } = "Pages";
+
+    // What an uncounted list reads as while it has a next page, such as 10,000+ for a list the host stops counting
+    [Parameter]
+    public string Beyond { get; set; } = "many";
+
+    protected override void OnInitialized()
+    {
+        Paging.Changed += OnChanged;
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            StateHasChanged();
+            await Task.Yield();
+            await Paging.SettleAsync();
+        });
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        _ = InvokeAsync(Paging.FollowAddressAsync);
+    }
+
+    public void Dispose()
+    {
+        Paging.Changed -= OnChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
+}

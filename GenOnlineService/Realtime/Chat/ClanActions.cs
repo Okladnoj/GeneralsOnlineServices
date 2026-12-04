@@ -35,9 +35,17 @@ namespace GenOnlineService.Realtime
 			{
 				return Result.Invalid("name");
 			}
+			if (TextRules.TextChecks.NameRefusal(request.Name) is Failure nameRefused)
+			{
+				return nameRefused;
+			}
 			if (!GroupRules.IsValidDescription(request.Description))
 			{
 				return Result.Invalid("description");
+			}
+			if (GroupRules.CheckTag(request.Tag, ReservedTagKeys(), StaffRoles.HasPermission(me, Permissions.ClansTagsUnrestricted), TagTextRefusal) is Failure tagRefused)
+			{
+				return tagRefused;
 			}
 
 			Database.GroupStore.ClanResult created;
@@ -86,9 +94,24 @@ namespace GenOnlineService.Realtime
 			{
 				return Result.Invalid("name");
 			}
+			if (request.Name != null)
+			{
+				if (!GroupActions.IsValidGroupName(request.Name))
+				{
+					return Result.Invalid("name");
+				}
+				if (TextRules.TextChecks.NameRefusal(request.Name) is Failure nameRefused)
+				{
+					return nameRefused;
+				}
+			}
 			if (description != null && description.Length > 0 && !GroupRules.IsValidDescription(description))
 			{
 				return Result.Invalid("description");
+			}
+			if (request.Tag != null && GroupRules.CheckTag(request.Tag, ReservedTagKeys(), StaffRoles.HasPermission(me, Permissions.ClansTagsUnrestricted), TagTextRefusal) is Failure tagRefused)
+			{
+				return tagRefused;
 			}
 
 			Database.GroupInfo group;
@@ -150,6 +173,61 @@ namespace GenOnlineService.Realtime
 			Dictionary<long, (string Name, int Tag)> names;
 			SemaphoreSlim gate = GroupActions.GroupLock(groupID);
 			await gate.WaitAsync();
+			try
+			{
+				await using AppDbContext db = await dbFactory.CreateDbContextAsync();
+				Database.GroupInfo? current = await Database.Chat.GetGroup(db, groupID);
+				Failure? refused = CheckClan(current, caller, GroupRank.Officer, allowManage: false);
+				if (refused != null)
+				{
+					return refused.Value;
+				}
+				group = current!;
+
+				// players already in this clan need no invite
+				long[] invitees = requested.Where(id => !group.MemberIDs.Contains(id)).ToArray();
+				if (invitees.Length == 0)
+				{
+					return Result.Success();
+				}
+
+				Dictionary<long, (string Name, int Tag)> known = await Database.DisplayNames.GetBulk(db, invitees);
+				if (invitees.Any(id => !known.ContainsKey(id)))
+				{
+					return Result.NotFound("user");
+				}
+
+				int limit = GroupRules.MemberLimitOf(group.Group);
+				if (group.MemberIDs.Count >= limit)
+				{
+					return Result.Fail(ErrorCodes.GroupFull, new { Max = limit });
+				}
+
+				DateTime now = DateTime.UtcNow;
+				HashSet<long> alreadyInvited = await Database.GroupStore.OpenInviteTargets(db, groupID, now);
+				if (GroupRules.CheckInvites(await RealtimeHub.BlockedEitherWayAsync(db, me), await Database.Social.GetFriends(db, me), await Database.GroupStore.UsersInAClan(db, invitees), alreadyInvited, alreadyInvited.Count, GroupRules.ClanMaxOpenInvites, invitees) is Failure invalid)
+				{
+					return invalid;
+				}
+
+				Database.GroupStore.InviteResult made = await Database.GroupStore.AddInvites(db, groupID, me, invitees, now, GroupRules.ClanMaxOpenInvites);
+				if (made.Error != null)
+				{
+					return Result.Fail(made.Error, made.Max > 0 ? new { Max = made.Max } : null);
+				}
+				created = made.Created;
+				names = await RealtimeHub.NamesAsync(db, [me]);
+				await GroupAudit.LogAsync(db, caller.Actor, ModerationActions.GroupInvite, groupID, new { user_ids = created.Select(i => i.UserID).ToArray() });
+			}
+			finally
+			{
+				gate.Release();
+			}
+
+			foreach (ChatGroupInvite invite in created)
+			{
+				await RealtimeOut.User(invite.UserID).GroupInviteCreate(new GroupInviteCreateEvent { Invite = ToWireInvite(invite, group.Group, names) });
+			}
 			return Result.Success();
 		}
 
@@ -487,5 +565,7 @@ namespace GenOnlineService.Realtime
 		};
 
 		private static IReadOnlySet<string> ReservedTagKeys() => GroupRules.ReservedTagKeys(StaffRoles.Catalog.Roles.Values.Select(r => (r.Name, r.Tag)));
+
+		private static Failure? TagTextRefusal(string tag) => TextRules.TextChecks.NameRefusal(tag);
 	}
 }

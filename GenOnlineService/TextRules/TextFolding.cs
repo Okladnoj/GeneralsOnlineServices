@@ -16,6 +16,7 @@
 **    along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using System.Globalization;
 using System.Text;
 
 namespace GenOnlineService.TextRules
@@ -47,6 +48,34 @@ namespace GenOnlineService.TextRules
 
 	public static class TextFolding
 	{
+		public const string LatinReading = "folded";
+		public const string LatinAltReading = "folded_alt";
+		public const string ArabiziReading = "arabizi";
+
+		private static readonly Dictionary<char, char> s_lookAlikes = new()
+		{
+			['\u0430'] = 'a', ['\u0432'] = 'b', ['\u0435'] = 'e', ['\u0451'] = 'e', ['\u043A'] = 'k', ['\u043C'] = 'm', ['\u043D'] = 'h',
+			['\u043E'] = 'o', ['\u0440'] = 'p', ['\u0441'] = 'c', ['\u0442'] = 't', ['\u0443'] = 'y', ['\u0445'] = 'x', ['\u0456'] = 'i',
+			['\u0458'] = 'j', ['\u0455'] = 's', ['\u0501'] = 'd', ['\u04BB'] = 'h', ['\u0461'] = 'w', ['\u0457'] = 'i', ['\u0491'] = 'r',
+			['\u03B1'] = 'a', ['\u03B2'] = 'b', ['\u03B5'] = 'e', ['\u03B7'] = 'n', ['\u03B9'] = 'i', ['\u03BA'] = 'k', ['\u03BD'] = 'v',
+			['\u03BF'] = 'o', ['\u03C1'] = 'p', ['\u03C4'] = 't', ['\u03C5'] = 'u', ['\u03C7'] = 'x', ['\u03C9'] = 'w', ['\u03C2'] = 's',
+			['\u03C3'] = 's', ['\u03BC'] = 'u'
+		};
+
+		private static readonly Dictionary<char, char> s_arabic = new()
+		{
+			['\u0623'] = '\u0627', ['\u0625'] = '\u0627', ['\u0622'] = '\u0627', ['\u0671'] = '\u0627', ['\u0672'] = '\u0627', ['\u0673'] = '\u0627',
+			['\u0649'] = '\u064A', ['\u06CC'] = '\u064A', ['\u06D2'] = '\u064A', ['\u0626'] = '\u064A',
+			['\u0629'] = '\u0647', ['\u06C0'] = '\u0647', ['\u06C1'] = '\u0647', ['\u06D5'] = '\u0647',
+			['\u0624'] = '\u0648',
+			['\u06A9'] = '\u0643', ['\u06AA'] = '\u0643'
+		};
+
+		// Letters that fold to several characters, which the map of the filter list holds as strings
+		private static readonly Dictionary<char, string> s_expansions = new()
+		{
+			['\u00DF'] = "ss"
+		};
 
 		// Leetspeak reads digits and symbols inside words, 1 as i, 3 as e and 4 as a, their alternative readings as l, the Cyrillic ze and
 		// che, and 6 as the Cyrillic be, which costs English nothing because no Latin word lists a Cyrillic letter
@@ -60,12 +89,30 @@ namespace GenOnlineService.TextRules
 			['1'] = 'l', ['3'] = '\u0437', ['4'] = '\u0447'
 		};
 
+		private static readonly Dictionary<char, char> s_arabiziDigits = new()
+		{
+			['2'] = '\u0621', ['3'] = '\u0639', ['5'] = '\u062E', ['6'] = '\u0637', ['7'] = '\u062D', ['8'] = '\u0642', ['9'] = '\u0635'
+		};
+
 		public static readonly IReadOnlyList<string> ArabicPrefixes = ["\u0627\u0644", "\u0648\u0627\u0644", "\u0628\u0627\u0644", "\u0641\u0627\u0644", "\u0644\u0644", "\u0648", "\u0641", "\u064A\u0627"];
 
 		// The replacements Fold applies after lower-casing, for the client filter list
 		public static IReadOnlyDictionary<string, string> FoldTable()
 		{
 			var table = new SortedDictionary<string, string>(StringComparer.Ordinal);
+			foreach ((char from, char to) in s_lookAlikes.Concat(s_arabic))
+			{
+				table[from.ToString()] = to.ToString();
+			}
+			foreach ((char from, string to) in s_expansions)
+			{
+				table[from.ToString()] = to;
+			}
+			for (int digit = 0; digit < 10; digit++)
+			{
+				table[((char)('٠' + digit)).ToString()] = digit.ToString(CultureInfo.InvariantCulture);
+				table[((char)('۰' + digit)).ToString()] = digit.ToString(CultureInfo.InvariantCulture);
+			}
 			return table;
 		}
 
@@ -73,10 +120,60 @@ namespace GenOnlineService.TextRules
 
 		public static IReadOnlyDictionary<string, string> LeetAlternativeTable() => s_leetAlt.OrderBy(p => p.Key).ToDictionary(p => p.Key.ToString(), p => p.Value.ToString());
 
+		private static bool IsWordChar(char c) => Char.IsLetterOrDigit(c) || s_leet.ContainsKey(c);
+
+		private static bool IsArabic(char c) => c is >= '\u0600' and <= '\u06FF';
+
+		public static bool IsArabicText(string text) => text.Any(IsArabic);
+
 		public static List<FoldedChar> Fold(string text)
 		{
 			var folded = new List<FoldedChar>(text.Length);
 			int index = 0;
+			foreach (Rune rune in text.EnumerateRunes())
+			{
+				int start = index;
+				int end = index + rune.Utf16SequenceLength;
+				index = end;
+
+				string decomposed = rune.ToString().Normalize(NormalizationForm.FormKD);
+				foreach (char raw in decomposed)
+				{
+					UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(raw);
+					if (category is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.Format)
+					{
+						continue;
+					}
+					if (raw == '\u0640')
+					{
+						continue;
+					}
+
+					char c = Char.ToLowerInvariant(raw);
+					if (s_expansions.TryGetValue(c, out string? expanded))
+					{
+						folded.AddRange(expanded.Select(e => new FoldedChar(e, start, end)));
+						continue;
+					}
+					if (c is >= '\u0660' and <= '\u0669')
+					{
+						c = (char)('0' + (c - '\u0660'));
+					}
+					else if (c is >= '\u06F0' and <= '\u06F9')
+					{
+						c = (char)('0' + (c - '\u06F0'));
+					}
+					else if (s_lookAlikes.TryGetValue(c, out char latin))
+					{
+						c = latin;
+					}
+					else if (s_arabic.TryGetValue(c, out char arabic))
+					{
+						c = arabic;
+					}
+					folded.Add(new FoldedChar(c, start, end));
+				}
+			}
 			return folded;
 		}
 
@@ -86,6 +183,19 @@ namespace GenOnlineService.TextRules
 		{
 			var pieces = new List<List<FoldedChar>>();
 			List<FoldedChar>? current = null;
+			foreach (FoldedChar c in folded)
+			{
+				if (IsWordChar(c.C))
+				{
+					current ??= new List<FoldedChar>();
+					current.Add(c);
+				}
+				else if (current != null)
+				{
+					pieces.Add(current);
+					current = null;
+				}
+			}
 			if (current != null)
 			{
 				pieces.Add(current);
@@ -117,6 +227,152 @@ namespace GenOnlineService.TextRules
 				}
 			}
 			return words;
+		}
+
+		public static TextReading Latin(List<List<FoldedChar>> words, bool alternative)
+		{
+			var runs = new List<TextRun>();
+			foreach (List<FoldedChar> word in words)
+			{
+				AppendRuns(runs, word.Select(c =>
+				{
+					char letter = alternative && s_leetAlt.TryGetValue(c.C, out char second) ? second : s_leet.TryGetValue(c.C, out char leet) ? leet : c.C;
+					return c with { C = letter };
+				}).ToList());
+			}
+			return new TextReading(alternative ? LatinAltReading : LatinReading, runs);
+		}
+
+		public static bool NeedsAlternative(List<List<FoldedChar>> words) => words.Any(w => w.Any(c => s_leetAlt.ContainsKey(c.C)));
+
+		// Arabizi: a Latin word with Arabizi digits (3ars, m3ras) read as an Arabic consonant skeleton. Only those words are
+		// read, so plain English never reads as Arabic. Null when no word qualifies.
+		public static TextReading? Arabizi(List<List<FoldedChar>> words)
+		{
+			var runs = new List<TextRun>();
+			foreach (List<FoldedChar> word in words)
+			{
+				bool latinLetter = word.Any(c => c.C is >= 'a' and <= 'z');
+				bool arabiziDigit = word.Any(c => s_arabiziDigits.ContainsKey(c.C));
+				if (!latinLetter || !arabiziDigit || word.Any(c => IsArabic(c.C)))
+				{
+					continue;
+				}
+				AppendRuns(runs, LatinSkeleton(word));
+			}
+			return runs.Count == 0 ? null : new TextReading(ArabiziReading, runs);
+		}
+
+		// Arabic script folded to the consonant skeleton Arabizi can spell: long vowels, hamza and ta marbuta drop out,
+		// and the letters Latin script cannot tell apart (s and its emphatic, t and its emphatic,...) read as one
+		public static string ArabicSkeleton(string folded)
+		{
+			var skeleton = new StringBuilder(folded.Length);
+			foreach (char c in folded)
+			{
+				char? letter = c switch
+				{
+					'\u0627' or '\u0648' or '\u064A' or '\u0621' => null,
+					'\u0635' or '\u062B' => '\u0633',
+					'\u0637' => '\u062A',
+					'\u0636' => '\u062F',
+					'\u0630' or '\u0638' => '\u0632',
+					'\u062D' => '\u0647',
+					'\u0642' => '\u0643',
+					_ when IsArabic(c) => c,
+					_ => null
+				};
+				if (letter is char kept && (skeleton.Length == 0 || skeleton[^1] != kept))
+				{
+					skeleton.Append(kept);
+				}
+			}
+			// ta marbuta, folded to ha, ends many words and Arabizi spells it as a vowel; a final ha from hah stays
+			if (folded.EndsWith('\u0647') && skeleton.Length > 0 && skeleton[^1] == '\u0647')
+			{
+				skeleton.Length--;
+			}
+			return skeleton.ToString();
+		}
+
+		private static List<FoldedChar> LatinSkeleton(List<FoldedChar> word)
+		{
+			var skeleton = new List<FoldedChar>(word.Count);
+			for (int i = 0; i < word.Count; i++)
+			{
+				char c = word[i].C;
+				char next = i + 1 < word.Count ? word[i + 1].C : '\0';
+				char? letter = null;
+				bool pair = true;
+				switch (c, next)
+				{
+					case ('s', 'h'): case ('c', 'h'): letter = '\u0634'; break;
+					case ('k', 'h'): letter = '\u062E'; break;
+					case ('g', 'h'): letter = '\u063A'; break;
+					case ('t', 'h'): letter = '\u0633'; break;
+					case ('d', 'h'): letter = '\u0632'; break;
+					default:
+						pair = false;
+						letter = c switch
+						{
+							'b' or 'p' => '\u0628',
+							't' or '6' => '\u062A',
+							'j' or 'g' => '\u062C',
+							'h' or '7' => '\u0647',
+							'5' => '\u062E',
+							'd' => '\u062F',
+							'r' => '\u0631',
+							'z' => '\u0632',
+							's' or '9' => '\u0633',
+							'3' => '\u0639',
+							'f' or 'v' => '\u0641',
+							'q' or 'k' or 'c' or '8' => '\u0643',
+							'l' => '\u0644',
+							'm' => '\u0645',
+							'n' => '\u0646',
+							_ => null
+						};
+						break;
+				}
+				if (letter is char kept)
+				{
+					int end = pair ? word[i + 1].End : word[i].End;
+					if (skeleton.Count == 0 || skeleton[^1].C != kept)
+					{
+						skeleton.Add(new FoldedChar(kept, word[i].Start, end));
+					}
+					else
+					{
+						skeleton[^1] = skeleton[^1] with { End = end };
+					}
+				}
+				if (pair)
+				{
+					i++;
+				}
+			}
+			return skeleton;
+		}
+
+		private static void AppendRuns(List<TextRun> runs, List<FoldedChar> word)
+		{
+			int first = runs.Count;
+			foreach (FoldedChar c in word)
+			{
+				if (runs.Count > first && runs[^1].C == c.C)
+				{
+					TextRun last = runs[^1];
+					runs[^1] = last with { Count = last.Count + 1, End = c.End };
+				}
+				else
+				{
+					runs.Add(new TextRun(c.C, 1, c.Start, c.End, runs.Count == first, false));
+				}
+			}
+			if (runs.Count > first)
+			{
+				runs[^1] = runs[^1] with { TokenEnd = true };
+			}
 		}
 	}
 }

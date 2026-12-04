@@ -139,6 +139,117 @@ namespace GenOnlineService.Realtime
 			return Result.Fail(GenOnlineService.Rest.RestCodes.ServiceUnavailable, new { What = GenOnlineService.Failover.RealtimeFailover.StandbyWhat });
 		}
 
+		public async Task<Result<CreateLobbyData>> CreateLobby(CreateLobbyRequest request)
+		{
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+			if (RefuseWhileHandingOver() is Failure handingOver)
+			{
+				return handingOver;
+			}
+
+			if (LobbyNameFailure(request.Name, UserID) is Failure badName)
+			{
+				return badName;
+			}
+			string lobbyName = request.Name.Trim();
+			if (request.Map == null) return Result.Invalid("map");
+			if (!IsValidText(request.Map.Name, MapNameMaxLength)) return Result.Invalid("map.name");
+			if (!IsValidText(request.Map.Path, MapPathMaxLength)) return Result.Invalid("map.path");
+			if (CreateSlotFailure(request.MaxPlayers, StaffRoles.PermissionsOf(UserID)) is Failure badSlots) return badSlots;
+			if (!Enum.IsDefined(request.Visibility)) return Result.Invalid("visibility");
+			if (request.Password != null && !IsValidText(request.Password, LobbyPasswordMaxLength)) return Result.Invalid("password");
+			if (request.PreferredPort < 0 || request.PreferredPort > UInt16.MaxValue) return Result.Invalid("preferred_port");
+			if (request.Settings == null) return Result.Invalid("settings");
+			if (request.Settings.StartingCash < 0) return Result.Invalid("settings.starting_cash");
+			if (CameraHeightFailure(request.Settings.MaxCameraHeight) is Failure badHeight) return badHeight;
+
+			GameSessionRegistration? build = GameSessions.Get(UserID, EUserSessionType.GameClient);
+			if (build == null)
+			{
+				return Result.Fail(ErrorCodes.SessionNotRegistered);
+			}
+			if (LobbyAnticheat.CreateRefusal((EKnownAnticheatID)build.AnticheatID, request.RequireAnticheat) is string anticheatRefusal)
+			{
+				return Result.Fail(anticheatRefusal);
+			}
+
+			UserSession session = Session;
+			Int64 lobbyID;
+			await using (AppDbContext db = await m_dbFactory.CreateDbContextAsync())
+			{
+				(string Name, int Tag) owner = await global::Database.DisplayNames.Get(db, UserID) ?? (String.Empty, 0);
+				LobbySettings settings = request.Settings;
+				lobbyID = await m_lobbyManager.CreateLobby(db, session, owner.Name, lobbyName, request.Map.Name, request.Map.Path, request.Map.Official, request.MaxPlayers,
+					(UInt16)request.PreferredPort, settings.VanillaTeams, settings.TrackStats, (UInt32)settings.StartingCash, settings.LimitSuperweapons,
+					request.Password != null, request.Password ?? String.Empty, session.networkRoomID, settings.AllowObservers, (UInt16)settings.MaxCameraHeight,
+					GameBuild.Of(build), ELobbyType.CustomGame,
+					request.Visibility == LobbyVisibility.Friends ? ELobbyJoinability.FriendsOnly : ELobbyJoinability.Public, owner.Tag, request.RequireAnticheat);
+			}
+
+			if (lobbyID < 0)
+			{
+				return Result.NotFound("session");
+			}
+
+			// the host joins as the lobby is created, a lobby the host could not join is removed again
+			Lobby? created = m_lobbyManager.GetLobby(lobbyID);
+			if (created == null || created.GetMemberFromUserID(UserID) == null)
+			{
+				if (created != null && await created.TryMarkCompleteIfEmptyAsync())
+				{
+					await m_lobbyManager.DeleteLobby(created);
+				}
+				return Result.NotFound("user");
+			}
+
+			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.Lobby(lobbyID));
+			// The host joined with their favorite side and color, which only the lobby state tells the client
+			await SendLobbySnapshotAsync(created, UserID);
+			(string username, string token) = await m_lobbyManager.CreateLobbyRelayCredentialsAsync(session, lobbyID);
+			return Result.Success(new CreateLobbyData { LobbyId = lobbyID, Turn = new TurnCredentials { Username = username, Token = token } });
+		}
+
+		public async Task<Result<JoinLobbyData>> JoinLobby(JoinLobbyRequest request)
+		{
+			if ((RefuseOnMovingLobby(request.LobbyId) ?? RefuseOnMovingLobby()) is Failure moving)
+			{
+				return moving;
+			}
+			if (RequireAccess(ESessionAccessType.Gameplay) is Failure denied)
+			{
+				return denied;
+			}
+
+			if (request.Password != null && !IsValidText(request.Password, LobbyPasswordMaxLength)) return Result.Invalid("password");
+			if (request.PreferredPort < 0 || request.PreferredPort > UInt16.MaxValue) return Result.Invalid("preferred_port");
+
+			GameSessionRegistration? build = GameSessions.Get(UserID, EUserSessionType.GameClient);
+			if (build == null)
+			{
+				return Result.Fail(ErrorCodes.SessionNotRegistered);
+			}
+
+			JoinLobbyResult joined = await m_lobbyManager.JoinAsync(new JoinLobbyCommand(request.LobbyId, UserID, SessionType, (UInt16)request.PreferredPort,
+				request.HasMap, request.Password, GameBuild.Of(build)));
+
+			if (joined.Status != LobbyMembershipStatus.Success)
+			{
+				return JoinFailure(joined.Status);
+			}
+
+			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.Lobby(request.LobbyId));
+			GenOnlineService.Rules.RuleRunner.Raise(GenOnlineService.Rules.RuleEvent.Of(GenOnlineService.Rules.RuleTriggers.LobbyJoin, UserID, null, (GenOnlineService.Rules.RuleEventFields.LobbyId, request.LobbyId)));
+			Lobby? joinedLobby = m_lobbyManager.GetLobby(request.LobbyId);
+			if (joinedLobby != null && joinedLobby.GetMemberFromUserID(UserID) != null)
+			{
+				await SendLobbySnapshotAsync(joinedLobby, UserID);
+			}
+			return Result.Success(new JoinLobbyData { Turn = new TurnCredentials { Username = joined.TurnUsername, Token = joined.TurnToken } });
+		}
+
 		private static Failure JoinFailure(LobbyMembershipStatus status) => status switch
 		{
 			LobbyMembershipStatus.NotMatched => Result.Fail(ErrorCodes.LobbyNotMatched),
@@ -192,6 +303,7 @@ namespace GenOnlineService.Realtime
 			if (request.Settings?.StartingCash < 0) return Invalid("settings.starting_cash");
 			if (CameraHeightFailure(request.Settings?.MaxCameraHeight) is Failure badHeight) return Task.FromResult<Result<Empty>>(badHeight);
 			if (request.Visibility is LobbyVisibility visibility && !Enum.IsDefined(visibility)) return Invalid("visibility");
+			if (request.Name != null && LobbyNameFailure(request.Name, UserID) is Failure badName) return Task.FromResult<Result<Empty>>(badName);
 
 			string detail = RealtimeLobbies.DescribeEdit(request);
 			return ChangeLobbyAsync(nameof(UpdateLobby), detail, hostOnly: true, resetsReady: ChangesGameTerms(request), async (lobby, member) =>
@@ -956,9 +1068,9 @@ namespace GenOnlineService.Realtime
 			return UInt64.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out id) && id > 0;
 		}
 
-		// the client sends the map's player count as max_players, so a map with more than eight players needs the flag
-		internal static Failure? CreateSlotFailure(int maxPlayers, bool twelveSlots) =>
-			maxPlayers < 1 || maxPlayers > (twelveSlots ? Lobby.ExtendedSlotCount : Lobby.DefaultSlotCount) ? Result.Invalid("max_players") : null;
+		// the client sends the map's player count as max_players, so a map with more than eight players needs the lobby.twelve_slots permission
+		internal static Failure? CreateSlotFailure(int maxPlayers, IReadOnlyCollection<string> permissions) =>
+			maxPlayers < 1 || maxPlayers > (permissions.Contains(Permissions.LobbyTwelveSlots) ? Lobby.ExtendedSlotCount : Lobby.DefaultSlotCount) ? Result.Invalid("max_players") : null;
 
 		// a map with more start positions than the lobby has slots is never offered in that lobby
 		internal static Failure? MapSlotFailure(int mapMaxPlayers, int slotCount) => mapMaxPlayers > slotCount ? Result.Invalid("map.max_players") : null;
@@ -1046,6 +1158,10 @@ namespace GenOnlineService.Realtime
 		}
 
 		private static Task<Result<Empty>> Invalid(string field) => Task.FromResult<Result<Empty>>(Result.Invalid(field));
+
+		// the one check of a lobby name, on create and rename: length and text rules, then a blocked word is refused as in a display name
+		internal static Failure? LobbyNameFailure(string? name, Int64 userID = 0) =>
+			!IsValidLobbyName(name) ? Result.Invalid("name") : TextRules.TextChecks.LobbyNameRefusal(name!.Trim(), userID);
 
 		private static bool IsValidText(string? text, int maxLength) => text != null && text.Length <= maxLength && !text.Contains('\0');
 

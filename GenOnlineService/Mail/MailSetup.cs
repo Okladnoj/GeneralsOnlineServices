@@ -20,6 +20,22 @@ namespace GenOnlineService.Mail
 {
 	public static class MailSetup
 	{
+		public const string HttpClientName = "mail";
+
+		// Reads Mail: (a misconfigured method stops the start, naming the key) and registers the sender. The sender is
+		// transient so each use gets a client from the factory, whose handlers rotate (DNS changes of the provider).
+		public static MailSettings AddMail(this IServiceCollection services, IConfiguration config)
+		{
+			MailSettings settings = MailSettings.Read(config);
+			if (settings.Enabled)
+			{
+				PublicOrigin(config["Accounts:issuer"]);
+			}
+			services.AddSingleton(settings);
+			services.AddHttpClient(HttpClientName);
+			services.AddTransient<IEmailSender>(sp => EmailSenders.Create(settings, sp.GetRequiredService<IHttpClientFactory>().CreateClient(HttpClientName)));
+			return settings;
+		}
 
 		// The origin of account mail links: Accounts:issuer, never the request's Host header (which any client sets, and
 		// AllowedHosts is "*"), so a forged Host cannot send a victim a link to another site. Required with mail.

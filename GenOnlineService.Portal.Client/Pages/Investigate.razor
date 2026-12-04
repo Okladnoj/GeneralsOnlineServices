@@ -1,0 +1,331 @@
+@page "/admin/investigate"
+@inject PortalApi Api
+@inject NavigationManager Navigation
+
+<PageTitle>Investigate · Generals Online</PageTitle>
+
+<PageHeader Description="Find every account that used a MAC address, machine id, volume serial, device fingerprint, IP address or range, or signed in from a country. Each search is in the audit log.">
+    <Title>Investigate</Title>
+</PageHeader>
+
+@if (!Session.Can(PortalPermissions.PlayersInspect))
+{
+    <Refusal Title="Investigate" Description="Searching accounts by device and network identifiers needs the players.inspect permission." Icon="lock" />
+}
+else
+{
+    <div class="bb:space-y-4">
+        <BbCard Class="go-filtered">
+            <BbCardContent Class="bb:pt-6">
+                <form class="go-filterbar" role="search" aria-label="Search by identifier" @onsubmit="Search">
+                    <div class="go-filterbar-selects">
+                        <BbNativeSelect TValue="string" Value="@m_kind" ValueChanged="@((string? v) => m_kind = v ?? DefaultKind)" AriaLabel="Identifier" Class="go-select" data-testid="investigate-kind">
+                            @foreach ((string kind, string label, _) in PortalInvestigation.Kinds)
+                            {
+                                <option value="@kind">@label</option>
+                            }
+                        </BbNativeSelect>
+                    </div>
+                    <div class="go-filterbar-search">
+                        <BbInput Id="investigate-value" Type="InputType.Search" @bind-Value="m_typed" UpdateTiming="UpdateTiming.Immediate" Placeholder="@HintOf(m_kind)" AriaLabel="Value" autocomplete="off" spellcheck="false" data-testid="investigate-value" />
+                    </div>
+                    <BbButton Type="ButtonType.Submit" Size="ButtonSize.Small" Disabled="@String.IsNullOrWhiteSpace(m_typed)" data-testid="investigate-search">
+                        <LucideIcon Name="search" Class="bb:h-4 bb:w-4" />
+                        Search
+                    </BbButton>
+                </form>
+                <p class="go-filterbar-help">The addresses and countries are those of the sessions of the last 90 days, the devices those seen in the last 90 days, or earlier on an account with an active ban.</p>
+            </BbCardContent>
+        </BbCard>
+
+        @if (m_error != null)
+        {
+            <BbAlert Variant="AlertVariant.Danger">
+                <Icon>
+                    <LucideIcon Name="circle-alert" Class="bb:h-4 bb:w-4" />
+                </Icon>
+                <ChildContent>
+                    <BbAlertTitle>The search did not run</BbAlertTitle>
+                    <BbAlertDescription>@(m_error == "invalid_argument" ? InvalidText() : PortalText.Error(m_error))</BbAlertDescription>
+                </ChildContent>
+            </BbAlert>
+        }
+        else if (m_loading)
+        {
+            <BbSkeleton Class="go-skeleton-panel" />
+        }
+        else if (m_found is PortalInvestigation found)
+        {
+            <BbCard>
+                <BbCardHeader>
+                    <BbCardTitle As="h2" Class="go-title-value"><span>@LabelOf(found.Kind)</span>@if (found.Kind == "country")
+                        {
+                            <CountryFlag Country="@found.Value" />
+                        }<span class="bb:font-mono">@(DeviceKey != null ? found.Value[..8] : found.Value)</span></BbCardTitle>
+                    <BbCardDescription>@if (found.Network?.Country is string networkCountry)
+                        {
+                            <CountryFlag Country="@networkCountry" />
+                        }@Describe(found)</BbCardDescription>
+                    @if (DeviceKey != null)
+                    {
+                        @if (found.RawValue != null)
+                        {
+                            <p class="bb:text-sm" data-testid="investigate-raw">Value <span class="bb:font-mono">@found.RawValue</span> (this reveal is in the audit log)</p>
+                        }
+                        else if (m_raw)
+                        {
+                            <p class="bb:text-sm go-muted" data-testid="investigate-raw">The service never kept the value of this device, only its keyed hash.</p>
+                        }
+                        else
+                        {
+                            <div>
+                                <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" OnClick="Reveal" data-testid="investigate-reveal">
+                                    <LucideIcon Name="eye" Class="bb:h-4 bb:w-4" />
+                                    Show value
+                                </BbButton>
+                            </div>
+                        }
+                    }
+                </BbCardHeader>
+                <BbCardContent>
+                    <BbDataTable TData="PortalInvestigationAccount" Data="@found.Accounts" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Accounts">
+                        <Columns>
+                            <BbDataTableColumn TData="PortalInvestigationAccount" TValue="string" Property="@(a => a.FullName)" Header="Player">
+                                <CellTemplate Context="account">
+                                    <BbLink Href="@PortalRoutes.PlayerPage(account.Id)" data-testid="investigate-player">@account.FullName</BbLink>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalInvestigationAccount" TValue="bool" Property="@(a => a.Banned)" Header="Status">
+                                <CellTemplate Context="account">
+                                    <div class="go-cell-badges">
+                                        @if (account.Online)
+                                        {
+                                            <BbBadge Variant="@PortalBadges.Live" Class="go-badge-live"><span class="go-dot" aria-hidden="true"></span>online</BbBadge>
+                                        }
+                                        @if (account.State != "active")
+                                        {
+                                            <BbBadge Variant="@PortalBadges.OfPlayerState(account.State)">@PortalWords.PlayerState(account.State)</BbBadge>
+                                        }
+                                        @if (account.Banned)
+                                        {
+                                            <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="gavel" />banned</BbBadge>
+                                        }
+                                        @if (account.Muted)
+                                        {
+                                            <BbBadge Variant="BadgeVariant.SoftDestructive"><BbBadgeIcon Name="mic-off" />muted</BbBadge>
+                                        }
+                                        @if (!account.Online && account.State == "active" && !account.Banned && !account.Muted)
+                                        {
+                                            <span class="go-muted">offline</span>
+                                        }
+                                    </div>
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalInvestigationAccount" TValue="DateTime" Property="@(a => a.FirstSeenAt)" Header="First seen">
+                                <CellTemplate Context="account">
+                                    <When Value="@account.FirstSeenAt" />
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            <BbDataTableColumn TData="PortalInvestigationAccount" TValue="DateTime" Property="@(a => a.LastSeenAt)" Header="Last seen">
+                                <CellTemplate Context="account">
+                                    <When Value="@account.LastSeenAt" />
+                                </CellTemplate>
+                            </BbDataTableColumn>
+                            @if (found.Accounts.Any(a => a.Events != null))
+                            {
+                                <BbDataTableColumn TData="PortalInvestigationAccount" TValue="string" Property="@(a => a.Events == null ? "" : a.Events.Value.ToString())" Header="Sessions" />
+                            }
+                        </Columns>
+                        <EmptyTemplate>
+                            <BbEmpty Size="EmptySize.Small" Title="No account used it" Description="No account on record used this identifier." />
+                        </EmptyTemplate>
+                    </BbDataTable>
+                    @if (Page > 1 || found.HasNext)
+                    {
+                        <div class="bb:mt-4 bb:flex bb:items-center bb:justify-end bb:gap-2">
+                            <span class="go-muted bb:text-sm" data-testid="investigate-page">Page @Page</span>
+                            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Disabled="@(Page <= 1)" OnClick="@(() => Show(Page - 1))">
+                                <LucideIcon Name="chevron-left" Class="bb:h-4 bb:w-4" />
+                                Previous
+                            </BbButton>
+                            <BbButton Variant="ButtonVariant.Outline" Size="ButtonSize.Small" Disabled="@(!found.HasNext)" OnClick="@(() => Show(Page + 1))">
+                                Next
+                                <LucideIcon Name="chevron-right" Class="bb:h-4 bb:w-4" />
+                            </BbButton>
+                        </div>
+                    }
+                </BbCardContent>
+            </BbCard>
+
+            @if (found.Kind != "country")
+            {
+                <BbCard>
+                    <BbCardHeader>
+                        <BbCardTitle As="h2">Matches</BbCardTitle>
+                        <BbCardDescription>The latest @MatchCap matches played in a game session with this @(found.Kind is "ip" or "ip_range" ? "address" : "device"), within the 90 days the sessions are kept.</BbCardDescription>
+                    </BbCardHeader>
+                    <BbCardContent>
+                        <BbDataTable TData="PortalInvestigationMatch" Data="@found.Matches" ShowToolbar="false" ShowPagination="false" InitialPageSize="@PortalGrid.AllRows" AriaLabel="Matches">
+                            <Columns>
+                                <BbDataTableColumn TData="PortalInvestigationMatch" TValue="long" Property="@(m => m.MatchId)" Header="Match">
+                                    <CellTemplate Context="match">
+                                        <BbLink Href="@PortalRoutes.MatchPage(match.MatchId)" data-testid="investigate-match">@match.MatchId</BbLink>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalInvestigationMatch" TValue="string" Property="@(m => PortalText.Date(m.StartedAt))" Header="Started">
+                                    <CellTemplate Context="match">
+                                        <When Value="@match.StartedAt" />
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                                <BbDataTableColumn TData="PortalInvestigationMatch" TValue="string" Property="@(m => m.FullName)" Header="Player">
+                                    <CellTemplate Context="match">
+                                        <BbLink Href="@PortalRoutes.PlayerPage(match.PlayerId)">@match.FullName</BbLink>
+                                    </CellTemplate>
+                                </BbDataTableColumn>
+                            </Columns>
+                            <EmptyTemplate>
+                                <BbEmpty Size="EmptySize.Small" Title="No match" Description="No stored match was played in a session with it." />
+                            </EmptyTemplate>
+                        </BbDataTable>
+                        <CapNote Count="@found.Matches.Count" Cap="PortalLimits.InvestigationMatches" />
+                    </BbCardContent>
+                </BbCard>
+            }
+        }
+    </div>
+}
+
+@code {
+    private const string DefaultKind = "mac";
+    // each page is a new search with its own audit row, so the page is larger than the PortalGrid lists
+    private const int PerPage = 50;
+    // the service caps the matches of an identifier at the same number
+    private const int MatchCap = 50;
+
+    [SupplyParameterFromQuery(Name = "kind")]
+    public string? Kind { get; set; }
+
+    [SupplyParameterFromQuery(Name = "value")]
+    public string? Value { get; set; }
+
+    [SupplyParameterFromQuery(Name = "key")]
+    public string? Key { get; set; }
+
+    [SupplyParameterFromQuery(Name = "page")]
+    public int? PageNumber { get; set; }
+
+    private string m_kind = DefaultKind;
+    private string? m_typed;
+    private PortalInvestigation? m_found;
+    private string? m_error;
+    private bool m_loading;
+    // the shown answer carries the raw value of the device key, each reveal is a device_reveal audit row
+    private bool m_raw;
+
+    private PortalSessionInfo Session => Api.Session!;
+
+    // the device key of the shown answer: from the player page link, or the device a fingerprint search found
+    private string? DeviceKey => Key ?? (m_found != null && m_found.Kind != m_kind ? m_found.Value : null);
+
+    private int Page => Math.Max(PageNumber ?? 1, 1);
+
+    private static string LabelOf(string kind) => PortalInvestigation.Kinds.FirstOrDefault(k => k.Kind == kind).Label ?? kind;
+
+    private static string HintOf(string kind) => PortalInvestigation.Kinds.FirstOrDefault(k => k.Kind == kind).Hint ?? "";
+
+    private string InvalidText()
+    {
+        if (m_kind == "fingerprint")
+        {
+            return "Type the 8 hexadecimal characters of the fingerprint. If they already are, more than one device starts with them, so type more of the key.";
+        }
+        string text = "The value is not a valid " + LabelOf(m_kind) + ". Expected: " + HintOf(m_kind) + ".";
+        if (m_kind == "ip_range")
+        {
+            text += " Or the range holds too many sessions to search.";
+        }
+        return Page > 1 ? text + " Or the page is past the last one a search shows." : text;
+    }
+
+    private string Describe(PortalInvestigation found)
+    {
+        var parts = new List<string>();
+        if (Key != null)
+        {
+            parts.Add("The device of the player page, by its stored key.");
+        }
+        else if (DeviceKey != null)
+        {
+            parts.Add("The device with fingerprint " + Value + ".");
+        }
+        if (found.Vendor != null)
+        {
+            parts.Add("Vendor: " + found.Vendor + ".");
+        }
+        if (found.Network is PortalAddressFacts network)
+        {
+            string place = String.Join(", ", new[] { network.City, network.Country }.Where(p => p != null));
+            if (place.Length > 0)
+            {
+                parts.Add("GeoIP: " + place + ".");
+            }
+            if (network.Asn is long asn)
+            {
+                parts.Add($"Network: AS{asn}{(network.NetworkOwner != null ? " " + network.NetworkOwner : "")}.");
+            }
+        }
+        parts.Add(found.Accounts.Count == 1 ? "1 account on this page." : found.Accounts.Count + " accounts on this page.");
+        return String.Join(" ", parts);
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        m_kind = Kind != null && PortalInvestigation.Kinds.Any(k => k.Kind == Kind) ? Kind : DefaultKind;
+        m_typed = Key == null ? Value : null;
+        m_found = null;
+        m_error = null;
+        m_raw = false;
+        if (!Session.Can(PortalPermissions.PlayersInspect) || (String.IsNullOrWhiteSpace(Value) && Key == null))
+        {
+            return;
+        }
+
+        m_loading = true;
+        PortalAnswer<PortalInvestigation> answer = await Api.InvestigateAsync(m_kind, Value, Key, Page, PerPage);
+        m_loading = false;
+        m_found = answer.Value;
+        m_error = answer.Ok ? null : answer.Error;
+    }
+
+    private async Task Reveal()
+    {
+        if (DeviceKey is not string key || m_found == null)
+        {
+            return;
+        }
+        PortalAnswer<PortalInvestigation> answer = await Api.InvestigateAsync(m_found.Kind, null, key, Page, PerPage, raw: true);
+        if (answer.Ok)
+        {
+            m_found = answer.Value;
+            m_raw = true;
+        }
+        else
+        {
+            m_error = answer.Error;
+        }
+    }
+
+    private void Search()
+    {
+        if (!String.IsNullOrWhiteSpace(m_typed))
+        {
+            Navigation.NavigateTo(PortalRoutes.InvestigateOf(m_kind, m_typed.Trim()));
+        }
+    }
+
+    private void Show(int page)
+    {
+        string address = Key != null ? PortalRoutes.InvestigateDevice(m_kind, Key) : PortalRoutes.InvestigateOf(m_kind, Value ?? "");
+        Navigation.NavigateTo(page > 1 ? address + "&page=" + page : address);
+    }
+}

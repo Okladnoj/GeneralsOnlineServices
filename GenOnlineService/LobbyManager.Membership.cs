@@ -72,6 +72,34 @@ public partial class LobbyManager
 	private readonly IDbContextFactory<AppDbContext> membershipDbFactory;
 	private readonly LobbyMembershipConnections membershipConnections;
 
+	public async Task<JoinLobbyResult> JoinAsync(JoinLobbyCommand command)
+	{
+		using var membership = await AcquireMembershipGateAsync(command.UserID);
+		var lobby = GetLobby(command.LobbyID);
+		if (lobby == null) return new(LobbyMembershipStatus.NoChange);
+		if (command.UserID == -1 || !SessionHelpers.SessionTypeHasAccessTo(command.SessionType, ESessionAccessType.Gameplay))
+			return new(LobbyMembershipStatus.NoChange);
+
+		var session = membershipConnections.GetSession(command.UserID, command.SessionType);
+		if (session == null || session.IsRetired) return new(LobbyMembershipStatus.SessionUnavailable);
+
+		await using var db = await membershipDbFactory.CreateDbContextAsync();
+		var name = await DisplayNames.Get(db, command.UserID) ?? (String.Empty, 0);
+		var preferences = await Users.GetUserLobbyPreferences(db, command.UserID);
+		if (preferences == null) return new(LobbyMembershipStatus.PreferencesUnavailable);
+		var sources = m_dictLobbies.Values.Where(source => source.GetMemberFromUserID(command.UserID) != null).ToArray();
+		// the stored blocks and friendships of the members decide with the cache, so a change made through another copy counts at once
+		long[] members = lobby.Members.Where(member => member.IsHuman()).Select(member => member.UserID).Append(lobby.Owner).Distinct().ToArray();
+		var blockers = await RealtimeBlocks.BlockersAsync(db, command.UserID, members);
+		var friends = lobby.LobbyJoinability == ELobbyJoinability.FriendsOnly ? await RealtimeBlocks.FriendsAmongAsync(db, command.UserID, members) : null;
+		var status = await Lobby.TransferMemberAsync(lobby, sources, command, session, name.Name, name.Tag, preferences, blockers, friends);
+		if (status != LobbyMembershipStatus.Success) return new(status);
+		RealtimeHub.PublishPresence(command.UserID);
+
+		var credentials = await membershipConnections.CreateRelayCredentialsAsync(command.UserID);
+		return new(status, credentials.Username, credentials.Token);
+	}
+
 	public async Task<bool> LeaveAsync(LeaveLobbyCommand command)
 	{
 		if (command.UserID == -1 || !SessionHelpers.SessionTypeHasAccessTo(command.SessionType, ESessionAccessType.Gameplay))

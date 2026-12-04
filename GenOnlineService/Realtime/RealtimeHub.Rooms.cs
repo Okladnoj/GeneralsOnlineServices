@@ -41,6 +41,23 @@ namespace GenOnlineService.Realtime
 			}
 		}
 
+		// A player who joins a lobby leaves the room for the others until the client joins a room again
+		internal static void LeaveRoomForLobby(UserSession session, Int16 oldChannel)
+		{
+			if (oldChannel < 0)
+			{
+				return;
+			}
+
+			string? connectionID = RealtimeAudience.ConnectionOf(session);
+			if (connectionID != null)
+			{
+				RealtimeOut.Fire(RealtimeOut.RemoveFromGroupAsync(connectionID, RealtimeGroups.Channel(oldChannel)));
+			}
+			RealtimeOut.Fire(AnnounceChannelLeaveAsync(session, oldChannel));
+			PublishPresence(session.m_UserID);
+		}
+
 		// A session in a room that is no longer listed moves to the default of its parent, the way a channel join does
 		private static async Task MoveFromHiddenRoomAsync(UserSession session, RoomCatalogData catalog)
 		{

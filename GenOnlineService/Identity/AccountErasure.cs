@@ -102,6 +102,7 @@ namespace GenOnlineService.Identity
 			string name = TombstoneName();
 			user.Username = name;
 			user.UsernameNormalized = NameNormalizer.Normalize(name);
+			user.NameTag = await Database.DisplayNames.FreeTag(db, name, userID);
 			user.Email = null;
 			user.EmailNormalized = null;
 			user.EmailConfirmedAt = null;
@@ -120,6 +121,7 @@ namespace GenOnlineService.Identity
 			db.ChangeTracker.Clear();
 
 			await db.UserUsernameHistory.Where(h => h.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.NameReservations.Where(r => r.UserID == userID).ExecuteDeleteAsync(cancellationToken);
 			await db.UserRecoveryCodes.Where(c => c.UserID == userID).ExecuteDeleteAsync(cancellationToken);
 			await db.UserAgreements.Where(a => a.UserID == userID).ExecuteDeleteAsync(cancellationToken);
 			await db.UserRoles.Where(r => r.UserID == userID).ExecuteDeleteAsync(cancellationToken);

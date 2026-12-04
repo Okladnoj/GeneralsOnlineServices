@@ -34,6 +34,26 @@ namespace GenOnlineService.Api
 			m_dbFactory = dbFactory;
 		}
 
+		[EndpointSummary("Lists the friends and pending friend requests of the caller.")]
+		[ProducesResponseType<FriendsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/me/friends")]
+		public async Task<IActionResult> GetFriends()
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			SocialLists lists = await SocialActions.ListsAsync(db, Me);
+			return ApiResults.Ok(new FriendsResponse { Friends = lists.Friends, Incoming = lists.Incoming, Outgoing = lists.Outgoing });
+		}
+
+		[EndpointSummary("Lists the players the caller blocks.")]
+		[ProducesResponseType<BlocksResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/me/blocks")]
+		public async Task<IActionResult> GetBlocks()
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			SocialLists lists = await SocialActions.ListsAsync(db, Me);
+			return ApiResults.Ok(new BlocksResponse { Blocked = lists.Blocked });
+		}
+
 		[EndpointSummary("Sends a friend request.")]
 		[ProducesResponseType(StatusCodes.Status204NoContent)]
 		[ApiRequestBody(typeof(FriendRequestRequest))]

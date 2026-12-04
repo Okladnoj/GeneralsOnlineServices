@@ -122,6 +122,7 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task ALineGoesToTheChannelTheStaffMemberIsIn()
 		{
+			using IDisposable staff = AgreementGateTests.Connected(9001, "ArcticDolphin");
 			WebSocketManager.GetSessionFromUser(9001, EUserSessionType.GameClient)!.networkRoomID = 3;
 
 			Assert.True(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Channel, 3), 9001, "line", [], Record));
@@ -136,6 +137,7 @@ namespace GenOnlineService.Tests
 		[Fact]
 		public async Task NothingGoesToAChannelTheStaffMemberIsNotIn()
 		{
+			using IDisposable staff = AgreementGateTests.Connected(9002, "ArcticDolphin");
 			WebSocketManager.GetSessionFromUser(9002, EUserSessionType.GameClient)!.networkRoomID = 4;
 
 			Assert.False(await SanctionNotice.AnnounceAsync(new SanctionPlace(SanctionPlaceKind.Channel, 3), 9002, "line", [], Record));
@@ -192,6 +194,17 @@ namespace GenOnlineService.Tests
 			db.UserRoles.Add(new UserRole { UserID = admin, Role = StaffRoles.Admin, GrantedAt = DateTime.UtcNow });
 			await db.SaveChangesAsync();
 			await StaffRoles.Reload(db);
+
+			Result<CreateSanctionResponse> withContext = await SanctionActions.CreateAsync(new OneContextFactory(probe), admin, player,
+				new CreateSanctionRequest { Type = SanctionType.Mute, DurationS = 3600, Reason = "toxic", Context = new SanctionContext { MatchId = "77" } }, _ => Task.FromResult<Failure?>(null));
+			Assert.True(withContext.Ok, withContext.Code);
+			Result<CreateSanctionResponse> without = await SanctionActions.CreateAsync(new OneContextFactory(probe), admin, player,
+				new CreateSanctionRequest { Type = SanctionType.Ban, Reason = "toxic" }, _ => Task.FromResult<Failure?>(null));
+			Assert.True(without.Ok, without.Code);
+			Result<CreateSanctionResponse> invalid = await SanctionActions.CreateAsync(new OneContextFactory(probe), admin, player,
+				new CreateSanctionRequest { Type = SanctionType.Kick, Context = new SanctionContext { ChannelId = 1, LobbyId = 2 } }, _ => Task.FromResult<Failure?>(null));
+			Assert.False(invalid.Ok);
+			Assert.Equal(ErrorCodes.InvalidArgument, invalid.Code);
 
 			AuditLogEntry mute = await db.AuditLog.AsNoTracking().SingleAsync(e => e.Action == SanctionTypes.Mute);
 			JsonElement details = JsonDocument.Parse(mute.Details!).RootElement;

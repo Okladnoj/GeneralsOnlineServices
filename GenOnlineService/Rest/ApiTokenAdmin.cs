@@ -77,6 +77,11 @@ namespace GenOnlineService.Rest
 				return ApiTokenCallers.Token;
 			}
 
+			if (ApiAuthentication.IsSignInCookie(user))
+			{
+				return RealtimeClaims.UserID(user) > 0 ? ApiTokenCallers.WebSession : ApiTokenCallers.None;
+			}
+
 			ClaimsIdentity? session = user.Identities.FirstOrDefault(i => i.IsAuthenticated && i.AuthenticationType == SessionTokenHandler.AuthenticationType);
 			if (session == null || !Int64.TryParse(session.FindFirst(ClaimTypes.NameIdentifier)?.Value, out Int64 userID) || userID <= 0)
 			{
@@ -284,9 +289,9 @@ namespace GenOnlineService.Rest
 			CheckActiveCount(await active.CountAsync(), settings, owner.Label);
 		}
 
-		private static ApiToken NewToken(ApiTokenActor actor, ApiTokenOwner owner, string name, string scopes, string? allowedIPs, DateTime expiresAt, out string secret)
+		private static ApiToken NewToken(ApiTokenActor actor, ApiTokenOwner owner, string name, string scopes, string? allowedIPs, DateTime expiresAt, out string secret, string? prepared = null)
 		{
-			secret = ApiTokenFormat.Generate();
+			secret = prepared ?? ApiTokenFormat.Generate();
 			return new ApiToken
 			{
 				OwnerUserID = owner.Kind == ApiTokenOwnerKinds.User ? owner.ID : null,
@@ -303,7 +308,7 @@ namespace GenOnlineService.Rest
 		}
 
 		// Checks every rule in the CLI's order; the secret is returned once and never stored
-		public static async Task<(ApiToken Token, string Secret)> Mint(AppDbContext db, ApiTokenSettings settings, ApiTokenActor actor, ApiTokenOwner owner, string name, List<string> scopes, string? allowedIPs, Func<DateTime> readExpiresAt, bool bFromHost)
+		public static async Task<(ApiToken Token, string Secret)> Mint(AppDbContext db, ApiTokenSettings settings, ApiTokenActor actor, ApiTokenOwner owner, string name, List<string> scopes, string? allowedIPs, Func<DateTime> readExpiresAt, bool bFromHost, string? prepared = null)
 		{
 			CheckTokenName(name);
 			CheckScopes(owner.Kind, scopes, await OwnerPermissions(db, owner), owner.Label, bFromHost);
@@ -312,7 +317,7 @@ namespace GenOnlineService.Rest
 			CheckLifetime(settings, scopes, allowedIPs, expiresAt, DateTime.UtcNow);
 			await CheckActiveLimit(db, settings, owner);
 
-			ApiToken token = NewToken(actor, owner, name, String.Join(' ', scopes), allowedIPs, expiresAt, out string secret);
+			ApiToken token = NewToken(actor, owner, name, String.Join(' ', scopes), allowedIPs, expiresAt, out string secret, prepared);
 			db.ApiTokens.Add(token);
 			await using (var tx = await db.Database.BeginTransactionAsync())
 			{

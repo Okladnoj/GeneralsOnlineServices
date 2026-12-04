@@ -275,6 +275,10 @@ namespace GenOnlineService.Rest
 		[HttpGet("~/api/v1/motd-images/{id}")]
 		public async Task<IActionResult> Download(string id)
 		{
+			if (ApiAuthentication.IsSignInCookie(User) && await RequirePermissionAsync(Permissions.SettingsManage) is Failure forbidden)
+			{
+				return RestResults.Fail(forbidden);
+			}
 			if (!MotdImages.IsId(id))
 			{
 				return RestResults.NotFound("motd_image");

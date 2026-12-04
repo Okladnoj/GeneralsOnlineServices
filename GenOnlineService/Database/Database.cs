@@ -90,12 +90,16 @@ public abstract partial class AppDbContext : DbContext
 {
 	public DbSet<User> Users => Set<User>();
 	public DbSet<UserUsernameHistory> UserUsernameHistory => Set<UserUsernameHistory>();
+	public DbSet<NameReservation> NameReservations => Set<NameReservation>();
 	public DbSet<UserIdentity> Identities => Set<UserIdentity>();
 	public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
 	public DbSet<UserAgreement> UserAgreements => Set<UserAgreement>();
 	public DbSet<ApplicationSetting> ApplicationSettings => Set<ApplicationSetting>();
 	public DbSet<Client> Clients => Set<Client>();
 	public DbSet<ClientBuild> ClientBuilds => Set<ClientBuild>();
+
+	public DbSet<FlagRow> Flags => Set<FlagRow>();
+	public DbSet<FlagRevision> FlagRevisions => Set<FlagRevision>();
 
 	public DbSet<UserRole> UserRoles => Set<UserRole>();
 	public DbSet<DiscordBotLink> DiscordBotLinks => Set<DiscordBotLink>();
@@ -153,6 +157,9 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<ServiceAccountPermission> ServiceAccountPermissions => Set<ServiceAccountPermission>();
 	public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
 
+	public DbSet<GenOnlineService.TextRules.TextRuleTerm> TextRuleTerms => Set<GenOnlineService.TextRules.TextRuleTerm>();
+	public DbSet<GenOnlineService.TextRules.TextRuleException> TextRuleExceptions => Set<GenOnlineService.TextRules.TextRuleException>();
+
 	public DbSet<GenOnlineService.Rules.AutomatedRule> AutomatedRules => Set<GenOnlineService.Rules.AutomatedRule>();
 	public DbSet<GenOnlineService.Rules.AutomatedRuleVersion> AutomatedRuleVersions => Set<GenOnlineService.Rules.AutomatedRuleVersion>();
 	public DbSet<GenOnlineService.Rules.AutomatedRuleMatch> AutomatedRuleMatches => Set<GenOnlineService.Rules.AutomatedRuleMatch>();
@@ -187,6 +194,13 @@ public abstract partial class AppDbContext : DbContext
 				entry.Entity.NameKey = NameKey.Of(entry.Entity.Username);
 			}
 		}
+		foreach (EntityEntry<NameReservation> entry in ChangeTracker.Entries<NameReservation>())
+		{
+			if (entry.State == EntityState.Added || entry.State == EntityState.Modified && entry.Property(r => r.Name).IsModified)
+			{
+				entry.Entity.NameKey = NameKey.Of(entry.Entity.Name);
+			}
+		}
 	}
 
 	protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -208,6 +222,8 @@ public abstract partial class AppDbContext : DbContext
 		configure(modelBuilder.Entity<AuditLogEntry>().Property(e => e.Details));
 		configure(modelBuilder.Entity<ApplicationSetting>().Property(e => e.Value));
 		configure(modelBuilder.Entity<PlayerReport>().Property(e => e.Evidence));
+		configure(modelBuilder.Entity<FlagRow>().Property(e => e.Definition));
+		configure(modelBuilder.Entity<FlagRevision>().Property(e => e.Document));
 		configure(modelBuilder.Entity<GenOnlineService.Rules.AutomatedRuleVersion>().Property(e => e.Document));
 		configure(modelBuilder.Entity<GenOnlineService.Rules.AutomatedRuleMatch>().Property(e => e.Facts));
 		ConfigurePlaylistJson(modelBuilder, configure);
@@ -227,6 +243,11 @@ public abstract partial class AppDbContext : DbContext
 			modelBuilder.Entity<User>().Property(u => u.NameKey).UseCollation("utf8mb4_bin");
 		}
 		modelBuilder.ApplyConfiguration(new UserUsernameHistoryConfiguration());
+		modelBuilder.ApplyConfiguration(new NameReservationConfiguration());
+		if (this is MySqlAppDbContext)
+		{
+			modelBuilder.Entity<NameReservation>().Property(r => r.NameKey).UseCollation("utf8mb4_bin");
+		}
 		modelBuilder.ApplyConfiguration(new UserIdentityConfiguration());
 		modelBuilder.ApplyConfiguration(new UserRecoveryCodeConfiguration());
 		modelBuilder.ApplyConfiguration(new UserAgreementConfiguration());
@@ -282,6 +303,10 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ServiceAccountConfiguration());
 		modelBuilder.ApplyConfiguration(new ServiceAccountPermissionConfiguration());
 		modelBuilder.ApplyConfiguration(new ApiTokenConfiguration());
+		modelBuilder.ApplyConfiguration(new GenOnlineService.TextRules.TextRuleTermConfiguration());
+		modelBuilder.ApplyConfiguration(new GenOnlineService.TextRules.TextRuleExceptionConfiguration());
+		modelBuilder.ApplyConfiguration(new FlagRowConfiguration());
+		modelBuilder.ApplyConfiguration(new FlagRevisionConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Rules.AutomatedRuleConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Rules.AutomatedRuleVersionConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Rules.AutomatedRuleMatchConfiguration());

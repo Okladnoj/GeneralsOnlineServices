@@ -130,6 +130,7 @@ namespace GenOnlineService.Realtime
 			// both groups are joined right before Ready, so no event reaches the client ahead of it
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.UserSession(userID, sessionType));
 			await Groups.AddToGroupAsync(Context.ConnectionId, RealtimeGroups.User(userID));
+			await Clients.Caller.Ready(BuildReady(session));
 			await SendFriendsSnapshotAsync(session);
 			await SendConversationsSnapshotAsync(session);
 
@@ -187,6 +188,24 @@ namespace GenOnlineService.Realtime
 
 			object? authorization = await m_signIns.FindByIdAsync(authorizationID);
 			return authorization != null && await m_signIns.HasStatusAsync(authorization, OpenIddictConstants.Statuses.Valid);
+		}
+
+		private static ReadyEvent BuildReady(UserSession session)
+		{
+			Int64 userID = session.m_UserID;
+			return new ReadyEvent
+			{
+				ProtocolVersion = ProtocolVersion,
+				SessionType = RealtimeMembers.ClientOf(session.GetSessionType()),
+				User = RealtimeMembers.Of(userID),
+				Permissions = StaffRoles.PermissionsOf(userID).OrderBy(p => p, StringComparer.Ordinal).ToArray(),
+				Features = ClientFeatures.Of(userID),
+				ChatFilterRevision = TextRules.TextChecks.Current.ChatFilter.Revision,
+				Badges = RealtimeBadges.Definitions(StaffRoles.Catalog),
+				Channels = RoomCatalog.Channels(),
+				Limits = BuildLimits(),
+				PingBeacons = GenOnlineService.PingBeacons.Current
+			};
 		}
 
 		internal static Limits BuildLimits()

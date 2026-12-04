@@ -361,6 +361,73 @@ public class DiscordBot
 
 	private async Task OnSlashCommandAsync(SocketSlashCommand command)
 	{
+		try
+		{
+			SocketSlashCommandDataOption? sub = command.Data.Options.FirstOrDefault(o => o.Type == ApplicationCommandOptionType.SubCommand);
+			if (command.CommandName != m_root || sub == null)
+			{
+				await command.RespondAsync("Unknown command.", ephemeral: true);
+				return;
+			}
+
+			if (sub.Name == "players" || sub.Name == "lobbies")
+			{
+				if (DoesDiscordClientHaveCooldown(command.ChannelId ?? 0, command.User))
+				{
+					await command.RespondAsync("Too many commands. Please wait.", ephemeral: true);
+					return;
+				}
+
+				CreateCooldown(command.ChannelId ?? 0, command.User);
+
+				string publicReply = sub.Name == "players"
+					? $"There are currently {GenOnlineService.WebSocketManager.GetNumberOfUsersOnline()} players online."
+					: $"There are currently {ServiceLocator.Services.GetRequiredService<LobbyManager>().GetNumLobbies()} lobbies.";
+				await command.RespondAsync(publicReply, allowedMentions: AllowedMentions.None);
+				return;
+			}
+
+			DiscordCommand? known = DiscordCommands.Find(sub.Name);
+			if (known == null)
+			{
+				await command.RespondAsync("Unknown command.", ephemeral: true);
+				return;
+			}
+
+			List<Int64> accounts = await AccountsOf(command.User.Id);
+			if (known.Name == DiscordCommands.Help)
+			{
+				await command.RespondAsync(DiscordCommands.HelpText(m_root, permission => accounts.Any(a => StaffRoles.HasPermission(a, permission))), ephemeral: true);
+				return;
+			}
+
+			if (!IsChannelIDDefined(command.ChannelId ?? 0, EDiscordChannelIDs.AdminCommands))
+			{
+				await command.RespondAsync("Staff commands only work in the admin commands channel.", ephemeral: true);
+				return;
+			}
+
+			Database.ModerationActor? actor = known.Permission == null ? null : ActorFor(command.User.Id, accounts, known.Permission);
+			if (actor == null)
+			{
+				await command.RespondAsync($"You don't have access to this command. /{m_root} help lists the ones you can use.", ephemeral: true);
+				return;
+			}
+
+			// a ban or an announcement can take longer than the 3 second reply window
+			await command.DeferAsync();
+			string reply = await DiscordCommands.RunAsync(sub.Name, sub.Options, actor);
+			await command.FollowupAsync(reply, allowedMentions: AllowedMentions.None);
+		}
+		catch (Exception ex)
+		{
+			s_log.LogError(ex, "Discord slash command {Command} failed", command.CommandName);
+
+			if (command.HasResponded)
+			{
+				await command.FollowupAsync("The command failed, check the service logs.", ephemeral: true).ConfigureAwait(false);
+			}
+		}
 	}
 
 	private static Task LogAsync(LogMessage log)
