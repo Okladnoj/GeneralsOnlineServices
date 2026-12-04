@@ -283,6 +283,11 @@ namespace GenOnlineService
 				.Where(u => userOwnerIDs.Contains(u.ID) && u.State == UserStates.Active)
 				.Select(u => u.ID)
 				.ToListAsync()).ToHashSet();
+			List<Int64> banned = await Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, now)
+				.Where(s => userOwnerIDs.Contains(s.UserID))
+				.Select(s => s.UserID)
+				.ToListAsync();
+			activeUsers.ExceptWith(banned);
 
 			Dictionary<Int64, string> accountNames = accounts.ToDictionary(a => a.ID, a => a.Name);
 

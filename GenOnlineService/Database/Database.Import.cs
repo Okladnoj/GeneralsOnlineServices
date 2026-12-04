@@ -658,6 +658,146 @@ namespace Database
 				var monthly = Line("users.monthly_elo_rating", "player_ratings (monthly)");
 				var preferences = Line("users.favorite_*", "player_preferences");
 				var network = Line("users.relay_region, portmapping_tech", "player_network");
+
+				foreach (OldUser old in _plan.AllUsers)
+				{
+					users.Source++;
+
+					if (!_plan.Kept.TryGetValue(old.Id, out KeptUser? kept))
+					{
+						users.Drop(_plan.DropReason(old));
+						continue;
+					}
+
+					Write(users, new User
+					{
+						ID = old.Id,
+						Username = kept.Username,
+						UsernameNormalized = NameNormalizer.Normalize(kept.Username),
+						// AssignUsernames gives each name and look-alike its own tag, so name#tag stays unique
+						NameTag = kept.NameTag,
+						Email = kept.Email,
+						EmailNormalized = kept.Email == null ? null : NameNormalizer.Normalize(kept.Email),
+						State = UserStates.Active,
+						CreatedAt = _now,
+						UpdatedAt = _now,
+						LastSignInAt = old.LastLogin is { Year: >= 1970 } lastLogin ? Micro(lastLogin) : null
+					});
+
+					foreach (KeptIdentity identity in kept.Identities)
+					{
+						MappingLine line = identity.Provider switch
+						{
+							IdentityProviders.Steam => steam,
+							IdentityProviders.Discord => discord,
+							IdentityProviders.Google => google,
+							_ => gameReplays
+						};
+
+						line.Source++;
+						if (!identity.Kept)
+						{
+							line.Drop("duplicate identity, kept on another user");
+							continue;
+						}
+
+						Write(line, new UserIdentity
+						{
+							UserID = old.Id,
+							Provider = identity.Provider,
+							ExternUid = identity.ExternUid,
+							CreatedAt = _now
+						});
+					}
+
+					if (old.Banned)
+					{
+						bans.Source++;
+						audit.Source++;
+
+						if (!_settings.LegacyBansAsLocal)
+						{
+							bans.Drop("legacy bans skipped by Import:legacy_bans");
+							audit.Drop("legacy bans skipped by Import:legacy_bans");
+						}
+						else
+						{
+							string reason = string.IsNullOrWhiteSpace(old.BanReason) ? LegacyBanReason : Clamp(old.BanReason, ModerationManager.MaximumReasonLength, "sanctions", "reason");
+
+							Write(bans, new Sanction
+							{
+								UserID = old.Id,
+								Type = SanctionTypes.Ban,
+								Source = AuthoritySources.Local,
+								Reason = reason,
+								CreatedByKind = AuditActorKinds.Cli,
+								CreatedAt = _now
+							});
+
+							Write(audit, new AuditLogEntry
+							{
+								CreatedAt = _now,
+								ActorKind = AuditActorKinds.Cli,
+								Actor = ImportActor,
+								Action = ModerationActions.Ban,
+								TargetKind = AuditTargetKinds.User,
+								TargetID = old.Id,
+								Reason = reason,
+								Source = ImportActor,
+								Details = JsonSerializer.Serialize(new
+								{
+									legacy = true,
+									banned_by = old.BannedBy ?? string.Empty,
+									ban_verified_by = old.BanVerifiedBy ?? string.Empty,
+									ban_aliases = old.BanAliases ?? string.Empty
+								})
+							});
+						}
+					}
+
+					allTime.Source++;
+					Write(allTime, new PlayerRating { UserID = old.Id, Kind = RatingKinds.AllTime, Rating = old.EloRating, MatchesPlayed = old.EloMatches, UpdatedAt = _now });
+
+					monthly.Source++;
+					Write(monthly, new PlayerRating { UserID = old.Id, Kind = RatingKinds.Monthly, Rating = old.MonthlyEloRating, MatchesPlayed = 0, UpdatedAt = _now });
+
+					// -1 (and an empty map) meant "never chosen"
+					var preference = new PlayerPreference
+					{
+						UserID = old.Id,
+						Color = old.FavoriteColor is null or -1 ? null : (int)old.FavoriteColor,
+						Side = old.FavoriteSide is null or -1 ? null : (int)old.FavoriteSide,
+						Map = string.IsNullOrEmpty(old.FavoriteMap) ? null : Clamp(old.FavoriteMap, PlayerPreference.MapMaxLength, "player_preferences", "map"),
+						StartingMoney = old.FavoriteStartingMoney is null or -1 ? null : (int)old.FavoriteStartingMoney,
+						LimitSuperweapons = old.FavoriteLimitSuperweapons is null or < 0 ? null : old.FavoriteLimitSuperweapons > 0,
+						UpdatedAt = _now
+					};
+
+					preferences.Source++;
+					if (preference.Color == null && preference.Side == null && preference.Map == null && preference.StartingMoney == null && preference.LimitSuperweapons == null)
+					{
+						preferences.Drop("nothing chosen");
+					}
+					else
+					{
+						Write(preferences, preference);
+					}
+
+					// relay_region -1 and portmapping_tech -2 meant "unset"; the old ipv4/ipv6 flags hold no address
+					network.Source++;
+					string? relay = old.RelayRegion is null or -1 ? null : old.RelayRegion.Value.ToString(CultureInfo.InvariantCulture);
+					string? portMapping = old.PortmappingTech is null or -2 ? null : old.PortmappingTech.Value.ToString(CultureInfo.InvariantCulture);
+					if (relay == null && portMapping == null)
+					{
+						network.Drop("nothing set");
+					}
+					else
+					{
+						Write(network, new PlayerNetwork { UserID = old.Id, RelayRegion = relay, PortMapping = portMapping, UpdatedAt = _now });
+					}
+
+					_writer?.MaybeFlush();
+				}
 			}
 
 			private async Task ConvertStats()

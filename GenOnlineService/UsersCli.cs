@@ -138,8 +138,93 @@ namespace GenOnlineService
 			{
 				throw new CliException("A Discord user id is 15 to 20 digits.");
 			}
+
+			(Database.DiscordBotLinkOutcome outcome, Int64? heldBy) = await Database.DiscordBotLinks.Set(db, parsed.UserID, discordUserID, actor);
+			if (outcome == Database.DiscordBotLinkOutcome.InUse)
+			{
+				throw new CliException($"Discord user {discordUserID} is already linked to user {heldBy}.");
+			}
 			Console.WriteLine($"The bot treats Discord user {discordUserID} as user {parsed.UserID}.");
 			return 0;
+		}
+
+		public static async Task<int> RunUsers(string[] args)
+		{
+			try
+			{
+				Arguments parsed = Parse(args);
+
+				await using AppDbContext db = Program.OpenConfiguredDbContext();
+				if ((await db.Database.GetPendingMigrationsAsync()).Any())
+				{
+					throw new CliException("The database has pending migrations. Run \"GenOnlineService migrate\" first.");
+				}
+
+				if (parsed.Command == "discord-bot-link")
+				{
+					return await LinkDiscordBot(db, parsed);
+				}
+
+				if (parsed.Command == "name-reset")
+				{
+					var actor = new Database.ModerationActor { Kind = AuditActorKinds.Cli, Name = CliActor(), Source = ModerationSources.Cli };
+					Realtime.Result<Realtime.Empty> reset = await new Names.PlayerNames(new ConfiguredDbContextFactory()).ResetNameByStaffAsync(actor, parsed.UserID, parsed.Reason, live: false);
+					if (!reset.Ok)
+					{
+						throw new InvalidOperationException(reset.Code == Realtime.ErrorCodes.NotFound ? $"No user with id {parsed.UserID}." : $"The name of user {parsed.UserID} was not reset: {reset.Code}.");
+					}
+					Console.WriteLine($"The name of user {parsed.UserID} is reset and their sign-ins ended; they choose a new name when they sign in again.");
+					return 0;
+				}
+
+				if (parsed.Command == "delete")
+				{
+					// a banned account keeps its mailbox and provider ids as hashes made with the service's device key; a key this
+					// command made itself would never match, so a missing key stops it
+					string keyPath = DeviceHasher.GetKeyPath(WebApplication.CreateBuilder(Array.Empty<string>()).Configuration);
+					if (!File.Exists(keyPath))
+					{
+						throw new CliException($"The device HMAC key is not at {keyPath}. Run this on the service's host with its configuration (Devices:hmac_key_path).");
+					}
+					DeviceHasher.Initialize(keyPath);
+					var actor = new Database.ModerationActor { Kind = AuditActorKinds.Cli, Name = CliActor(), Source = ModerationSources.Cli };
+					ErasureResult erased = await AccountErasure.Erase(db, parsed.UserID, actor, parsed.Reason, live: false);
+					if (!erased.Found)
+					{
+						throw new InvalidOperationException($"No user with id {parsed.UserID}.");
+					}
+					Console.WriteLine(erased.AlreadyErased
+						? $"User {parsed.UserID} was already erased, nothing changed."
+						: $"User {parsed.UserID} is erased; their name left {erased.MatchesRenamed} match row(s)."
+							+ (erased.BanHeld ? " An active ban holds their device ids and sign-in provider links until it ends." : String.Empty));
+					return 0;
+				}
+
+				if (parsed.Command == "two-factor-reset")
+				{
+					await UserResets.ResetTwoFactor(db, parsed.UserID, CliActor(), parsed.Reason);
+					Console.WriteLine($"Two-factor sign-in of user {parsed.UserID} is off; they can set it up again after signing in.");
+					return 0;
+				}
+
+				string? password = parsed.PasswordFromStdin ? Console.In.ReadLine() : null;
+				int minLength = Program.g_Config == null ? PasswordSignInSettings.MinimumLength : AccountsSettings.Read(Program.g_Config).Password.MinLength;
+				string set = await UserResets.ResetPassword(db, parsed.UserID, password, minLength, CliActor(), parsed.Reason);
+				Console.WriteLine(parsed.PasswordFromStdin
+					? $"The password of user {parsed.UserID} is set."
+					: $"The new password of user {parsed.UserID} (shown once): {set}");
+				return 0;
+			}
+			catch (CliException ex)
+			{
+				Console.Error.WriteLine(ex.Message);
+				return 2;
+			}
+			catch (Exception ex)
+			{
+				Console.Error.WriteLine(ex.Message);
+				return 1;
+			}
 		}
 	}
 }

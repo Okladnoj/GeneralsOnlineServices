@@ -85,6 +85,10 @@ namespace GenOnlineService.Identity
 			}
 
 			string answer = await act(user);
+			if (answer == "toomany")
+			{
+				return page == BlockedPath ? await BlockedView(429, user, answer) : await FriendsView(429, user, answer);
+			}
 			return LocalRedirect($"{page}?{AnswerField}={answer}");
 		}
 
@@ -113,6 +117,13 @@ namespace GenOnlineService.Identity
 
 		private string RequestMeta(string textKey, DateTime? at)
 			=> WebUtility.HtmlEncode(T(textKey)) + (at is DateTime day && day > DateTime.UnixEpoch ? " · " + WebUtility.HtmlEncode(Day(day)) : String.Empty);
+
+		[HttpGet("~" + FriendsPath)]
+		public async Task<IActionResult> FriendsPage([FromQuery(Name = AnswerField)] string? answer)
+		{
+			(User? user, IActionResult? redirect) = await SocialUser(FriendsPath);
+			return user == null ? redirect! : await FriendsView(200, user, answer);
+		}
 
 		[HttpPost("~" + FriendsPath + "/add")]
 		public Task<IActionResult> FriendsAdd([FromForm(Name = PlayerField)] string? player) => SocialPost(FriendsPath, async user =>
@@ -167,6 +178,40 @@ namespace GenOnlineService.Identity
 			return PortalLook.Presence(T(key), online: true);
 		}
 
+		private async Task<ContentResult> FriendsView(int status, User user, string? code)
+		{
+			(string? message, bool success) = SocialAnswer(code, s_friendsAnswers);
+			SocialLists lists;
+			Dictionary<long, (string Name, int Tag)> names;
+			Dictionary<long, DateTime> incomingAt;
+			Dictionary<long, DateTime> outgoingAt;
+
+			var body = new StringBuilder();
+			body.Append(PortalLook.Intro(T("Social.Friends.Intro")));
+			if (message != null)
+			{
+				body.Append(PortalLook.Alert(message, success));
+			}
+			body.Append(PortalLook.PlayerForm(PostForm(FriendsPath + "/add", "gp-add"), "add", PlayerField, T("Social.Add.Title"), T("Social.Add.Placeholder"), T("Social.Add.Hint"), PortalLook.ActionButton(T("Social.Add.Submit"))));
+
+			List<string> requestRows = new();
+
+			List<string> friendRows = new();
+			string friendContent = friendRows.Count == 0
+				? PortalLook.Empty("inbox", T("Social.Friends.EmptyTitle"), T("Social.Friends.EmptyBody"))
+				: PortalLook.People(friendRows) + $"<p class=\"gp-hint gp-note\">{WebUtility.HtmlEncode(T("Social.Friends.MenuNote"))}</p>";
+			body.Append(PortalLook.Card(T("Social.Friends.List.Title"), T("Social.Friends.List.Description", friendRows.Count, SocialActions.FriendsLimit), friendContent));
+
+			return await AccountDocument(status, user, T("Social.Friends.Title"), FriendsPath, body.ToString());
+		}
+
+		[HttpGet("~" + BlockedPath)]
+		public async Task<IActionResult> BlockedPage([FromQuery(Name = AnswerField)] string? answer)
+		{
+			(User? user, IActionResult? redirect) = await SocialUser(BlockedPath);
+			return user == null ? redirect! : await BlockedView(200, user, answer);
+		}
+
 		[HttpPost("~" + BlockedPath + "/add")]
 		public Task<IActionResult> BlockedAdd([FromForm(Name = PlayerField)] string? player) => SocialPost(BlockedPath, async user =>
 		{
@@ -188,5 +233,29 @@ namespace GenOnlineService.Identity
 
 		[HttpPost("~" + BlockedPath + "/remove")]
 		public Task<IActionResult> BlockedRemove([FromForm(Name = UserField)] string? id) => SocialPost(BlockedPath, user => SocialRow(id, target => SocialActions.UnblockAsync(Db, user.ID, target), "unblocked"));
+
+		private async Task<ContentResult> BlockedView(int status, User user, string? code)
+		{
+			(string? message, bool success) = SocialAnswer(code, s_blockedAnswers);
+			SocialLists lists;
+			Dictionary<long, (string Name, int Tag)> names;
+			Dictionary<long, DateTime> blockedAt;
+
+			var body = new StringBuilder();
+			body.Append(PortalLook.Intro(T("Social.Blocked.Intro")));
+			if (message != null)
+			{
+				body.Append(PortalLook.Alert(message, success));
+			}
+			body.Append(PortalLook.PlayerForm(PostForm(BlockedPath + "/add", "gp-add"), "blk", PlayerField, T("Social.Block.Title"), T("Social.Add.Placeholder"), T("Social.Block.Hint"), PortalLook.ActionButton(T("Social.Block.Submit"), "secondary")));
+
+			List<string> rows = new();
+			body.Append(rows.Count == 0
+				? PortalLook.Empty("inbox", T("Social.Blocked.EmptyTitle"), T("Social.Blocked.EmptyBody"))
+				: PortalLook.People(rows));
+			body.Append(CultureInfo.InvariantCulture, $"<p class=\"gp-hint gp-note\">{WebUtility.HtmlEncode(T("Social.Blocked.ReportNote"))}</p>");
+
+			return await AccountDocument(status, user, T("Social.Blocked.Title"), BlockedPath, body.ToString());
+		}
 	}
 }

@@ -61,6 +61,20 @@ namespace GenOnlineService.Identity
 			m_dbFactory = dbFactory;
 		}
 
+		// read from the database, not the few-second cache, so a fresh grant counts at once and a failed read fails the request instead of passing as "not staff"
+		public async Task<bool> IsStaff(Int64 userID)
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			List<string> roles = await db.UserRoles.Where(r => r.UserID == userID).Select(r => r.Role).ToListAsync();
+			return roles.Any(StaffRoles.IsStaff);
+		}
+
+		// Staff with a password and no second factor set it up before any token is issued: Identity rebuilds the cookie every minute, so its claims are not evidence
+		public async Task<bool> MustSetUpTwoFactor(User user)
+		{
+			return !user.TwoFactorEnabled && user.PasswordHash != null && await IsStaff(user.ID);
+		}
+
 		public async Task<PasswordAccountResult> SignIn(string? email, string? password)
 		{
 			string? address = ParseEmail(email);
@@ -127,6 +141,18 @@ namespace GenOnlineService.Identity
 			{
 				return false;
 			}
+			db.AuditLog.Add(new AuditLogEntry
+			{
+				CreatedAt = DateTime.UtcNow,
+				ActorKind = AuditActorKinds.User,
+				ActorID = userID,
+				Actor = $"user:{userID}",
+				Action = UserResets.PasswordResetAction,
+				TargetKind = AuditTargetKinds.User,
+				TargetID = userID,
+				Source = "web",
+				Details = "{}"
+			});
 			await db.SaveChangesAsync();
 			await transaction.CommitAsync();
 			return true;
@@ -147,6 +173,46 @@ namespace GenOnlineService.Identity
 		{
 			string domain = address.Substring(address.LastIndexOf('@') + 1).ToLowerInvariant();
 			return m_settings.EmailDomainDenyList.Any(d => domain == d || domain.EndsWith("." + d, StringComparison.Ordinal));
+		}
+	}
+
+	// Identity's own validator assumes unique user names; display names are not (Name#tag).
+	// An address is only a login identifier: a +tag or a dot makes another, and an address a ban holds is refused (IdentifierHashes).
+	public sealed class GoUserValidator : IUserValidator<User>
+	{
+		public const string DuplicateEmail = nameof(IdentityErrorDescriber.DuplicateEmail);
+
+		private readonly IDbContextFactory<AppDbContext> m_dbFactory;
+
+		public GoUserValidator(IDbContextFactory<AppDbContext> dbFactory)
+		{
+			m_dbFactory = dbFactory;
+		}
+
+		public async Task<IdentityResult> ValidateAsync(UserManager<User> manager, User user)
+		{
+			if (user.Email == null)
+			{
+				return IdentityResult.Success;
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			string normalized = NameNormalizer.Normalize(user.Email);
+			string? stored = user.ID == 0 ? null : await db.Users.AsNoTracking().Where(u => u.ID == user.ID).Select(u => u.EmailNormalized).FirstOrDefaultAsync();
+			if (user.ID != 0 && String.Equals(stored, normalized, StringComparison.Ordinal))
+			{
+				return IdentityResult.Success;
+			}
+
+			if (await Database.Users.AddressHeldByOther(db, normalized, user.ID))
+			{
+				return IdentityResult.Failed(new IdentityError { Code = DuplicateEmail, Description = "This email address is already used by another account." });
+			}
+
+			bool taken = await IdentifierHashes.EmailHeldByBan(db, user.Email, user.ID, DateTime.UtcNow);
+			return taken
+				? IdentityResult.Failed(new IdentityError { Code = DuplicateEmail, Description = "This email address cannot be used while a ban on it is active." })
+				: IdentityResult.Success;
 		}
 	}
 }

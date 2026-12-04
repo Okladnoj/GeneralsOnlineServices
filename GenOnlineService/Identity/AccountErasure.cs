@@ -65,6 +65,106 @@ namespace GenOnlineService.Identity
 				&& name.Substring(7).All(c => s_digitKeys.Contains(Names.NameKey.Of(c.ToString())));
 		}
 
+		public static async Task<ErasureResult> Erase(AppDbContext db, Int64 userID, Database.ModerationActor actor, string? reason, bool live, CancellationToken cancellationToken = default)
+		{
+			User? user = await db.Users.AsTracking().FirstOrDefaultAsync(u => u.ID == userID, cancellationToken);
+			if (user == null)
+			{
+				return new ErasureResult(false, false, false, 0);
+			}
+			if (await db.ErasedAccounts.AnyAsync(e => e.UserID == userID, cancellationToken))
+			{
+				return new ErasureResult(true, true, false, 0);
+			}
+
+			DateTime now = DateTime.UtcNow;
+			bool banned = await Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, now).AnyAsync(s => s.UserID == userID, cancellationToken);
+			// read before the row is cleared: a ban keeps its hash
+			string? email = user.Email;
+
+			await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+			// claim the erased_accounts row first: a concurrent erasure waits on its key and fails, so only one writes and audits
+			db.ErasedAccounts.Add(new ErasedAccount { UserID = userID, ErasedAt = now });
+			try
+			{
+				await db.SaveChangesAsync(cancellationToken);
+			}
+			catch (DbUpdateException ex) when (DbHelpers.IsUniqueViolation(ex))
+			{
+				await transaction.RollbackAsync(cancellationToken);
+				db.ChangeTracker.Clear();
+				return new ErasureResult(true, true, false, 0);
+			}
+
+			(int signIns, int tokens) = await UserResets.RevokeSignIns(db, userID, actor, Action);
+
+			string name = TombstoneName();
+			user.Username = name;
+			user.UsernameNormalized = NameNormalizer.Normalize(name);
+			user.Email = null;
+			user.EmailNormalized = null;
+			user.EmailConfirmedAt = null;
+			user.PasswordHash = null;
+			user.AuthenticatorKey = null;
+			user.TwoFactorEnabled = false;
+			user.SecurityStamp = Guid.NewGuid().ToString("N");
+			user.LockoutEndAt = null;
+			user.FailedSignInCount = 0;
+			user.LastSignInAt = null;
+			user.RenamedAt = null;
+			user.NameRequiredAt = null;
+			user.State = UserStates.Deactivated;
+			user.UpdatedAt = now;
+			await db.SaveChangesAsync(cancellationToken);
+			db.ChangeTracker.Clear();
+
+			await db.UserUsernameHistory.Where(h => h.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.UserRecoveryCodes.Where(c => c.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.UserAgreements.Where(a => a.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.UserRoles.Where(r => r.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.DiscordBotLinks.Where(l => l.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.Friendships.Where(f => f.UserIdLow == userID || f.UserIdHigh == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.FriendRequests.Where(f => f.FromUserId == userID || f.ToUserId == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.Blocks.Where(b => b.UserId == userID || b.BlockedUserId == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.PlayerPreferences.Where(p => p.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.PlayerNetwork.Where(p => p.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.SessionEvents.Where(e => e.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			await db.MachineAddresses.Where(a => db.Machines.Where(m => m.UserID == userID).Select(m => m.ID).Contains(a.MachineID)).ExecuteDeleteAsync(cancellationToken);
+			await Database.Chat.DeleteUserData(db, userID, cancellationToken);
+
+			if (banned)
+			{
+				await HoldForBan(db, userID, email, now, cancellationToken);
+			}
+			else
+			{
+				await db.IdentifierHashes.Where(h => h.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+				await db.Devices.Where(d => d.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			}
+			await db.Identities.Where(i => i.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+
+			int matches = await RemoveNameFromMatches(db, userID, cancellationToken);
+
+			// no name: the staff log outlives the erasure
+			db.AuditLog.Add(Database.Moderation.Entry(actor, Action, AuditTargetKinds.User, userID, reason,
+				new { sign_ins = signIns, tokens, matches, ban_held = banned ? 1 : 0 }, now));
+			await db.SaveChangesAsync(cancellationToken);
+			await transaction.CommitAsync(cancellationToken);
+
+			// the group rows went with the erasure, the clan tag no longer shows on the name
+			GenOnlineService.Realtime.ClanDirectory.Set(userID, null);
+
+			await UserResets.EndLive(db, userID, live, tokens, "account erased");
+			if (live)
+			{
+				await AccessControl.RevokeInactiveUser(db, userID, UserStates.Deactivated);
+				await StaffRoles.Reload(db);
+			}
+
+			return new ErasureResult(true, false, banned, matches);
+		}
+
 		private static async Task<int> RemoveNameFromMatches(AppDbContext db, Int64 userID, CancellationToken cancellationToken)
 		{
 			var rows = await db.MatchPlayers.AsNoTracking()
@@ -89,10 +189,24 @@ namespace GenOnlineService.Identity
 
 		private static async Task HoldForBan(AppDbContext db, Int64 userID, string? email, DateTime now, CancellationToken cancellationToken)
 		{
+			Int64 banID = (await Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, now)
+				.Where(s => s.UserID == userID)
+				.OrderByDescending(s => s.ExpiresAt == null)
+				.ThenByDescending(s => s.ExpiresAt)
+				.FirstAsync(cancellationToken)).ID;
 
 			await db.IdentifierHashes.Where(h => h.UserID == userID).ExecuteDeleteAsync(cancellationToken);
+			if (IdentifierHashes.EmailHash(email) is byte[] address)
+			{
+				db.IdentifierHashes.Add(new IdentifierHash { UserID = userID, Kind = HashedIdentifierKinds.Email, ValueHmac = address, SanctionID = banID, CreatedAt = now });
+			}
 
 			List<UserIdentity> identities = await db.Identities.AsNoTracking().Where(i => i.UserID == userID).ToListAsync(cancellationToken);
+			foreach (UserIdentity identity in identities)
+			{
+				string kind = HashedIdentifierKinds.Provider(identity.Provider);
+				db.IdentifierHashes.Add(new IdentifierHash { UserID = userID, Kind = kind, ValueHmac = IdentifierHashes.Hash(kind, identity.ExternUid), SanctionID = banID, CreatedAt = now });
+			}
 			await db.SaveChangesAsync(cancellationToken);
 			db.ChangeTracker.Clear();
 

@@ -86,6 +86,18 @@ namespace GenOnlineService.Identity
 
 			DateTime now = DateTime.UtcNow;
 			db.UserAgreements.Add(new UserAgreement { UserID = userID, Document = document, Version = version, AgreedAt = now });
+			db.AuditLog.Add(new AuditLogEntry
+			{
+				CreatedAt = now,
+				ActorKind = AuditActorKinds.User,
+				ActorID = userID,
+				Actor = $"user:{userID}",
+				Action = AcceptedAction,
+				TargetKind = AuditTargetKinds.User,
+				TargetID = userID,
+				Source = source,
+				Details = JsonSerializer.Serialize(new { document, version })
+			});
 			try
 			{
 				await db.SaveChangesAsync();

@@ -35,6 +35,24 @@ internal sealed class AdminBrowser
 
 	public Dictionary<string, string> Jar(string host) => m_jars.TryGetValue(host, out Dictionary<string, string>? jar) ? jar : m_jars[host] = new();
 
+	public AdminBrowser(ProbeDatabase probe, params (string Key, string Value)[] extra) : this(probe, (Action<IServiceCollection>?)null, extra)
+	{
+	}
+
+	public AdminBrowser(ProbeDatabase probe, Action<IServiceCollection>? configure, params (string Key, string Value)[] extra)
+	{
+
+		ServiceCollection services = new();
+		services.AddLogging();
+		services.AddRouting();
+		services.AddControllers().AddApplicationPart(typeof(AccountsController).Assembly);
+		// the perm:<name> policies of the host; the handler maps the probe database's roles with the real role table,
+		// as the process-wide role cache (StaffRoles) would mix up the user ids of parallel probe databases
+		services.AddAuthorization();
+		configure?.Invoke(services);
+		m_services = services.BuildServiceProvider();
+	}
+
 	public AccountsSettings Settings { get; }
 
 	public Task SeedClients() => AccountsSetup.SeedClients(m_services, Settings);

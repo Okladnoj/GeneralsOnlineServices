@@ -257,6 +257,36 @@ namespace GenOnlineService.Identity
 			{
 				return;
 			}
+
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					await using AppDbContext auditDb = await dbFactory.CreateDbContextAsync();
+					foreach (string clientID in disabled)
+					{
+						int revoked = await RevokeClient(clientID);
+						Int64 id = Find(clientID)?.ID ?? 0;
+						auditDb.AuditLog.Add(new AuditLogEntry
+						{
+							CreatedAt = DateTime.UtcNow,
+							ActorKind = AuditActorKinds.Cli,
+							Actor = "startup",
+							Action = "revoke_client_sessions",
+							TargetKind = AuditTargetKinds.Client,
+							TargetID = id,
+							Reason = "client disabled while the service was stopped",
+							Source = "startup_sweep",
+							Details = JsonSerializer.Serialize(new { client_id = clientID, authorizations = revoked })
+						});
+						await auditDb.SaveChangesAsync();
+					}
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "Startup sweep of disabled clients failed");
+				}
+			});
 		}
 
 		// a disabled client keeps its row but loses its endpoints, so OpenIddict refuses it first

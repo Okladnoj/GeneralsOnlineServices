@@ -75,11 +75,31 @@ namespace GenOnlineService.Identity
 		public static byte[]? EmailHash(string? email) =>
 			String.IsNullOrWhiteSpace(email) ? null : Hash(HashedIdentifierKinds.Email, NameNormalizer.Normalize(email));
 
+		// `exceptUserID` lets an account keep its own address while it changes another one.
+		public static async Task<bool> EmailHeldByBan(AppDbContext db, string? email, Int64 exceptUserID, DateTime utcNow, CancellationToken cancellationToken = default)
+		{
+			byte[]? hash = EmailHash(email);
+			if (hash == null)
+			{
+				return false;
+			}
+
+			IQueryable<Int64> banned = Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, utcNow).Select(s => s.UserID);
+			return await db.IdentifierHashes.AnyAsync(h => h.Kind == HashedIdentifierKinds.Email && h.ValueHmac == hash && h.SanctionID != null
+				&& h.UserID != exceptUserID && banned.Contains(h.UserID), cancellationToken);
+		}
+
 		public static Task<bool> ProviderHeld(AppDbContext db, string provider, string subject, CancellationToken cancellationToken = default)
 		{
 			string kind = HashedIdentifierKinds.Provider(provider);
 			byte[] hash = Hash(kind, subject);
 			return db.IdentifierHashes.AnyAsync(h => h.Kind == kind && h.ValueHmac == hash && h.SanctionID != null, cancellationToken);
+		}
+
+		public static Task<int> PurgeEndedHolds(AppDbContext db, DateTime utcNow, CancellationToken cancellationToken = default)
+		{
+			IQueryable<Int64> banned = Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, utcNow).Select(s => s.UserID);
+			return db.IdentifierHashes.Where(h => h.SanctionID != null && !banned.Contains(h.UserID)).ExecuteDeleteAsync(cancellationToken);
 		}
 	}
 }

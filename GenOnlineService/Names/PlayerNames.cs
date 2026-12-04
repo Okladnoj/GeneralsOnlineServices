@@ -112,6 +112,10 @@ namespace GenOnlineService.Names
 			{
 				return Result.Invalid("id");
 			}
+			if (reason != null && reason.Length > ModerationManager.MaximumReasonLength)
+			{
+				return SanctionActions.ReasonTooLong();
+			}
 			if (actorRank <= targetRank)
 			{
 				return Result.Fail(ErrorCodes.ModerationTargetOutranks);

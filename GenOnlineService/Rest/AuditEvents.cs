@@ -146,7 +146,113 @@ namespace GenOnlineService.Rest
 			m_dbFactory = dbFactory;
 		}
 
+		[AllowSignInCookie]
+		[EndpointSummary("Lists audit log entries, newest first.")]
+		[ProducesResponseType<AuditEventsResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/audit_events")]
+		public async Task<IActionResult> List()
+		{
+			(AuditEventsQuery? query, Failure? failure) = AuditEventsQuery.Read(Request);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+
+			OffsetPage? page = null;
+			if (Request.Query.ContainsKey("page"))
+			{
+				(OffsetPage offset, Failure? badPage) = Paging.ReadOffset(Request);
+				if (badPage != null || offset.Skip >= MaximumOffsetRows)
+				{
+					return RestResults.Fail(badPage ?? Result.Invalid("page"));
+				}
+				page = offset;
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+
+			// a player named by text: every account of that name, or of that name and tag; a name of nobody lists nothing
+			List<long>? actors = query!.Actor == null ? null : await Database.StaffMatchLists.PlayersNamed(db, query.Actor);
+			List<long>? targets = query.Target == null ? null : await Database.StaffMatchLists.PlayersNamed(db, query.Target);
+			int limit = page is OffsetPage wanted ? wanted.Skip + wanted.PerPage + 1 : query.PerPage;
+			List<AuditLogEntry> rows = actors is { Count: 0 } || targets is { Count: 0 } ? []
+				: await Database.Moderation.GetAuditEvents(db, query.ActorID, query.TargetID, query.Action, query.AfterID, limit, query.TargetKind,
+					new Database.Moderation.AuditFilter(actors, targets, query.From, query.To));
+			bool hasNext = false;
+			if (page is OffsetPage shown)
+			{
+				(rows, hasNext) = Slice(rows, shown);
+			}
+
+			List<long> userIDs = rows.Where(IsUserActor).Select(r => r.ActorID!.Value)
+				.Concat(rows.Where(IsUserTarget).Select(r => r.TargetID!.Value))
+				.Distinct().ToList();
+			Dictionary<long, string> names = await db.Users.AsNoTracking()
+				.Where(u => userIDs.Contains(u.ID))
+				.Select(u => new { u.ID, u.Username })
+				.ToDictionaryAsync(u => u.ID, u => u.Username);
+
+			List<AuditEvent> events = rows.Select(r => new AuditEvent
+			{
+				Id = r.ID,
+				Action = r.Action,
+				ActorKind = r.ActorKind,
+				ActorName = r.Actor,
+				Actor = IsUserActor(r) ? new AuditActor { Id = r.ActorID!.Value, DisplayName = names.GetValueOrDefault(r.ActorID!.Value) } : null,
+				TargetKind = r.TargetKind,
+				TargetId = r.TargetID,
+				Target = IsUserTarget(r) ? new AuditActor { Id = r.TargetID!.Value, DisplayName = names.GetValueOrDefault(r.TargetID!.Value) } : null,
+				Reason = r.Reason,
+				Source = r.Source,
+				Details = ParseDetails(r),
+				CreatedAt = DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)
+			}).ToList();
+
+			if (page is OffsetPage current)
+			{
+				Paging.WriteOffsetHeaders(HttpContext, current, hasNext);
+			}
+			else
+			{
+				Paging.WriteKeysetNext(HttpContext, "after_id", rows.Count == query.PerPage ? rows[^1].ID : null);
+			}
+			return RestResults.Ok(new AuditEventsResponse { AuditEvents = events });
+		}
+
 		// shortcut: an offset page reads every row before it and goes uncounted, so offset pages stop at this many rows until the database layer can count and skip
 		public const int MaximumOffsetRows = 10000;
+
+		// Rows holds the newest Skip + PerPage + 1 rows, and the extra row only says that a next page exists
+		public static (List<AuditLogEntry> Rows, bool HasNext) Slice(List<AuditLogEntry> rows, OffsetPage page)
+		{
+			List<AuditLogEntry> shown = rows.Skip(page.Skip).Take(page.PerPage).ToList();
+			bool hasNext = rows.Count > page.Skip + page.PerPage && page.Skip + page.PerPage < MaximumOffsetRows;
+			return (shown, hasNext);
+		}
+
+		// The CLI and Discord store the account they acted for, a service account stores its own id
+		private static bool IsUserActor(AuditLogEntry row) => row.ActorID != null && row.ActorKind != AuditActorKinds.ServiceAccount && row.ActorKind != AuditActorKinds.Upstream;
+
+		private static bool IsUserTarget(AuditLogEntry row) => row.TargetID != null && row.TargetKind == AuditTargetKinds.User;
+
+		// Rows hold ids, names and settings, never chat text or credentials, so details pass through as stored
+		private static JsonElement? ParseDetails(AuditLogEntry row)
+		{
+			if (row.Details == null)
+			{
+				return null;
+			}
+
+			try
+			{
+				using JsonDocument document = JsonDocument.Parse(row.Details);
+				return document.RootElement.Clone();
+			}
+			catch (JsonException ex)
+			{
+				s_log.LogWarning(ex, "Audit row {AuditId} has details that are not JSON", row.ID);
+				return null;
+			}
+		}
 	}
 }

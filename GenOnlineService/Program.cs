@@ -903,6 +903,18 @@ namespace GenOnlineService
 				return;
 			}
 
+			if (args.Length > 0 && args[0].Equals("roles", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunRoles(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("bans", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await ModerationCli.RunBans(args);
+				return;
+			}
+
 			if (args.Length > 0 && args[0].Equals("reports", StringComparison.OrdinalIgnoreCase))
 			{
 				Environment.ExitCode = await ModerationCli.RunReports(args);
@@ -930,6 +942,12 @@ namespace GenOnlineService
 			if (args.Length > 0 && args[0].Equals("clients", StringComparison.OrdinalIgnoreCase))
 			{
 				Environment.ExitCode = await ClientsCli.RunClients(args);
+				return;
+			}
+
+			if (args.Length > 0 && args[0].Equals("users", StringComparison.OrdinalIgnoreCase))
+			{
+				Environment.ExitCode = await UsersCli.RunUsers(args);
 				return;
 			}
 

@@ -33,4 +33,103 @@ public class RetentionPurgeTests
 		FirstSeenAt = lastSeen.AddDays(-1),
 		LastSeenAt = lastSeen,
 	};
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task DevicesGoNinetyDaysAfterLastSeenUnlessTheAccountIsBanned(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		DateTime now = DateTime.UtcNow;
+		const long plain = 1, permanentBan = 2, timedBan = 3, endedBan = 4, liftedBan = 5, muted = 6;
+
+		await using (AppDbContext db = probe.Open())
+		{
+			db.Devices.AddRange(
+				NewDevice(plain, 1, now.AddDays(-91)),
+				NewDevice(plain, 2, now.AddDays(-89)),
+				NewDevice(permanentBan, 3, now.AddDays(-400)),
+				NewDevice(timedBan, 4, now.AddDays(-200)),
+				NewDevice(endedBan, 5, now.AddDays(-91)),
+				NewDevice(liftedBan, 6, now.AddDays(-91)),
+				NewDevice(muted, 7, now.AddDays(-91)));
+			db.Sanctions.AddRange(
+				new Sanction { UserID = permanentBan, Type = SanctionTypes.Ban, CreatedAt = now.AddDays(-500) },
+				new Sanction { UserID = timedBan, Type = SanctionTypes.Ban, CreatedAt = now.AddDays(-10), ExpiresAt = now.AddDays(10) },
+				new Sanction { UserID = endedBan, Type = SanctionTypes.Ban, CreatedAt = now.AddDays(-30), ExpiresAt = now.AddDays(-1) },
+				new Sanction { UserID = liftedBan, Type = SanctionTypes.Ban, CreatedAt = now.AddDays(-30), LiftedAt = now.AddDays(-2) },
+				new Sanction { UserID = muted, Type = SanctionTypes.Mute, CreatedAt = now.AddDays(-1), ExpiresAt = now.AddDays(10) });
+			db.SessionEvents.AddRange(
+				new SessionEvent { UserID = plain, Kind = "sign_in", Result = SessionEventResults.Ok, Ip = "192.0.2.1", CreatedAt = now.AddDays(-91) },
+				new SessionEvent { UserID = plain, Kind = "sign_in", Result = SessionEventResults.Ok, Ip = "192.0.2.1", CreatedAt = now.AddDays(-89) });
+			await db.SaveChangesAsync();
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			var (devices, sessionEvents) = await Database.Retention.Purge(db, now);
+			Assert.Equal(4, devices);
+			Assert.Equal(1, sessionEvents);
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			List<byte> left = (await db.Devices.Select(d => d.ValueHmac).ToListAsync()).Select(h => h[0]).OrderBy(b => b).ToList();
+			Assert.Equal(new byte[] { 2, 3, 4 }, left);
+			Assert.Equal(1, await db.SessionEvents.CountAsync());
+			Assert.Equal(5, await db.Sanctions.CountAsync());
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			Assert.Equal((0, 0), await Database.Retention.Purge(db, now));
+		}
+	}
+
+	[ProbeTheory]
+	[MemberData(nameof(ProbeDatabase.Providers), MemberType = typeof(ProbeDatabase))]
+	public async Task SanctionsGoTwoYearsAfterTheyEndAndTheStaffLogAfterTwoYears(string provider)
+	{
+		await using ProbeDatabase? probe = await ProbeDatabase.Create(provider);
+		if (probe == null) return;
+		DateTime now = DateTime.UtcNow;
+		DateTime longAgo = now.AddYears(-5);
+		DateTime cutoff = now.AddYears(-2);
+
+		await using (AppDbContext db = probe.Open())
+		{
+			db.Sanctions.AddRange(
+				new Sanction { UserID = 1, Reason = "permanent", CreatedAt = longAgo },
+				new Sanction { UserID = 1, Reason = "expired long ago", Type = SanctionTypes.Mute, CreatedAt = longAgo, ExpiresAt = cutoff.AddDays(-1) },
+				new Sanction { UserID = 1, Reason = "expired recently", Type = SanctionTypes.Ban, CreatedAt = longAgo, ExpiresAt = cutoff.AddDays(1) },
+				new Sanction { UserID = 1, Reason = "lifted long ago", CreatedAt = longAgo, LiftedAt = cutoff.AddDays(-1) },
+				new Sanction { UserID = 1, Reason = "lifted recently", CreatedAt = longAgo, LiftedAt = cutoff.AddDays(1) },
+				new Sanction { UserID = 1, Reason = "lifted early", CreatedAt = longAgo, ExpiresAt = now.AddYears(1), LiftedAt = cutoff.AddDays(-1) },
+				new Sanction { UserID = 1, Reason = "old kick", Type = SanctionTypes.Kick, CreatedAt = cutoff.AddDays(-1), ExpiresAt = cutoff.AddDays(-1) },
+				new Sanction { UserID = 1, Reason = "new kick", Type = SanctionTypes.Kick, CreatedAt = cutoff.AddDays(1), ExpiresAt = cutoff.AddDays(1) });
+			db.AuditLog.AddRange(
+				new AuditLogEntry { CreatedAt = cutoff.AddDays(-1), ActorKind = "cli", Actor = "cli", Action = "ban", TargetKind = "user", TargetID = 1, Source = "local" },
+				new AuditLogEntry { CreatedAt = cutoff.AddDays(1), ActorKind = "cli", Actor = "cli", Action = "lift", TargetKind = "user", TargetID = 1, Source = "local" });
+			await db.SaveChangesAsync();
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			var (sanctions, auditLog) = await Database.Moderation.PurgeExpired(db, now);
+			Assert.Equal(4, sanctions);
+			Assert.Equal(1, auditLog);
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			List<string?> left = await db.Sanctions.OrderBy(s => s.ID).Select(s => s.Reason).ToListAsync();
+			Assert.Equal(new[] { "permanent", "expired recently", "lifted recently", "new kick" }, left);
+			Assert.Equal("lift", Assert.Single(await db.AuditLog.ToListAsync()).Action);
+		}
+
+		await using (AppDbContext db = probe.Open())
+		{
+			Assert.Equal((0, 0), await Database.Moderation.PurgeExpired(db, now));
+		}
+	}
 }

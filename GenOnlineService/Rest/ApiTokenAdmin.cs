@@ -243,6 +243,35 @@ namespace GenOnlineService.Rest
 			return DateTime.SpecifyKind(value, DateTimeKind.Utc);
 		}
 
+		public static AuditLogEntry Audit(ApiTokenActor actor, string action, string targetKind, Int64 targetID, object details, string? reason = null)
+		{
+			return new AuditLogEntry
+			{
+				CreatedAt = DateTime.UtcNow,
+				ActorKind = actor.Kind,
+				ActorID = actor.UserID,
+				Actor = actor.Label.Length > 64 ? actor.Label.Substring(0, 64) : actor.Label,
+				Action = action,
+				TargetKind = targetKind,
+				TargetID = targetID,
+				Reason = String.IsNullOrEmpty(reason) ? null : reason,
+				Source = actor.Source,
+				Details = JsonSerializer.Serialize(details)
+			};
+		}
+
+		public static async Task<HashSet<string>> OwnerPermissions(AppDbContext db, ApiTokenOwner owner)
+		{
+			if (owner.Kind == ApiTokenOwnerKinds.ServiceAccount)
+			{
+				return (await db.ServiceAccountPermissions.AsNoTracking().Where(p => p.ServiceAccountID == owner.ID).Select(p => p.Permission).ToListAsync())
+					.ToHashSet(StringComparer.Ordinal);
+			}
+
+			List<string> roles = await db.UserRoles.AsNoTracking().Where(r => r.UserID == owner.ID).Select(r => r.Role).ToListAsync();
+			return StaffRoles.PermissionsFor(roles);
+		}
+
 		public static IQueryable<ApiToken> OwnedBy(IQueryable<ApiToken> tokens, ApiTokenOwner owner)
 		{
 			return owner.Kind == ApiTokenOwnerKinds.ServiceAccount ? tokens.Where(t => t.OwnerServiceID == owner.ID) : tokens.Where(t => t.OwnerUserID == owner.ID);
@@ -277,6 +306,7 @@ namespace GenOnlineService.Rest
 		public static async Task<(ApiToken Token, string Secret)> Mint(AppDbContext db, ApiTokenSettings settings, ApiTokenActor actor, ApiTokenOwner owner, string name, List<string> scopes, string? allowedIPs, Func<DateTime> readExpiresAt, bool bFromHost)
 		{
 			CheckTokenName(name);
+			CheckScopes(owner.Kind, scopes, await OwnerPermissions(db, owner), owner.Label, bFromHost);
 			CheckAllowedIPs(allowedIPs);
 			DateTime expiresAt = readExpiresAt();
 			CheckLifetime(settings, scopes, allowedIPs, expiresAt, DateTime.UtcNow);
@@ -284,6 +314,13 @@ namespace GenOnlineService.Rest
 
 			ApiToken token = NewToken(actor, owner, name, String.Join(' ', scopes), allowedIPs, expiresAt, out string secret);
 			db.ApiTokens.Add(token);
+			await using (var tx = await db.Database.BeginTransactionAsync())
+			{
+				await db.SaveChangesAsync();
+				db.AuditLog.Add(Audit(actor, "token_mint", AuditTargetKinds.Token, token.ID, new { name, owner = owner.Label, scopes, expires_at = expiresAt, allowed_ips = token.AllowedIPs }));
+				await db.SaveChangesAsync();
+				await tx.CommitAsync();
+			}
 
 			return (token, secret);
 		}
@@ -325,6 +362,13 @@ namespace GenOnlineService.Rest
 			old.RevokedAt = now.AddMinutes(overlap);
 			old.RevokedBy = actor.Label;
 			db.ApiTokens.Add(token);
+			await using (var tx = await db.Database.BeginTransactionAsync())
+			{
+				await db.SaveChangesAsync();
+				db.AuditLog.Add(Audit(actor, "token_rotate", AuditTargetKinds.Token, token.ID, new { old_token_id = old.ID, overlap_minutes = overlap, expires_at = newExpiresAt }));
+				await db.SaveChangesAsync();
+				await tx.CommitAsync();
+			}
 
 			return (token, secret);
 		}
@@ -332,6 +376,10 @@ namespace GenOnlineService.Rest
 		// False when the token is already revoked; a token inside a rotation overlap stops now
 		public static async Task<bool> Revoke(AppDbContext db, ApiTokenActor actor, ApiToken token, string reason)
 		{
+			if (reason.Length > ModerationManager.MaximumReasonLength)
+			{
+				throw Invalid("reason", $"The reason must be {ModerationManager.MaximumReasonLength} characters or fewer.");
+			}
 
 			DateTime now = DateTime.UtcNow;
 			if (token.RevokedAt != null && token.RevokedAt <= now)
@@ -341,6 +389,7 @@ namespace GenOnlineService.Rest
 
 			token.RevokedAt = now;
 			token.RevokedBy = actor.Label;
+			db.AuditLog.Add(Audit(actor, "token_revoke", AuditTargetKinds.Token, token.ID, new { reason }, reason));
 			await db.SaveChangesAsync();
 			return true;
 		}
@@ -357,6 +406,13 @@ namespace GenOnlineService.Rest
 
 			var account = new ServiceAccount { Name = name, Description = description, CreatedBy = actor.Label, CreatedAt = DateTime.UtcNow };
 			db.ServiceAccounts.Add(account);
+			await using (var tx = await db.Database.BeginTransactionAsync())
+			{
+				await db.SaveChangesAsync();
+				db.AuditLog.Add(Audit(actor, "sa_create", AuditTargetKinds.ServiceAccount, account.ID, new { name, description }));
+				await db.SaveChangesAsync();
+				await tx.CommitAsync();
+			}
 
 			return account;
 		}
@@ -380,6 +436,7 @@ namespace GenOnlineService.Rest
 			}
 
 			db.ServiceAccountPermissions.Add(new ServiceAccountPermission { ServiceAccountID = account.ID, Permission = permission, GrantedBy = actor.Label, GrantedAt = DateTime.UtcNow });
+			db.AuditLog.Add(Audit(actor, "sa_grant", AuditTargetKinds.ServiceAccount, account.ID, new { permission, privileged = Permissions.IsPrivileged(permission) }));
 			return true;
 		}
 
@@ -393,6 +450,7 @@ namespace GenOnlineService.Rest
 			}
 
 			db.ServiceAccountPermissions.Remove(existing);
+			db.AuditLog.Add(Audit(actor, "sa_revoke", AuditTargetKinds.ServiceAccount, account.ID, new { permission }));
 			return true;
 		}
 
@@ -407,6 +465,7 @@ namespace GenOnlineService.Rest
 
 			string old = account.Description;
 			account.Description = description;
+			db.AuditLog.Add(Audit(actor, "sa_update", AuditTargetKinds.ServiceAccount, account.ID, new { name = account.Name, old_description = old, description }));
 			return true;
 		}
 
@@ -414,6 +473,7 @@ namespace GenOnlineService.Rest
 		public static void StageSetDisabled(AppDbContext db, ApiTokenActor actor, ServiceAccount account, bool bDisabled)
 		{
 			account.DisabledAt = bDisabled ? DateTime.UtcNow : null;
+			db.AuditLog.Add(Audit(actor, bDisabled ? "sa_disable" : "sa_enable", AuditTargetKinds.ServiceAccount, account.ID, new { name = account.Name }));
 		}
 	}
 }

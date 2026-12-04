@@ -38,6 +38,10 @@ namespace GenOnlineService.Realtime
 			{
 				return failure.Value;
 			}
+			if (reason != null && reason.Length > ModerationManager.MaximumReasonLength)
+			{
+				return SanctionActions.ReasonTooLong();
+			}
 			if (!RealtimeHub.TryParseMessageID(messageText, out Int64 messageID))
 			{
 				return Result.Invalid("id");

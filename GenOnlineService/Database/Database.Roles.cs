@@ -103,6 +103,12 @@ namespace Database
 				new HashSet<string>(byRole[r.Name], StringComparer.Ordinal), r.Tag)));
 		}
 
+		public static async Task<Dictionary<string, int>> MemberCountsAsync(AppDbContext db, CancellationToken cancellationToken = default)
+		{
+			var counts = await db.UserRoles.AsNoTracking().GroupBy(r => r.Role).Select(g => new { Role = g.Key, Count = g.Select(r => r.UserID).Distinct().Count() }).ToListAsync(cancellationToken);
+			return counts.ToDictionary(c => c.Role, c => c.Count, StringComparer.Ordinal);
+		}
+
 		public static async Task<bool> CreateAsync(AppDbContext db, RoleChange role, Database.ModerationActor actor, DateTime now, CancellationToken cancellationToken = default)
 		{
 			db.StoredRoles.Add(new StoredRole
@@ -119,6 +125,8 @@ namespace Database
 				UpdatedBy = actor.Name
 			});
 			db.StoredRolePermissions.AddRange(role.Permissions.Select(p => new StoredRolePermission { Role = role.Name, Permission = p }));
+			db.AuditLog.Add(Database.Moderation.Entry(actor, ModerationActions.RoleCreate, AuditTargetKinds.Role, null, null,
+				new { role = role.Name, display_name = role.DisplayName, color = role.Color, tag = role.Tag, position = role.Position, permissions = role.Permissions.Order(StringComparer.Ordinal).ToArray() }, now));
 			return await SaveOrConflictAsync(db, cancellationToken);
 		}
 
@@ -145,7 +153,36 @@ namespace Database
 			row.Position = wanted.Position;
 			row.UpdatedAt = now;
 			row.UpdatedBy = actor.Name;
+
+			db.AuditLog.Add(Database.Moderation.Entry(actor, ModerationActions.RoleUpdate, AuditTargetKinds.Role, null, null, new
+			{
+				role = before.Name,
+				display_name = wanted.DisplayName != before.DisplayName ? wanted.DisplayName : null,
+				color_changed = wanted.Color != before.Color,
+				tag_changed = wanted.Tag != before.Tag,
+				description_changed = wanted.Description != before.Description,
+				position = wanted.Position != before.Position ? wanted.Position : (int?)null,
+				added,
+				removed
+			}, now));
 			return await SaveOrConflictAsync(db, cancellationToken);
+		}
+
+		// Takes the role away from everyone who held it, then removes the role with its permissions; returns how many people held it
+		public static async Task<int> DeleteAsync(AppDbContext db, RoleDefinition role, Database.ModerationActor actor, DateTime now, CancellationToken cancellationToken = default)
+		{
+			// one transaction, so a failure never leaves the members stripped from a role that still exists
+			await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+			int members = await db.UserRoles.Where(r => r.Role == role.Name).Select(r => r.UserID).Distinct().CountAsync(cancellationToken);
+			await db.UserRoles.Where(r => r.Role == role.Name).ExecuteDeleteAsync(cancellationToken);
+			await db.StoredRoles.Where(r => r.Name == role.Name).ExecuteDeleteAsync(cancellationToken);
+
+			db.AuditLog.Add(Database.Moderation.Entry(actor, ModerationActions.RoleDelete, AuditTargetKinds.Role, null, null,
+				new { role = role.Name, members_removed = members, permissions = role.Permissions.Order(StringComparer.Ordinal).ToArray() }, now));
+			await db.SaveChangesAsync(cancellationToken);
+			await transaction.CommitAsync(cancellationToken);
+			return members;
 		}
 
 		private static async Task<bool> SaveOrConflictAsync(AppDbContext db, CancellationToken cancellationToken)

@@ -56,6 +56,7 @@ namespace GenOnlineService.Identity
 			user.PasswordHash = new PasswordHasher<User>().HashPassword(user, chosen);
 			Unlock(user);
 			(int signIns, int tokens) = await RevokeSignIns(db, userID, actor, PasswordResetAction);
+			db.AuditLog.Add(Audit(PasswordResetAction, userID, actor, reason, signIns, tokens));
 			await db.SaveChangesAsync();
 			await transaction.CommitAsync();
 			await EndLive(db, userID, live, tokens, "password reset");
@@ -70,6 +71,7 @@ namespace GenOnlineService.Identity
 			user.AuthenticatorKey = null;
 			Unlock(user);
 			(int signIns, int tokens) = await RevokeSignIns(db, userID, actor, TwoFactorResetAction);
+			db.AuditLog.Add(Audit(TwoFactorResetAction, userID, actor, reason, signIns, tokens));
 			await db.SaveChangesAsync();
 			await db.UserRecoveryCodes.Where(c => c.UserID == userID).ExecuteDeleteAsync();
 			await transaction.CommitAsync();
@@ -121,5 +123,19 @@ namespace GenOnlineService.Identity
 		}
 
 		private static Database.ModerationActor CliActor(string actor) => new() { Kind = AuditActorKinds.Cli, Name = actor, Source = ModerationSources.Cli };
+
+		private static AuditLogEntry Audit(string action, Int64 userID, Database.ModerationActor actor, string? reason, int signInsRevoked, int tokensRevoked) => new()
+		{
+			CreatedAt = DateTime.UtcNow,
+			ActorKind = actor.Kind,
+			ActorID = actor.UserID,
+			Actor = actor.Name.Length > 64 ? actor.Name.Substring(0, 64) : actor.Name,
+			Action = action,
+			TargetKind = AuditTargetKinds.User,
+			TargetID = userID,
+			Reason = String.IsNullOrWhiteSpace(reason) ? null : reason.Trim(),
+			Source = actor.Source,
+			Details = JsonSerializer.Serialize(new { sign_ins_revoked = signInsRevoked, tokens_revoked = tokensRevoked })
+		};
 	}
 }

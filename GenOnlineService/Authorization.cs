@@ -223,11 +223,32 @@ namespace GenOnlineService
 			// the definitions go first, so the user maps below are built with the roles as they are now
 			RoleCatalog previousCatalog = s_catalog;
 			s_catalog = await Database.StoredRoles.LoadCatalogAsync(db);
+			List<UserRole> rows = await Database.Moderation.GetAllRoles(db);
+
+			var next = rows
+				.GroupBy(r => r.UserID)
+				.ToDictionary(g => g.Key, g => PermissionsFor(g.Select(r => r.Role)));
+
+			// the warning repeats only when the set of unknown roles changes, not on every reload
+			string unknown = string.Join(", ", rows.Select(r => r.Role).Where(r => !IsKnown(r)).Distinct().OrderBy(r => r, StringComparer.Ordinal));
+			if (unknown.Length > 0 && unknown != s_lastUnknownRoles)
+			{
+				s_log.LogWarning("Ignoring unknown staff role(s) {Roles} in user_roles", unknown);
+			}
+
+			s_lastUnknownRoles = unknown;
 			Dictionary<Int64, HashSet<string>> previousRoles = s_rolesByUser;
 			IReadOnlyDictionary<Int64, HashSet<string>> previousPermissions = s_permissionsByUser;
+			// ranks go first, so a new permission holder is never moderatable as a player while the swap runs
+			s_rolesByUser = rows
+				.Where(r => IsKnown(r.Role))
+				.GroupBy(r => r.UserID)
+				.ToDictionary(g => g.Key, g => new HashSet<string>(g.Select(r => r.Role), StringComparer.Ordinal));
+			s_permissionsByUser = next;
 
 			// every role source writes user_roles, so this swap is the one place a feature list changes
 			ClientFeatures.PublishChanges(previousCatalog, previousRoles, s_catalog, s_rolesByUser);
+			PermissionUpdates.PublishChanges(previousCatalog, previousPermissions, s_catalog, next);
 			RealtimeBadges.PublishChanges(previousCatalog, s_catalog);
 			await GenOnlineService.Realtime.StaffGroupAudience.PublishChangesAsync(db, previousRoles, s_rolesByUser);
 		}

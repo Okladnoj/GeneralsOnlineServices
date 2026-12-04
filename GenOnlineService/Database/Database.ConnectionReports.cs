@@ -206,6 +206,12 @@ namespace Database
 		public static async Task<bool> LogLookup(AppDbContext db, ModerationActor actor, string targetKind, long target, string by, DateTime now, TimeSpan window)
 		{
 			DateTime since = now - window;
+			bool logged = await db.AuditLog.AsNoTracking().AnyAsync(e => e.TargetKind == targetKind && e.TargetID == target
+				&& e.Action == ModerationActions.ConnectionLookup && e.ActorKind == actor.Kind && e.ActorID == actor.UserID && e.CreatedAt > since);
+			if (logged)
+			{
+				return false;
+			}
 
 			await Moderation.AddAuditEntry(db, actor, ModerationActions.ConnectionLookup, targetKind, target, null, new { by });
 			return true;

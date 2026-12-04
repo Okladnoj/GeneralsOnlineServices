@@ -269,18 +269,6 @@ namespace Database
 
 	public static class Users
 	{
-
-		private static readonly Func<AppDbContext, long, Task<UserBanStatus?>> _getUserBanStatusQuery =
-			EF.CompileAsyncQuery((AppDbContext db, long userId) =>
-				db.Users
-				  .AsNoTracking()
-				  .Where(u => u.ID == userId)
-				  .Select(u => new UserBanStatus
-				  {
-					  IsBanned = u.IsBanned,
-					  BanReason = u.BanReason ?? String.Empty
-				  })
-				  .FirstOrDefault());
 		private static readonly ILogger s_log = AppLog.For(typeof(Users));
 
 		private const int FavoriteMapMaxLength = 128;
@@ -377,12 +365,18 @@ namespace Database
 		{
 			try
 			{
-				return await _getUserBanStatusQuery(db, userId);
+				Sanction? ban = await Database.Moderation.GetActivePlayBan(db, userId);
+				if (ban == null)
+				{
+					return new UserBanStatus { IsBanned = false };
+				}
+
+				string reason = ban.ExpiresAt == null ? ban.Reason ?? String.Empty : $"{ban.Reason} (until {ban.ExpiresAt.Value:yyyy-MM-dd HH:mm} UTC)";
+				return new UserBanStatus { IsBanned = true, BanReason = reason };
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"[ERROR] GetUserBanStatus failed: {ex.Message}");
-				SentrySdk.CaptureException(ex);
+				s_log.LogError(ex, "GetUserBanStatus failed");
 				return null;
 			}
 		}

@@ -26,4 +26,17 @@ namespace GenOnlineService.Rules
 		public const string LobbyJoin = "lobby_join";
 		public const string MatchResult = "match_result";
 	}
+
+	public static class RuleReviewStates
+	{
+		public const string None = "none";
+		public const string Pending = "pending";
+		public const string Reviewed = "reviewed";
+		public const string Dismissed = "dismissed";
+	}
+
+	public static class RuleOutcomes
+	{
+		public const string Watched = "watched";
+	}
 }

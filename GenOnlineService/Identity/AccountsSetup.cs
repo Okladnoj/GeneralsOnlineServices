@@ -160,6 +160,7 @@ namespace GenOnlineService.Identity
 
 			// Identity's own user validator would refuse a second "Player": display names are not unique (Name#tag)
 			services.RemoveAll<IUserValidator<User>>();
+			services.AddScoped<IUserValidator<User>, GoUserValidator>();
 
 			services.AddAuthentication().AddIdentityCookies(cookies =>
 			{
@@ -512,6 +513,45 @@ namespace GenOnlineService.Identity
 			AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
 			IEnumerable<OAuthClientSettings> clients = settings.Hosts.Split ? settings.Clients.Append(PortalSession.Client(settings.Hosts)) : settings.Clients;
+			foreach (OAuthClientSettings client in clients)
+			{
+				if (await db.Clients.AnyAsync(c => c.ClientID == client.ClientID) || await manager.FindByClientIdAsync(client.ClientID) != null)
+				{
+					continue;
+				}
+
+				List<string> scopes = DefaultScopes(client.Kind);
+				string? error = ClientRegistry.Validate(client.ClientID, client.Kind, client.Game, false, scopes, client.RedirectUris)
+					?? ClientRegistry.ValidateDetails(client.DisplayName, client.MinVersion);
+				if (error != null)
+				{
+					throw new InvalidOperationException($"Accounts:clients entry {client.ClientID}: {error}");
+				}
+
+				await using var transaction = await db.Database.BeginTransactionAsync();
+				await manager.CreateAsync(ClientRegistry.Descriptor(client.ClientID, client.DisplayName, false, true, true, client.RedirectUris, scopes));
+
+				DateTime now = DateTime.UtcNow;
+				var row = new Client { ClientID = client.ClientID, Kind = client.Kind, Game = client.Game, FirstParty = true, Enabled = true, MinVersion = client.MinVersion, CreatedAt = now, UpdatedAt = now };
+				db.Clients.Add(row);
+				await db.SaveChangesAsync();
+
+				db.AuditLog.Add(new AuditLogEntry
+				{
+					CreatedAt = now,
+					ActorKind = AuditActorKinds.Cli,
+					Actor = "startup",
+					Action = "client_add",
+					TargetKind = AuditTargetKinds.Client,
+					TargetID = row.ID,
+					Source = "config_seed",
+					Details = System.Text.Json.JsonSerializer.Serialize(new { client_id = client.ClientID, kind = client.Kind, game = client.Game, first_party = true, type = ClientTypes.Public, scopes })
+				});
+				await db.SaveChangesAsync();
+				await transaction.CommitAsync();
+
+				s_log.LogInformation("Seeded first-party client {ClientId}", client.ClientID);
+			}
 
 			// the portal's return address follows Hosts:portal, whatever an earlier start registered
 			if (settings.Hosts.Split && await manager.FindByClientIdAsync(PortalSession.ClientID) is { } portal

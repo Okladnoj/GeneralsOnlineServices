@@ -29,5 +29,9 @@ namespace GenOnlineService.Rest
 	{
 
 		internal static readonly TimeSpan InspectionAuditWindow = TimeSpan.FromHours(1);
+
+		// The first value of a parameter given more than once, as query binding takes it; null when absent
+		public static string? First(IQueryCollection query, string name) =>
+			query.TryGetValue(name, out var values) && values.Count > 0 ? values[0] : null;
 	}
 }

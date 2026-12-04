@@ -111,6 +111,19 @@ namespace GenOnlineService.Identity
 			}
 
 			int revoked = await SessionRevocation.RevokeUser(id, false, "revoke_sessions");
+
+			db.AuditLog.Add(new AuditLogEntry
+			{
+				CreatedAt = DateTime.UtcNow,
+				ActorKind = AuditActorKinds.ServiceAccount,
+				ActorID = ApiTokenPrincipals.TokenID(User),
+				Actor = User.Identity?.Name ?? "token",
+				Action = "revoke_sessions",
+				TargetKind = AuditTargetKinds.User,
+				TargetID = id,
+				Source = "api",
+				Details = JsonSerializer.Serialize(new { authorizations = revoked })
+			});
 			await db.SaveChangesAsync();
 
 			return Ok(new { revoked_authorizations = revoked });

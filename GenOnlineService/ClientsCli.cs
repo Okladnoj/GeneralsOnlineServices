@@ -154,6 +154,22 @@ namespace GenOnlineService
 				?? throw new CliException($"Service account {name} does not exist.");
 		}
 
+		private static AuditLogEntry Audit(string action, Int64 targetID, object details, string? reason)
+		{
+			return new AuditLogEntry
+			{
+				CreatedAt = DateTime.UtcNow,
+				ActorKind = AuditActorKinds.Cli,
+				Actor = CliActor(),
+				Action = action,
+				TargetKind = AuditTargetKinds.Client,
+				TargetID = targetID,
+				Reason = String.IsNullOrWhiteSpace(reason) ? null : reason.Trim(),
+				Source = "cli",
+				Details = JsonSerializer.Serialize(details)
+			};
+		}
+
 		public static async Task<int> RunClients(string[] args)
 		{
 			try
@@ -275,6 +291,22 @@ namespace GenOnlineService
 			DateTime now = DateTime.UtcNow;
 			var row = new Client { ClientID = clientID, Kind = kind, Game = game, FirstParty = bFirstParty, Enabled = true, MinVersion = minVersion, PartnerID = partnerID, CreatedAt = now, UpdatedAt = now };
 
+			// the OpenIddict row, the client row, its builds and the audit entry commit together
+			await using (var tx = await db.Database.BeginTransactionAsync())
+			{
+				await applications.CreateAsync(descriptor);
+				db.Clients.Add(row);
+				await db.SaveChangesAsync();
+				db.ClientBuilds.AddRange(builds.Select(b => new ClientBuild { ClientDbID = row.ID, ExeCrc = b.ExeCrc, IniCrc = b.IniCrc }));
+				db.AuditLog.Add(Audit("client_add", row.ID, new
+				{
+					client_id = clientID, name, kind, game, type, first_party = bFirstParty, scopes, redirect_uris = redirectUris, min_version = minVersion, partner_id = partnerID,
+					builds = builds.Select(b => new { exe_crc = b.ExeCrc, ini_crc = b.IniCrc })
+				}, options.GetValueOrDefault("--reason")));
+				await db.SaveChangesAsync();
+				await tx.CommitAsync();
+			}
+
 			Console.WriteLine($"Added client {clientID} ({row.ID}).");
 			if (secret != null)
 			{
@@ -348,6 +380,20 @@ namespace GenOnlineService
 			row.MinVersion = minVersion;
 			row.PartnerID = partnerID;
 			row.UpdatedAt = DateTime.UtcNow;
+
+			await using (var tx = await db.Database.BeginTransactionAsync())
+			{
+				await applications.UpdateAsync(application, next);
+				if (changes.ContainsKey("builds"))
+				{
+					db.ClientBuilds.RemoveRange(currentBuilds);
+					db.ClientBuilds.AddRange(builds.Select(b => new ClientBuild { ClientDbID = row.ID, ExeCrc = b.ExeCrc, IniCrc = b.IniCrc }));
+				}
+
+				db.AuditLog.Add(Audit(action, row.ID, new { client_id = clientID, changes }, options.GetValueOrDefault("--reason")));
+				await db.SaveChangesAsync();
+				await tx.CommitAsync();
+			}
 
 			Console.WriteLine($"Updated client {clientID}: {String.Join(", ", changes.Keys)}.");
 			if (!bEnabled && changes.ContainsKey("enabled"))

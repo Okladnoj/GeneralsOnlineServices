@@ -186,10 +186,60 @@ internal static class AntiCheatModuleAllowList
 	}
 }
 
+public static class AntiCheatReviewKinds
+{
+	public const string Modules = "modules";
+
+	public const string Probes = "probes";
+
+	public const string Devices = "devices";
+
+	public const string IllegalRequests = "illegal_requests";
+
+	public const string Eac = "eac";
+
+	public const string Epic = "epic";
+
+	public static readonly IReadOnlyList<string> All = [Modules, Probes, Devices, IllegalRequests, Eac, Epic];
+}
+
 	
 
 namespace Database
 {
+	public sealed class AntiCheatReviewRow
+	{
+		public Int64 ReportID { get; init; }
+		public Int64 UserID { get; init; }
+		public Int64 MatchID { get; init; }
+		public string? ModuleName { get; init; }
+		public string? ModulePath { get; init; }
+		public Int64? ModuleSize { get; init; }
+		public string? Reason { get; init; }
+
+		public Int64? LobbyID { get; init; }
+		public string? Request { get; init; }
+		public string? Detail { get; init; }
+		public string? State { get; init; }
+
+		public string? EacKind { get; init; }
+		public bool? SelfReported { get; init; }
+
+		public string? EpicReferenceId { get; init; }
+		public string? EpicAction { get; init; }
+		public DateTime? EpicPlacedAt { get; init; }
+		public DateTime? EpicExpiresAt { get; init; }
+
+		// null for a row stored before the other kinds kept the time
+		public DateTime? ReportedAt { get; init; }
+
+		public DateTime? ReviewedAt { get; init; }
+		public Int64? CaseID { get; init; }
+	}
+
+	public static class AntiCheatReviews
+	{
+	}
 
 	public static class AntiCheat
 	{

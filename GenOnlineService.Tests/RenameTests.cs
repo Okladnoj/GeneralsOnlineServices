@@ -58,6 +58,7 @@ namespace GenOnlineService.Tests
 			Assert.Equal(ErrorCodes.ModerationTargetOutranks, PlayerNames.CheckStaff(null, StaffRoles.AdminRank, 2, StaffRoles.AdminRank, null)!.Value.Code);
 			Assert.Equal(ErrorCodes.InvalidArgument, PlayerNames.CheckStaff(1, 2, 1, 0, null)!.Value.Code);
 			Assert.Equal(ErrorCodes.InvalidArgument, PlayerNames.CheckStaff(1, 2, 0, 0, null)!.Value.Code);
+			Assert.Equal(ErrorCodes.ModerationReasonTooLong, PlayerNames.CheckStaff(1, 2, 2, 0, new string('r', ModerationManager.MaximumReasonLength + 1))!.Value.Code);
 		}
 
 		private sealed class DenyAll : IAuthorizationService
@@ -73,6 +74,14 @@ namespace GenOnlineService.Tests
 			}
 		}
 
+		private static ModerationController DeniedController(DenyAll authorization) => new(null!, authorization, null!)
+		{
+			ControllerContext = new ControllerContext
+			{
+				HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "7") }, "test")) }
+			}
+		};
+
 		private static void AssertNeedsModerationRename(IActionResult answer, DenyAll authorization)
 		{
 			JsonResult json = Assert.IsType<JsonResult>(answer);
@@ -86,6 +95,7 @@ namespace GenOnlineService.Tests
 		public async Task ANameResetNeedsModerationRename()
 		{
 			DenyAll authorization = new();
+			AssertNeedsModerationRename(await DeniedController(authorization).ResetPlayerName(8), authorization);
 		}
 
 	}

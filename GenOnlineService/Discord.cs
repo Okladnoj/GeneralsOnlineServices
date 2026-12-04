@@ -23,6 +23,7 @@ using Discord;
 using Discord.Rest;
 using Discord.WebSocket;
 using GenOnlineService;
+using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.Net.WebSockets;
@@ -42,25 +43,8 @@ public enum EDiscordChannelIDs
 	DirectMessage = 0
 }
 
-public enum EDiscordUserTypeRequirements
-{
-	Player,
-	Staff
-}
-
-public enum DiscordCommandParsingFlags
-{
-	Default = 0,
-	GreedyArgs = 1
-}
-
 public static class Helpers
 {
-	public static ConcurrentDictionary<Int64, string> g_dictInitialExeCRCs = new();
-	public static void RegisterInitialPlayerExeCRC(Int64 user_id, string exe_crc)
-	{
-		g_dictInitialExeCRCs[user_id] = exe_crc;
-	}
 	public static string ComputeMD5Hash(string input)
 	{
 		using (MD5 md5 = MD5.Create())
@@ -88,19 +72,11 @@ public static class Helpers
 
 		return (Int64)now.Subtract(new DateTime(1970, 1, 1)).TotalSeconds;
 	}
-
-	public static string FormatString(string strFormat, params object[] strParams)
-	{
-		return String.Format(new System.Globalization.CultureInfo("en-US"), strFormat, strParams);
-	}
 }
 
 public class DiscordBot
 {
-	enum EBotAction
-	{
-		PushScriptedMessage
-	}
+	private static readonly Microsoft.Extensions.Logging.ILogger s_log = AppLog.For(typeof(DiscordBot));
 
 	DiscordSocketClient? discord = null;
 
@@ -113,7 +89,7 @@ public class DiscordBot
 		_ = InitAsync().ContinueWith(t =>
 		{
 			if (t.IsFaulted)
-				Console.WriteLine("Discord initialization failed: " + t.Exception);
+				s_log.LogError(t.Exception, "Discord initialization failed");
 		}, TaskContinuationOptions.OnlyOnFaulted);
 #endif
 	}
@@ -144,10 +120,6 @@ public class DiscordBot
 
             bool discord_send_room_chat_to_discord = discordSettings.GetValue<bool>("send_room_chat_to_discord");
 
-            if (discord_send_room_chat_to_discord == null)
-            {
-                return;
-            }
 
 			if (discord_send_room_chat_to_discord)
 			{
@@ -315,397 +287,85 @@ public class DiscordBot
 		}
 	}
 
-	bool HasRole(IGuildUser user, string roleName)
+	// Slash commands need no privileged intent, so the bot never reads message content
+	// Staff commands stay visible to everyone, and the service decides who may run them
+	private string m_root = DiscordCommands.DefaultRoot;
+
+	private bool m_bCommandsRegistered = false;
+
+	// Guild commands appear immediately, global commands can take up to an hour
+	private async Task OnReadyAsync()
 	{
-		return user.RoleIds
-				   .Select(roleId => user.Guild.GetRole(roleId))
-				   .Any(role => role.Name.Equals(roleName, StringComparison.OrdinalIgnoreCase));
+		if (m_bCommandsRegistered || discord == null || Program.g_Config == null)
+		{
+			return;
+		}
+
+		ulong guildID = Program.g_Config.GetSection("Discord").GetValue<ulong>("discord_guild_id");
+		if (guildID == 0)
+		{
+			s_log.LogWarning("Discord:discord_guild_id is not set, slash commands are not registered");
+			return;
+		}
+
+		SocketGuild? guild = discord.GetGuild(guildID);
+		if (guild == null)
+		{
+			s_log.LogWarning("The Discord bot is not a member of guild {GuildId}, slash commands are not registered", guildID);
+			return;
+		}
+
+		string root = Program.g_Config.GetSection("Discord").GetValue<string>("command_name") ?? DiscordCommands.DefaultRoot;
+		if (!DiscordCommands.IsValidRoot(root))
+		{
+			s_log.LogError("Discord:command_name {CommandName} is not a Discord command name (1 to 32 of a-z, 0-9, - and _), slash commands are not registered", root);
+			return;
+		}
+		m_root = root;
+
+		// replaces every command the bot registered before, so a renamed root leaves nothing behind
+		await guild.BulkOverwriteApplicationCommandAsync([DiscordCommands.BuildRoot(root)]).ConfigureAwait(false);
+		m_bCommandsRegistered = true;
 	}
 
-	Regex g_HtmlRegex = new Regex(@"<\s*([^ >]+)[^>]*>.*?<\s*/\s*\1\s*>");
-	private async Task OnMessageReceived(SocketMessage message)
+	// The GenOnline accounts behind a Discord user, one signing in with that Discord account and one staff linked to it for the
+	// bot only, so a Discord user without either gets no staff command
+	private static async Task<List<Int64>> AccountsOf(ulong discordUserID)
 	{
-		try
+		using var scope = ServiceLocator.Services.CreateScope();
+		var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
+		await using var db = await factory.CreateDbContextAsync();
+		string externUid = discordUserID.ToString();
+		List<Int64> accounts = await db.Identities.AsNoTracking()
+			.Where(i => i.Provider == IdentityProviders.Discord && i.ExternUid == externUid)
+			.Select(i => i.UserID)
+			.ToListAsync();
+		if (discordUserID <= Int64.MaxValue && await Database.DiscordBotLinks.UserOf(db, (Int64)discordUserID) is Int64 botLinked && !accounts.Contains(botLinked))
 		{
-			if (message.Content.Length > 0)
+			accounts.Add(botLinked);
+		}
+		return accounts;
+	}
+
+	private static Database.ModerationActor? ActorFor(ulong discordUserID, IEnumerable<Int64> accounts, string permission)
+	{
+		foreach (Int64 userID in accounts)
+		{
+			if (StaffRoles.HasPermission(userID, permission))
 			{
-				if (message.Content[0] == '!')
-				{
-					if (!DoesDiscordClientHaveCooldown(message.Channel.Id, message.Author))
-					{
-						EDiscordChannelIDs enumChannelID = EDiscordChannelIDs.DirectMessage;
-						// Do we have this channel / is it a real channel and not DM?
-						foreach (var kvPair in g_dictChannelIDs)
-						{
-							if (kvPair.Value == message.Channel.Id)
-							{
-								enumChannelID = kvPair.Key;
-								break;
-							}
-						}
-
-						CreateCooldown(message.Channel.Id, message.Author);
-
-						if (message.Content.ToLower() == "!playercount" || message.Content.ToLower() == "!players")
-						{
-							int numPlayers = GenOnlineService.WebSocketManager.GetNumberOfUsersOnline();
-							string strMessage = String.Format("There are currently {0} players online.", numPlayers);
-
-							if (enumChannelID == EDiscordChannelIDs.DirectMessage)
-							{
-								PushDM(message.Author, strMessage);
-							}
-							else
-							{
-								PushChannelMessage(enumChannelID, strMessage);
-							}
-						}
-						else if (message.Content.ToLower() == "!lobbies")
-						{
-							var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-							int numLobbies = lobbyManager.GetNumLobbies();
-							string strMessage = String.Format("There are currently {0} lobbies.", numLobbies);
-
-							if (enumChannelID == EDiscordChannelIDs.DirectMessage)
-							{
-								PushDM(message.Author, strMessage);
-							}
-							else
-							{
-								PushChannelMessage(enumChannelID, strMessage);
-							}
-						}
-						else if (message.Content.ToLower() == "!uptime")
-						{
-							if (message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.AdminCommands])
-							{
-								if (Program.g_Config == null)
-								{
-									return;
-								}
-
-								// TODO_DISCORD: Cache this
-								IConfiguration? discordSettings = Program.g_Config.GetSection("Discord");
-
-								if (discordSettings == null)
-								{
-									return;
-								}
-
-								List<UInt64>? discord_admins = discordSettings.GetSection("discord_admins").Get<List<UInt64>>();
-								if (discord_admins == null)
-								{
-									return;
-								}
-
-								// is it an admin?
-								if (discord_admins.Contains(message.Author.Id))
-								{
-									string start_time = Program.g_LastStartTime.ToString("yyyy-MM-dd HH:mm:ss");
-
-									TimeSpan difference = DateTime.Now.Subtract(Program.g_LastStartTime);
-									string uptime = $"Days: {difference.Days}, Hours: {difference.Hours}, Minutes: {difference.Minutes}";
-
-									string strMessage = String.Format("The server was last started at {0} and the current uptime is {1}", start_time, uptime);
-
-									if (enumChannelID == EDiscordChannelIDs.DirectMessage)
-									{
-										PushDM(message.Author, strMessage);
-									}
-									else
-									{
-										PushChannelMessage(enumChannelID, strMessage);
-									}
-								}
-							}
-						}
-						else if (message.Content.ToLower() == "!peak")
-						{
-							if (message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.AdminCommands])
-							{
-								if (Program.g_Config == null)
-								{
-									return;
-								}
-
-								// is it an admin?
-								IConfiguration? discordSettings = Program.g_Config.GetSection("Discord");
-
-								if (discordSettings == null)
-								{
-									return;
-								}
-
-								List<UInt64>? discord_admins = discordSettings.GetSection("discord_admins").Get<List<UInt64>>();
-								if (discord_admins == null)
-								{
-									return;
-								}
-
-								if (discord_admins.Contains(message.Author.Id))
-								{
-									int peak = GenOnlineService.WebSocketManager.g_PeakConnectionCount;
-									string strMessage = String.Format("The highest player peak seen (since last server restart) is {0}", peak);
-
-									if (enumChannelID == EDiscordChannelIDs.DirectMessage)
-									{
-										PushDM(message.Author, strMessage);
-									}
-									else
-									{
-										PushChannelMessage(enumChannelID, strMessage);
-									}
-								}
-							}
-						}
-						else if (message.Content.Equals("!kick", StringComparison.OrdinalIgnoreCase)
-							|| message.Content.StartsWith("!kick ", StringComparison.OrdinalIgnoreCase))
-						{
-							if (message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.AdminCommands])
-							{
-								if (Program.g_Config == null)
-								{
-									return;
-								}
-
-								List<UInt64>? discordAdmins = Program.g_Config
-									.GetSection("Discord")
-									.GetSection("discord_admins")
-									.Get<List<UInt64>>();
-								if (discordAdmins?.Contains(message.Author.Id) == true)
-								{
-									string[] strComponents = message.Content.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-									if (strComponents.Length >= 2)
-									{
-										string strUser = strComponents[1];
-										if (Int64.TryParse(strUser, out Int64 TargetUserID))
-										{
-											string strReason = string.Join(' ', strComponents.Skip(2));
-											ModerationResult kickResult = await ModerationManager.KickUser(TargetUserID, strReason);
-
-											switch (kickResult.Result)
-											{
-												case EModerationResult.ReasonTooLong:
-													PushChannelMessage(EDiscordChannelIDs.AdminCommands, $"Kick reason must be {ModerationManager.MaximumReasonLength} characters or fewer.");
-													break;
-												case EModerationResult.TargetNotOnline:
-													PushChannelMessage(EDiscordChannelIDs.AdminCommands, $"User {TargetUserID} is not active on the server.");
-													break;
-												case EModerationResult.Success:
-													string confirmation = $"User {TargetUserID} ({kickResult.TargetDisplayName}) has been kicked from the server.";
-													if (!String.IsNullOrWhiteSpace(strReason))
-													{
-														confirmation += $" Reason: {strReason}";
-													}
-													PushChannelMessage(EDiscordChannelIDs.AdminCommands, confirmation);
-													break;
-											}
-										}
-										else
-										{
-											PushChannelMessage(EDiscordChannelIDs.AdminCommands, "Invalid Command Syntax. !kick <user_id> [reason] (e.g. !kick 123 reconnect abuse)");
-										}
-									}
-									else
-									{
-										PushChannelMessage(EDiscordChannelIDs.AdminCommands, "Invalid Command Syntax. !kick <user_id> [reason] (e.g. !kick 123 reconnect abuse)");
-									}
-								}
-								else
-								{
-									PushDM(message.Author, "You don't have access to staff commands.");
-								}
-							}
-						}
-						else if (message.Content.ToLower().StartsWith("!whois"))
-						{
-							// TODO: In future we should validate users not just channels
-							// is it in the admin channel?
-							if (message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.AdminCommands])
-							{
-								if (Program.g_Config == null)
-								{
-									return;
-								}
-
-								// is it an admin?
-								IConfiguration? discordSettings = Program.g_Config.GetSection("Discord");
-
-								if (discordSettings == null)
-								{
-									return;
-								}
-
-								List<UInt64>? discord_admins = discordSettings.GetSection("discord_admins").Get<List<UInt64>>();
-								if (discord_admins == null)
-								{
-									return;
-								}
-
-								if (discord_admins.Contains(message.Author.Id))
-								{
-									string[] strComponents = message.Content.Split(' ');
-
-									if (strComponents.Length >= 2)
-									{
-										string strname = string.Join(' ', strComponents.Skip(1));
-
-
-										SharedUserData? userDataFound = GenOnlineService.WebSocketManager.GetSharedDataForUser(strname);
-										if (userDataFound != null)
-										{
-											PushChannelMessage(EDiscordChannelIDs.AdminCommands, $"User {userDataFound.m_strDisplayName} is user ID {userDataFound.m_UserID}.");
-										}
-										else
-										{
-											PushChannelMessage(EDiscordChannelIDs.AdminCommands, $"User {strname} is not active on the server.");
-										}
-									}
-									else
-									{
-										PushChannelMessage(EDiscordChannelIDs.AdminCommands, "Invalid Command Syntax. !whois <display name> (e.g. !whois x64)");
-									}
-								}
-								else
-								{
-									PushDM(message.Author, "You don't have access to staff commands.");
-								}
-							}
-						}
-						else if (message.Content.ToLower().StartsWith("!announce"))
-						{
-							// TODO: In future we should validate users not just channels
-							// is it in the admin channel?
-							if (message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.AdminCommands])
-							{
-								if (Program.g_Config == null)
-								{
-									return;
-								}
-
-								// is it an admin?
-								IConfiguration? discordSettings = Program.g_Config.GetSection("Discord");
-
-								if (discordSettings == null)
-								{
-									return;
-								}
-
-								List<UInt64>? discord_admins = discordSettings.GetSection("discord_admins").Get<List<UInt64>>();
-								if (discord_admins == null)
-								{
-									return;
-								}
-
-								if (discord_admins.Contains(message.Author.Id))
-								{
-									string[] strComponents = message.Content.Split(' ');
-
-
-
-									if (strComponents.Length >= 2)
-									{
-										string strMessage = string.Join(' ', strComponents.Skip(1));
-
-										// TODO: Later we should deliver this to ingame chat too
-
-										// prepare WS messages
-										// net room
-										WebSocketMessage_NetworkRoomChatMessageOutbound outboundMsgRoom = new WebSocketMessage_NetworkRoomChatMessageOutbound();
-										outboundMsgRoom.msg_id = (int)EWebSocketMessageID.NETWORK_ROOM_CHAT_FROM_SERVER;
-										outboundMsgRoom.message = String.Format("--- ADMIN ANNOUNCEMENT ---    {0}", strMessage);
-										outboundMsgRoom.action = true;
-										byte[] outboundMsgRoomJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outboundMsgRoom));
-
-										// lobby
-										WebSocketMessage_LobbyChatMessageOutbound outboundMsgLobby = new WebSocketMessage_LobbyChatMessageOutbound();
-										outboundMsgLobby.user_id = -2;
-										outboundMsgLobby.msg_id = (int)EWebSocketMessageID.LOBBY_CHAT_FROM_SERVER;
-										outboundMsgLobby.message = String.Format("--- ADMIN ANNOUNCEMENT ---    {0}", strMessage);
-										outboundMsgLobby.action = true;
-										outboundMsgLobby.announcement = true;
-										outboundMsgLobby.show_announcement_to_host = true;
-										byte[] outboundMsgLobbyJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(outboundMsgLobby));
-
-										// send to everyone
-										int numDelivered = 0;
-										foreach (var sessionDataByClient in GenOnlineService.WebSocketManager.GetUserDataCache())
-										{
-											foreach (var sessionData in sessionDataByClient.Value)
-											{
-												UserSession sess = sessionData.Value;
-
-												if (sess != null)
-												{
-													if (sess.currentLobbyID == -1)
-													{
-														sess.QueueWebsocketSend(outboundMsgRoomJSON);
-													}
-													else
-													{
-														sess.QueueWebsocketSend(outboundMsgLobbyJSON);
-													}
-
-													++numDelivered;
-												}
-											}
-										}
-
-										PushChannelMessage(EDiscordChannelIDs.AdminCommands, $"Announcement '{strMessage}' was delivered to {numDelivered} users");
-									}
-									else
-									{
-										PushChannelMessage(EDiscordChannelIDs.AdminCommands, "Invalid Command Syntax. !announce <message> (e.g. !announce Hello)");
-									}
-								}
-								else
-								{
-									PushDM(message.Author, "You don't have access to staff commands.");
-								}
-							}
-						}
-
-
-						//JSONRequest_PushCommand requestToSend = new JSONRequest_PushCommand(new DiscordUser(message.Author.Id, message.Author.Username), message.Content, enumChannelID);
-						//Program.GetRestClient().QueueRequest(requestToSend, CRestClient.ERestCallbackThreadingMode.ContinueOnWorkerThread, null);
-					}
-					else
-					{
-						PushDM(message.Author, "Too many commands. Please wait.");
-					}
-				}
-				else
-				{
-					// admin chat bi-directional chat
-					if (g_dictChannelIDs.ContainsKey(EDiscordChannelIDs.NetworkRoomChat) && message.Channel.Id == g_dictChannelIDs[EDiscordChannelIDs.NetworkRoomChat])
-					{
-						if (!message.Author.IsBot)
-						{
-							string strMessage = message.Content;
-							if (g_HtmlRegex.IsMatch(strMessage))
-							{
-								//strMessage = Helpers.FormatString("{0} is naughty and tried to send HTML!", message.Author.Username);
-							}
-
-							//message.Channel.SendMessageAsync(Helpers.FormatString("`{0}`: {1}", message.Author.Username, strMessage));
-
-							//JSONRequest_BiDirectionalAdminChat requestToSend = new JSONRequest_BiDirectionalAdminChat(new DiscordUser(message.Author.Id, message.Author.Username), strMessage);
-							//Program.GetRestClient().QueueRequest(requestToSend, CRestClient.ERestCallbackThreadingMode.ContinueOnWorkerThread, null);
-						}
-					}
-				}
+				return new Database.ModerationActor { Kind = AuditActorKinds.Discord, UserID = userID, Name = $"discord:{discordUserID}", Source = ModerationSources.Discord };
 			}
 		}
-		catch
-		{
+		return null;
+	}
 
-		}
+	private async Task OnSlashCommandAsync(SocketSlashCommand command)
+	{
 	}
 
 	private static Task LogAsync(LogMessage log)
 	{
-		Console.WriteLine(log.ToString());
-		System.Diagnostics.Debug.WriteLine(log.ToString());
+		s_log.LogDebug("Discord: {DiscordLogMessage}", log.ToString());
 		return Task.CompletedTask;
 	}
 
@@ -713,17 +373,18 @@ public class DiscordBot
 	{
 #if !DEBUG || USE_DISCORD_IN_DEBUG
 		DiscordSocketConfig conf = new();
-		conf.GatewayIntents = GatewayIntents.AllUnprivileged | GatewayIntents.DirectMessages | GatewayIntents.MessageContent;
+		conf.GatewayIntents = GatewayIntents.Guilds;
 		discord = new DiscordSocketClient(conf);
 
 		// event handlers
 		discord.Connected += OnReady;
 		discord.Log += LogAsync;
-		discord.MessageReceived += OnMessageReceived;
+		discord.Ready += OnReadyAsync;
+		discord.SlashCommandExecuted += OnSlashCommandAsync;
 
 		//1354979004507226294
 
-		IConfigurationSection? discordSettings = Program.g_Config.GetSection("Discord");
+		IConfigurationSection? discordSettings = Program.g_Config?.GetSection("Discord");
 
 		if (discordSettings == null)
 		{

@@ -98,9 +98,16 @@ public abstract partial class AppDbContext : DbContext
 	public DbSet<ApplicationSetting> ApplicationSettings => Set<ApplicationSetting>();
 	public DbSet<Client> Clients => Set<Client>();
 	public DbSet<ClientBuild> ClientBuilds => Set<ClientBuild>();
+
+	public DbSet<UserRole> UserRoles => Set<UserRole>();
+	public DbSet<DiscordBotLink> DiscordBotLinks => Set<DiscordBotLink>();
 	public DbSet<StoredRole> StoredRoles => Set<StoredRole>();
 	public DbSet<StoredRolePermission> StoredRolePermissions => Set<StoredRolePermission>();
+	public DbSet<Sanction> Sanctions => Set<Sanction>();
+	public DbSet<AuditLogEntry> AuditLog => Set<AuditLogEntry>();
 	public DbSet<SanctionEvidence> SanctionEvidence => Set<SanctionEvidence>();
+	public DbSet<Appeal> Appeals => Set<Appeal>();
+	public DbSet<ModerationCase> ModerationCases => Set<ModerationCase>();
 	public DbSet<GenOnlineService.Identity.ErasedAccount> ErasedAccounts => Set<GenOnlineService.Identity.ErasedAccount>();
 	public DbSet<GenOnlineService.Identity.IdentifierHash> IdentifierHashes => Set<GenOnlineService.Identity.IdentifierHash>();
 
@@ -187,6 +194,7 @@ public abstract partial class AppDbContext : DbContext
 	protected static void ConfigureJsonColumns(ModelBuilder modelBuilder, Action<PropertyBuilder> configure)
 	{
 		configure(modelBuilder.Entity<MatchPlayer>().Property(e => e.Details));
+		configure(modelBuilder.Entity<AuditLogEntry>().Property(e => e.Details));
 		configure(modelBuilder.Entity<ApplicationSetting>().Property(e => e.Value));
 		configure(modelBuilder.Entity<PlayerReport>().Property(e => e.Evidence));
 		ConfigurePlaylistJson(modelBuilder, configure);
@@ -218,9 +226,15 @@ public abstract partial class AppDbContext : DbContext
 		modelBuilder.ApplyConfiguration(new ClientConfiguration());
 		modelBuilder.ApplyConfiguration(new ClientBuildConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.DataProtectionKeyConfiguration());
+		modelBuilder.ApplyConfiguration(new UserRoleConfiguration());
 		modelBuilder.ApplyConfiguration(new StoredRoleConfiguration());
 		modelBuilder.ApplyConfiguration(new StoredRolePermissionConfiguration());
+		modelBuilder.ApplyConfiguration(new SanctionConfiguration());
+		modelBuilder.ApplyConfiguration(new DiscordBotLinkConfiguration());
+		modelBuilder.ApplyConfiguration(new AuditLogConfiguration());
 		modelBuilder.ApplyConfiguration(new SanctionEvidenceConfiguration());
+		modelBuilder.ApplyConfiguration(new AppealConfiguration());
+		modelBuilder.ApplyConfiguration(new ModerationCaseConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.ErasedAccountConfiguration());
 		modelBuilder.ApplyConfiguration(new GenOnlineService.Identity.IdentifierHashConfiguration());
 		modelBuilder.ApplyConfiguration(new FriendshipConfiguration());

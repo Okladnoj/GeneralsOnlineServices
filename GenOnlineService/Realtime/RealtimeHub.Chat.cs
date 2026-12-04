@@ -180,6 +180,11 @@ namespace GenOnlineService.Realtime
 			return excluded;
 		}
 
+		internal static Failure MutedFailure(Sanction mute)
+		{
+			return mute.ExpiresAt == null ? Result.Fail(ErrorCodes.ChatMuted) : Result.Fail(ErrorCodes.ChatMuted, new { ExpiresAt = mute.ExpiresAt.Value });
+		}
+
 		// Match lines reach the service over REST only, the realtime hub neither sends nor serves them
 		internal static bool IsMirrorOnly(string kind) => kind == "match";
 

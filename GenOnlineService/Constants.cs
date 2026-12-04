@@ -255,17 +255,6 @@ namespace GenOnlineService
 		GameLauncher = 2
 	}
 
-	public static class WebsocketHelper
-	{
-		public static void SendToAllSessionsOfUser(Int64 userID, byte[] bytesData)
-		{
-			WebSocketManager.GetAllDataFromUser(userID).ForEach(session =>
-			{
-				session.QueueWebsocketSend(bytesData);
-			});
-		}
-	}
-
 
 
 	static class WebSocketManager
@@ -375,133 +364,6 @@ namespace GenOnlineService
 				}
 
 				await ClearDataFromUser(userData.UserID, userData.SessionType);
-			}
-		}
-
-		public static async Task DeleteSession(Int64 user_id, EUserSessionType sessionType, UserWebSocketInstance? oldWS, bool bShouldInvalidatePlayerCacheToBlockReconnect)
-		{
-			UserSession? sourceData = WebSocketManager.GetSessionFromUser(user_id, sessionType);
-			SharedUserData? sourceSharedData = WebSocketManager.GetSharedDataForUser(user_id);
-
-			bool bIsStaleSocket = false;
-
-			if (oldWS != null)
-			{
-				// has this websocket already been superseded by a newer connection for the same user? if so it is a
-				// stale/zombie socket and must not be allowed to abandon or tear down the live session
-				if (m_dictWebsockets[sessionType].TryGetValue(user_id, out UserWebSocketInstance? currentWS))
-				{
-					bIsStaleSocket = !ReferenceEquals(currentWS, oldWS);
-				}
-
-				try
-				{
-					// dont remove by ID, user could have re-opened another websocket open via reconnection, remove by instance, if its not there, thats OK, it was already closed and the new instance is a reconnect
-					var item = m_dictWebsockets[sessionType].First(kvp => kvp.Value == oldWS); // safe to lookup by sessionType here since we only ever remove old WS of the same type
-					m_dictWebsockets[sessionType].Remove(item.Key, out UserWebSocketInstance? destroyedSess);
-
-					if (destroyedSess != null)
-					{
-						await destroyedSess.CloseAsync(WebSocketCloseStatus.NormalClosure, "User signed in from another point of presence [A]");
-					}
-				}
-				catch
-				{
-
-				}
-
-				if (bIsStaleSocket)
-				{
-					// nothing else to do - the user is still connected on the newer socket
-					await oldWS.CloseAsync(WebSocketCloseStatus.NormalClosure, "Superseded by a newer connection");
-					return;
-				}
-			}
-
-			if (bShouldInvalidatePlayerCacheToBlockReconnect)
-			{
-				// NOTE: ClearDataFromUser owns the shared data ref count decrement (and GC) for this path - doing it
-				// again here would drop the count twice for a single disconnect and tear down the shared data while
-				// the user still has other live sessions
-				await WebSocketManager.ClearDataFromUser(user_id, sessionType);
-			}
-			else
-			{
-				// mark it as abandoned for now to start the expiration timer
-				if (sourceData != null)
-				{
-					sourceData.MarkAbandoned();
-
-					// If the player was in an active game when their connection dropped, record the
-					// abandon time NOW (before any lobby-structure cleanup runs).  This timestamp is
-					// the authoritative "who quit first" signal used by DetermineLobbyWinnerIfNotPresent,
-					// and must be captured here rather than in RemoveMember, because RemoveMember may
-					// execute much later (e.g. 30 s after the first abandonment) or at an unexpected
-					// time (e.g. when the other player reconnects with a fresh session and their old
-					// session is forcibly evicted, causing them to appear as "last to leave" even
-					// though they stayed in the game longer than the opponent who quit first).
-					try
-					{
-						var lobbyManager = ServiceLocator.Services.GetRequiredService<LobbyManager>();
-						if (sourceData.currentLobbyID != -1)
-						{
-							Lobby? ingameLobby = lobbyManager.GetLobby(sourceData.currentLobbyID);
-							if (ingameLobby != null && ingameLobby.State == ELobbyState.INGAME)
-							{
-								ingameLobby.RecordPlayerIngameAbandon(user_id);
-							}
-							else
-							{
-								Console.WriteLine($"[WARN] DeleteSession(false): skipped RecordPlayerIngameAbandon for user {user_id} — lobby={sourceData.currentLobbyID} found={ingameLobby != null} state={ingameLobby?.State}");
-							}
-						}
-						else
-						{
-							Console.WriteLine($"[WARN] DeleteSession(false): skipped RecordPlayerIngameAbandon for user {user_id} — currentLobbyID==-1 (session has no lobby)");
-						}
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"[WARN] Failed to record in-game abandon for user {user_id}: {ex.Message}");
-					}
-				}
-			}
-
-			// NOTE: They only went offline if ref count became 0, otherwise they're still online somewhere else
-			if (sourceData != null && sourceSharedData != null && sourceSharedData.NeedsGC())
-			{
-				// TODO_SOCIAL: Move this to a class
-				// inform any friends who are online that this person just came online
-				WebSocketMessage_Social_FriendStatusChanged friendStatusChangedEvent = new();
-				friendStatusChangedEvent.msg_id = (int)EWebSocketMessageID.SOCIAL_FRIEND_ONLINE_STATUS_CHANGED;
-				friendStatusChangedEvent.display_name = sourceSharedData.m_strDisplayName;
-				friendStatusChangedEvent.online = false;
-				byte[] bytesJSON = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(friendStatusChangedEvent));
-
-				if (sourceData != null)
-				{
-					// friends are reciprocal so we can just iterate our friends
-					foreach (Int64 friendID in sourceSharedData.GetSocialContainer().Friends)
-					{
-						WebsocketHelper.SendToAllSessionsOfUser(friendID, bytesJSON);
-					}
-				}
-			}
-
-			int numSessions = WebSocketManager.GetNumberOfUsersOnline(); ;
-			Console.Title = String.Format("GenOnline - {0} players", numSessions);
-
-			try
-			{
-				if (oldWS != null)
-				{
-					// Close the WS directly, dont rely on session data as it may be linked to something else at this point
-					await oldWS.CloseAsync(WebSocketCloseStatus.NormalClosure, "Session being deleted");
-				}
-			}
-			catch
-			{
-
 			}
 		}
 
@@ -698,32 +560,6 @@ namespace GenOnlineService
 			}
 
 			return lstRet;
-		}
-
-		public static async Task DisconnectUser(Int64 userID, byte[] finalMessage)
-		{
-			List<UserSession> userSessions = GetAllDataFromUser(userID);
-
-			foreach (UserSession userSession in userSessions)
-			{
-				try
-				{
-					UserWebSocketInstance? oldWS = GetWebSocketForSession(userSession);
-					if (oldWS != null)
-					{
-						// short bound: the socket is torn down right after, don't hold up the caller on a dead peer
-						userSession.QueueWebsocketSend(finalMessage);
-						await userSession.FlushWebsocketSendsAsync(TimeSpan.FromSeconds(2));
-					}
-
-					await DeleteSession(userID, userSession.GetSessionType(), oldWS, true);
-				}
-				catch (Exception ex)
-				{
-					Console.WriteLine($"[ERROR] DisconnectUser failed for user {userID}, session {userSession.GetSessionType()}: {ex.Message}");
-					SentrySdk.CaptureException(ex);
-				}
-			}
 		}
 
 		public static async Task<int> DisconnectUser(Int64 userID, string closeCode, bool allowReconnect, ModerationNoticeEvent? notice = null, EUserSessionType? onlySessionType = null)
@@ -1105,15 +941,6 @@ namespace GenOnlineService
 				{
 					Console.WriteLine("[WebSocket] Outbound queue full for {0}, connection aborted", m_UserID);
 				}
-			}
-		}
-
-		public async Task FlushWebsocketSendsAsync(TimeSpan timeout)
-		{
-			long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
-			while (m_outbound.Reader.Count > 0 && Environment.TickCount64 < deadline)
-			{
-				await Task.Delay(20);
 			}
 		}
 
@@ -2741,15 +2568,6 @@ namespace GenOnlineService
 		public string url { get; set; } = String.Empty;
 	}
 
-	public class WebSocketMessage_ModerationNotice : WebSocketMessage
-	{
-		public string action_type { get; set; } = String.Empty;
-		public string reason { get; set; } = String.Empty;
-
-		[System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-		public string? scope_type { get; set; }
-	}
-
 	public abstract class WebSocketMessage
 	{
 		public int msg_id { get; set; }
@@ -2765,12 +2583,6 @@ namespace GenOnlineService
 		public List<Int64> connecting_map { get; set; } = new();
 	}
 
-	public class WebSocketMessage_Social_FriendStatusChanged : WebSocketMessage
-	{
-		public string display_name { get; set; } = String.Empty;
-		public bool online { get; set; }
-	}
-
 	public class WebSocketMessage_MatchmakingMessage : WebSocketMessage
 	{
 		public string? message { get; set; }
@@ -2778,13 +2590,6 @@ namespace GenOnlineService
 
 	public class WebSocketMessage_PONG : WebSocketMessage
 	{
-	}
-	public class WebSocketMessage_NetworkRoomChatMessageOutbound : WebSocketMessage
-	{
-		public string? message { get; set; }
-		public bool action { get; set; } = false;
-		public bool admin { get; set; } = false;
-		public bool name_change { get; set; } = false;
 	}
 
 	public class WebSocketMessage_NetworkStartSignalling : WebSocketMessage
@@ -2811,15 +2616,6 @@ namespace GenOnlineService
 	{
 		public Int64 lobby_id { get; set; }
 		public Int64 user_id { get; set; }
-	}
-
-	public class WebSocketMessage_LobbyChatMessageOutbound : WebSocketMessage
-	{
-		public Int64 user_id { get; set; }
-		public string? message { get; set; }
-		public bool action { get; set; }
-		public bool announcement { get; set; }
-		public bool show_announcement_to_host { get; set; } // TODO: Remove, client doesnt care
 	}
 
 	public class WebSocketMessage_CurrentLobbyUpdate : WebSocketMessage

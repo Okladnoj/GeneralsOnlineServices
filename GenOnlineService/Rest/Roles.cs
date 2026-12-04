@@ -59,8 +59,15 @@ namespace GenOnlineService.Rest
 			return (result.ToList(), null);
 		}
 
+		// The rank of a user from the role rows in the database (every source), so a change made a moment ago counts; a
+		// failed read throws instead of ranking the user as a player
+		public static async Task<int> RankAsync(AppDbContext db, long userID) => StaffRoles.RankOf((await Database.Moderation.GetRoles(db, userID)).Select(r => r.Role));
+
 		// The account acting: a session or a user's token; a service account token stores its own id in UserID
 		internal static long? AccountOf(Database.ModerationActor actor) => actor.Kind == AuditActorKinds.User ? actor.UserID : null;
+
+		// A caller without an account (a service account token) keeps admin standing, as for staff renames
+		public static async Task<int> CallerRankAsync(AppDbContext db, Database.ModerationActor actor) => AccountOf(actor) is long id ? await RankAsync(db, id) : StaffRoles.AdminRank;
 
 		// The moderation rank rule applied to roles: the caller outranks the player (so never acts on themself or a peer), and every role granted or revoked ranks strictly below the caller's own.
 		// So an owner manages admins, an admin moderators and casters, and owner itself is granted with the CLI only
@@ -106,6 +113,40 @@ namespace GenOnlineService.Rest
 			m_dbFactory = dbFactory;
 		}
 
+		[EndpointSummary("Lists the roles of a player.")]
+		[ProducesResponseType<RolesResponse>(StatusCodes.Status200OK)]
+		[HttpGet("~/api/v1/players/{id:long}/roles")]
+		public async Task<IActionResult> Get(long id)
+		{
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, id))
+			{
+				return RestResults.NotFound("user");
+			}
+			return RestResults.Ok(await Answer(db, id));
+		}
+
+		[EndpointSummary("Replaces the roles of a player.")]
+		[ProducesResponseType<RolesResponse>(StatusCodes.Status200OK)]
+		[HttpPut("~/api/v1/players/{id:long}/roles")]
+		public async Task<IActionResult> Put(long id, [FromBody] RolesRequest? body)
+		{
+			(IReadOnlyList<string>? roles, Failure? failure) = RoleRules.Normalize(body?.Roles);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, id))
+			{
+				return RestResults.NotFound("user");
+			}
+
+			failure = await SetLocalRoles(db, id, roles!);
+			return failure != null ? RestResults.Fail(failure.Value) : RestResults.Ok(await Answer(db, id));
+		}
+
 		[EndpointSummary("Removes every role of a player.")]
 		[ProducesResponseType(StatusCodes.Status204NoContent)]
 		[HttpDelete("~/api/v1/players/{id:long}/roles")]
@@ -119,6 +160,38 @@ namespace GenOnlineService.Rest
 
 			Failure? failure = await SetLocalRoles(db, id, []);
 			return failure != null ? RestResults.Fail(failure.Value) : new NoContentResult();
+		}
+
+		[AllowSignInCookie]
+		[EndpointSummary("Grants a player one role.")]
+		[ProducesResponseType<RolesResponse>(StatusCodes.Status200OK)]
+		[HttpPut("~/api/v1/players/{id:long}/roles/{role}")]
+		public async Task<IActionResult> Grant(long id, string role)
+		{
+			string name = role.ToLowerInvariant();
+			if (!StaffRoles.IsKnown(name))
+			{
+				return RestResults.Invalid("role");
+			}
+
+			await using AppDbContext db = await m_dbFactory.CreateDbContextAsync();
+			if (!await Database.Users.Exists(db, id))
+			{
+				return RestResults.NotFound("user");
+			}
+
+			Database.ModerationActor actor = CallerActors.Of(User);
+			Failure? failure = RoleRules.Check(actor, await RoleRules.CallerRankAsync(db, actor), id, await RoleRules.RankAsync(db, id), [name]);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+
+			if (await Database.Moderation.GrantRole(db, id, name, AuthoritySources.Local, String.Empty, actor))
+			{
+				await StaffRoles.Reload(db);
+			}
+			return RestResults.Ok(await Answer(db, id));
 		}
 
 		// Revokes one local role; a role held only through a sign-in provider follows its sign-ins and is refused
@@ -141,6 +214,17 @@ namespace GenOnlineService.Rest
 			}
 
 			Database.ModerationActor actor = CallerActors.Of(User);
+			Failure? failure = RoleRules.Check(actor, await RoleRules.CallerRankAsync(db, actor), id, await RoleRules.RankAsync(db, id), [name]);
+			if (failure != null)
+			{
+				return RestResults.Fail(failure.Value);
+			}
+
+			List<UserRole> rows = (await Database.Moderation.GetRoles(db, id)).Where(r => r.Role == name).ToList();
+			if (!rows.Any(r => r.Source == AuthoritySources.Local))
+			{
+				return rows.Count > 0 ? RestResults.Fail(RestCodes.RoleUpstream, new { Role = name, Source = rows[0].Source }) : RestResults.NotFound("role");
+			}
 
 			if (await Database.Moderation.RevokeRole(db, id, name, AuthoritySources.Local, String.Empty, actor))
 			{
@@ -154,9 +238,37 @@ namespace GenOnlineService.Rest
 		private async Task<Failure?> SetLocalRoles(AppDbContext db, long userID, IReadOnlyList<string> roles)
 		{
 			Database.ModerationActor actor = CallerActors.Of(User);
+			List<string> current = (await Database.Moderation.GetRoles(db, userID)).Where(r => r.Source == AuthoritySources.Local).Select(r => r.Role).ToList();
+			List<string> granted = roles.Except(current, StringComparer.Ordinal).ToList();
+			List<string> revoked = current.Except(roles, StringComparer.Ordinal).ToList();
+
+			if (granted.Count + revoked.Count > 0)
+			{
+				Failure? failure = RoleRules.Check(actor, await RoleRules.CallerRankAsync(db, actor), userID, await RoleRules.RankAsync(db, userID), granted.Concat(revoked));
+				if (failure != null)
+				{
+					return failure;
+				}
+			}
+
+			foreach (string role in granted)
+			{
+				await Database.Moderation.GrantRole(db, userID, role, AuthoritySources.Local, String.Empty, actor);
+			}
+			foreach (string role in revoked)
+			{
+				await Database.Moderation.RevokeRole(db, userID, role, AuthoritySources.Local, String.Empty, actor);
+			}
 
 			await StaffRoles.Reload(db);
 			return null;
+		}
+
+		// Every source counts, so a role granted upstream shows next to the local ones
+		private static async Task<RolesResponse> Answer(AppDbContext db, long userID)
+		{
+			List<UserRole> rows = await Database.Moderation.GetRoles(db, userID);
+			return new RolesResponse { Roles = rows.Select(r => r.Role).Distinct(StringComparer.Ordinal).OrderBy(r => r, StringComparer.Ordinal).ToList() };
 		}
 	}
 }

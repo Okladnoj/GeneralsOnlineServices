@@ -114,6 +114,11 @@ namespace GenOnlineService
 				throw new CliException("A reason is required (--reason <text>).");
 			}
 
+			if (reason.Length > ModerationManager.MaximumReasonLength)
+			{
+				throw new CliException($"The reason must be {ModerationManager.MaximumReasonLength} characters or fewer.");
+			}
+
 			return reason;
 		}
 
@@ -161,6 +166,183 @@ namespace GenOnlineService
 				return 1;
 			}
 		}
+
+		public static Task<int> RunRoles(string[] args) => Run(async () =>
+		{
+			Arguments parsed = Parse(args, RolesUsage, "--reason", "--by");
+			string verb = parsed.Positional.FirstOrDefault()?.ToLowerInvariant() ?? String.Empty;
+
+			if (verb == "list" && parsed.Positional.Count <= 2)
+			{
+				await using AppDbContext db = await OpenDatabase();
+				List<UserRole> rows = parsed.Positional.Count == 2
+					? await Database.Moderation.GetRoles(db, ParseUserID(parsed.Positional[1]))
+					: (await Database.Moderation.GetAllRoles(db)).OrderBy(r => r.UserID).ThenBy(r => r.Role).ToList();
+
+				if (rows.Count == 0)
+				{
+					Console.WriteLine("No roles.");
+				}
+
+				foreach (UserRole r in rows)
+				{
+					Console.WriteLine($"user {r.UserID}  {r.Role}  {r.Source}  granted {r.GrantedAt:yyyy-MM-dd HH:mm} UTC by {r.GrantedBy ?? "unknown"}  {r.Reason}");
+				}
+
+				return 0;
+			}
+
+			if ((verb == "grant" || verb == "revoke") && parsed.Positional.Count == 3)
+			{
+				Int64 userID = ParseUserID(parsed.Positional[1]);
+				string role = parsed.Positional[2].ToLowerInvariant();
+
+				string reason = ParseReason(parsed, required: false);
+				ModerationActor actor = ParseActor(parsed);
+
+				await using AppDbContext db = await OpenDatabase();
+
+				RoleCatalog catalog = await Database.StoredRoles.LoadCatalogAsync(db);
+				if (!catalog.IsKnown(role))
+				{
+					throw new CliException($"Unknown role {role}. Known roles: {string.Join(", ", catalog.Assignable.Select(r => r.Name))}.");
+				}
+
+				await RequireUser(db, userID);
+
+				if (verb == "grant")
+				{
+					bool granted = await Database.Moderation.GrantRole(db, userID, role, AuthoritySources.Local, reason, actor);
+					Console.WriteLine(granted ? $"Granted {role} to user {userID}." : $"User {userID} already has {role}, nothing changed.");
+				}
+				else
+				{
+					bool revoked = await Database.Moderation.RevokeRole(db, userID, role, AuthoritySources.Local, reason, actor);
+					Console.WriteLine(revoked ? $"Revoked {role} from user {userID}." : $"User {userID} does not have {role}, nothing changed.");
+				}
+
+				return 0;
+			}
+
+			throw new CliException(RolesUsage);
+		});
+
+		public static Task<int> RunBans(string[] args) => Run(async () =>
+		{
+			Arguments parsed = Parse(args, BansUsage, "--reason", "--days", "--by", "--match");
+			string verb = parsed.Positional.FirstOrDefault()?.ToLowerInvariant() ?? String.Empty;
+
+			if (parsed.Positional.Count != 2 || (verb != "list" && verb != "add" && verb != "revoke" && verb != "evidence"))
+			{
+				throw new CliException(BansUsage);
+			}
+
+			// any sanction, kicks and mutes included: copies the player's screenshots of the match to evidence/, kept until 90
+			// days after the sanction ends
+			// the options are shared by the verbs: one a verb does not use is refused, never ignored
+			if (verb != "evidence" && parsed.Options.ContainsKey("--match"))
+			{
+				throw new CliException($"--match is for bans evidence only.{Environment.NewLine}{BansUsage}");
+			}
+			if (verb == "evidence" && (parsed.Options.ContainsKey("--days") || parsed.Options.ContainsKey("--reason")))
+			{
+				throw new CliException($"bans evidence takes --match and --by only.{Environment.NewLine}{BansUsage}");
+			}
+
+			if (verb == "evidence")
+			{
+				if (!Int64.TryParse(parsed.Positional[1], NumberStyles.None, CultureInfo.InvariantCulture, out Int64 sanctionID) || sanctionID <= 0)
+				{
+					throw new CliException($"Not a sanction id: {parsed.Positional[1]}");
+				}
+				if (!parsed.Options.TryGetValue("--match", out string? matchText) || !Int64.TryParse(matchText, NumberStyles.None, CultureInfo.InvariantCulture, out Int64 matchID) || matchID <= 0)
+				{
+					throw new CliException("Name the match whose screenshots the sanction relies on (--match <match_id>).");
+				}
+
+				await using AppDbContext db = await OpenDatabase();
+				Program.g_Config ??= WebApplication.CreateBuilder(Array.Empty<string>()).Configuration;
+				S3CredentialManager.Initialize();
+				EvidenceResult result = await Database.SanctionEvidenceStore.HoldMatchScreenshots(db, S3CredentialManager.Store, sanctionID, matchID, ParseActor(parsed), DateTime.UtcNow);
+				switch (result.Outcome)
+				{
+					case EvidenceOutcome.Held:
+						Console.WriteLine($"Sanction #{sanctionID} holds {result.Held.Count} screenshot(s) of match {matchID}, {result.Missing} already gone.");
+						foreach (string key in result.Held)
+						{
+							Console.WriteLine($"  {key}");
+						}
+						return 0;
+					case EvidenceOutcome.SanctionNotFound: throw new CliException($"Sanction {sanctionID} does not exist.");
+					case EvidenceOutcome.MatchNotFound: throw new CliException($"Match {matchID} does not exist.");
+					case EvidenceOutcome.NotInMatch: throw new CliException($"The sanctioned player did not play in match {matchID}.");
+					case EvidenceOutcome.HoldOver: throw new CliException($"Sanction {sanctionID} ended more than 90 days ago, its evidence is no longer kept.");
+					default: throw new CliException("Match data uploads are off (MatchData:upload_match_data), so there is no bucket to copy from.");
+				}
+			}
+
+			Int64 userID = ParseUserID(parsed.Positional[1]);
+
+			if (verb == "list")
+			{
+				await using AppDbContext db = await OpenDatabase();
+				await RequireUser(db, userID);
+				DateTime now = DateTime.UtcNow;
+
+				List<Sanction> sanctions = await Database.Moderation.GetSanctions(db, userID, activeOnly: false);
+				if (sanctions.Count == 0)
+				{
+					Console.WriteLine("No sanctions.");
+				}
+
+				foreach (Sanction s in sanctions.OrderBy(s => s.CreatedAt).ThenBy(s => s.ID))
+				{
+					string state = s.Type == SanctionTypes.Kick ? "kicked"
+						: s.LiftedAt != null ? $"lifted {s.LiftedAt:yyyy-MM-dd HH:mm} UTC by {Who(s.LiftedByKind, s.LiftedByID)} ({s.LiftReason})"
+						: s.ExpiresAt != null && s.ExpiresAt <= now ? "expired"
+						: "active";
+					string until = s.Type == SanctionTypes.Kick ? String.Empty : s.ExpiresAt == null ? "permanent  " : $"until {s.ExpiresAt:yyyy-MM-dd HH:mm} UTC  ";
+					string report = s.ReportID == null ? String.Empty : $"  report {s.ReportID}";
+					Console.WriteLine($"#{s.ID}  {s.Type}  {s.Source}  {s.CreatedAt:yyyy-MM-dd HH:mm} UTC by {Who(s.CreatedByKind, s.CreatedByID)}  {until}{state}  {s.Reason}{report}");
+				}
+
+				return 0;
+			}
+
+			ModerationActor actor = ParseActor(parsed);
+
+			if (verb == "add")
+			{
+				string reason = ParseReason(parsed, required: true);
+				DateTime? expiresAt = null;
+
+				if (parsed.Options.TryGetValue("--days", out string? daysText))
+				{
+					if (!int.TryParse(daysText, NumberStyles.None, CultureInfo.InvariantCulture, out int days) || days <= 0 || days > MaximumBanDays)
+					{
+						throw new CliException($"--days must be a whole number from 1 to {MaximumBanDays}, got {daysText}. Leave it out for a permanent ban.");
+					}
+
+					expiresAt = DateTime.UtcNow.AddDays(days);
+				}
+
+				await using AppDbContext db = await OpenDatabase();
+				await RequireUser(db, userID);
+				Sanction ban = await Database.Moderation.AddSanction(db, userID, SanctionTypes.Ban, reason, expiresAt, actor);
+				Console.WriteLine(expiresAt == null ? $"Banned user {userID} permanently (ban #{ban.ID})." : $"Banned user {userID} until {expiresAt:yyyy-MM-dd HH:mm} UTC (ban #{ban.ID}).");
+				return 0;
+			}
+
+			{
+				string reason = ParseReason(parsed, required: false);
+				await using AppDbContext db = await OpenDatabase();
+				await RequireUser(db, userID);
+				int revoked = await Database.Moderation.LiftActiveSanctions(db, userID, SanctionTypes.Ban, reason, actor);
+				Console.WriteLine(revoked > 0 ? $"Revoked {revoked} active ban(s) for user {userID}." : $"User {userID} has no active ban, nothing changed.");
+
+				return 0;
+			}
+		});
 
 		private static string Who(string? kind, Int64? userID) => userID == null ? kind ?? "unknown" : $"{kind}:user:{userID}";
 

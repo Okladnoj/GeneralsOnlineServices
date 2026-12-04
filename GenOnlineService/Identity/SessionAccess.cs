@@ -55,6 +55,11 @@ namespace GenOnlineService.Identity
 		// Until when the player is muted, from the last reload so a lobby update costs no query
 		public static DateTime? GetMute(Int64 userID) => s_muted.TryGetValue(userID, out DateTime until) && until > DateTime.UtcNow ? until : null;
 
+		// A mute always has an end, one without reads as the latest moment
+		public static DateTime MutedUntilOf(Sanction mute) => mute.ExpiresAt == null ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc) : DateTime.SpecifyKind(mute.ExpiresAt.Value, DateTimeKind.Utc);
+
+		internal static Dictionary<Int64, DateTime> MutesOf(IEnumerable<Sanction> mutes) => mutes.GroupBy(m => m.UserID).ToDictionary(g => g.Key, g => g.Select(MutedUntilOf).Max());
+
 		private static volatile HashSet<Int64> s_nameRequired = new();
 
 		public static bool MustChooseName(Int64 userID) => s_nameRequired.Contains(userID);
@@ -101,6 +106,18 @@ namespace GenOnlineService.Identity
 				.Where(u => u.State != UserStates.Active)
 				.ToDictionaryAsync(u => u.ID, u => u.State);
 
+			List<Sanction> bans = await Database.Moderation.ActiveSanctions(db, SanctionTypes.Ban, now).ToListAsync();
+
+			s_muted = MutesOf(await Database.Moderation.ActiveSanctions(db, SanctionTypes.Mute, now).ToListAsync());
+
+			Dictionary<Int64, PlayBan> banned = bans
+				.GroupBy(b => b.UserID)
+				.ToDictionary(g => g.Key, g =>
+				{
+					Sanction longest = g.OrderByDescending(b => b.ExpiresAt == null).ThenByDescending(b => b.ExpiresAt).First();
+					return new PlayBan(longest.Reason ?? String.Empty, longest.ExpiresAt);
+				});
+
 			HashSet<Int64> nameRequired = (await db.Users.AsNoTracking()
 				.Where(u => u.NameRequiredAt != null && u.State == UserStates.Active)
 				.Select(u => u.ID)
@@ -112,6 +129,7 @@ namespace GenOnlineService.Identity
 			bool bSeeded = s_seeded;
 
 			s_inactive = inactive;
+			s_banned = banned;
 			s_nameRequired = nameRequired;
 			s_seeded = true;
 
@@ -125,6 +143,20 @@ namespace GenOnlineService.Identity
 			{
 				s_log.LogInformation("User {UserId} became {State}: revoking every authorization", userID, inactive[userID]);
 				await RevokeInactiveUser(db, userID, inactive[userID]);
+			}
+
+			foreach ((Int64 userID, PlayBan ban) in banned.Where(b => !previousBanned.ContainsKey(b.Key)))
+			{
+				s_log.LogInformation("User {UserId} was banned: revoking game client authorizations", userID);
+				await SessionRevocation.RevokeUser(userID, true, "banned", ban);
+			}
+
+			// a name reset the API did not kick (the CLI runs apart from the service): a player still connected here is signed out now,
+			// so the next sign-in asks for the new name.
+			foreach (Int64 userID in nameRequired.Where(id => !previousNameRequired.Contains(id) && IsConnectedHere(id)))
+			{
+				s_log.LogInformation("User {UserId} must choose a new name: ending their sessions", userID);
+				await SessionRevocation.RevokeUser(userID, false, "name reset", notice: Names.PlayerNames.ResetNotice((await Database.Moderation.NameResetEntry(db, userID))?.Reason));
 			}
 		}
 
@@ -156,6 +188,47 @@ namespace GenOnlineService.Identity
 			{
 				return;
 			}
+
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					await using AppDbContext revokeDb = await dbFactory.CreateDbContextAsync();
+					foreach (string subject in subjects)
+					{
+						if (!Int64.TryParse(subject, out Int64 userID))
+						{
+							continue;
+						}
+
+						int revoked = await RevokeInactiveUser(revokeDb, userID, UserStates.Blocked);
+						if (revoked == 0)
+						{
+							continue;
+						}
+
+						revokeDb.AuditLog.Add(new AuditLogEntry
+						{
+							CreatedAt = DateTime.UtcNow,
+							ActorKind = AuditActorKinds.Cli,
+							Actor = "startup",
+							Action = "revoke_sessions",
+							TargetKind = AuditTargetKinds.User,
+							TargetID = userID,
+							Reason = "account blocked while the service was stopped",
+							Source = "startup_sweep",
+							Details = JsonSerializer.Serialize(new { authorizations = revoked })
+						});
+						await revokeDb.SaveChangesAsync();
+					}
+
+					s_log.LogInformation("Startup sweep revoked the sign-ins of {Count} blocked user(s)", subjects.Count);
+				}
+				catch (Exception ex)
+				{
+					s_log.LogError(ex, "Startup sweep of blocked users failed");
+				}
+			});
 		}
 	}
 

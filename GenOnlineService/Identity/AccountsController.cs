@@ -472,6 +472,10 @@ namespace GenOnlineService.Identity
 			{
 				return LocalRedirect($"/profile/two_factor_auth?{ReturnUrlField}={Uri.EscapeDataString(target)}");
 			}
+			if (await m_passwords.IsStaff(user.ID))
+			{
+				return DeadEnd(403, "TwoFactor.Title", "TwoFactor.StaffKeeps", "shield-alert", AccountPath, "Account.Back");
+			}
 
 			string token = (code ?? String.Empty).Replace(" ", String.Empty);
 			if (!await m_users.VerifyTwoFactorTokenAsync(user, m_users.Options.Tokens.AuthenticatorTokenProvider, token))
@@ -578,6 +582,45 @@ namespace GenOnlineService.Identity
 
 		private static string WelcomeUrl(string target) => $"{NameSuggestion.PagePath}?{ReturnUrlField}={Uri.EscapeDataString(target)}";
 
+		[HttpGet("~/users/sign_up/welcome")]
+		public async Task<IActionResult> WelcomePage([FromQuery(Name = ReturnUrlField)] string? returnUrl)
+		{
+			string target = SafeReturnUrl(returnUrl);
+			User? user = await CookieUser();
+			if (user == null)
+			{
+				return SignInFirst(target);
+			}
+			if (user.NameRequiredAt == null)
+			{
+				return LocalRedirect(target);
+			}
+			return await WelcomeForm(200, target, NameSuggestion.Read(HttpContext, user.ID), null, user);
+		}
+
+		private async Task<ContentResult> WelcomeForm(int status, string target, string? displayName, string? message, User user)
+		{
+			int nameTag = user.NameTag;
+			string? tag = nameTag > 0 ? "#" + Database.DisplayNames.FormatTag(nameTag) : null;
+			var body = new System.Text.StringBuilder(Message(await NameResetNotice(user.ID))).Append(Message(message));
+			body.Append(FormStart(NameSuggestion.PagePath, target));
+			body.Append(CultureInfo.InvariantCulture, $"<div class=\"gp-pane\">{PortalLook.Field("display_name", T("Field.PlayerName"), $"type=\"text\" name=\"display_name\" autocomplete=\"nickname\" minlength=\"{Realtime.RealtimeHub.NameMinLength}\" maxlength=\"{Realtime.RealtimeHub.NameMaxLength}\" required", displayName, suffix: tag, suffixLabel: tag == null ? null : T("Name.TagLabel", tag), hint: WebUtility.HtmlEncode((String.IsNullOrEmpty(displayName) || tag == null ? String.Empty : T("Name.Seen", displayName + tag) + " ") + T("Name.Range", Realtime.RealtimeHub.NameMinLength, Realtime.RealtimeHub.NameMaxLength)), large: true)}</div>");
+			body.Append(PortalLook.Actions(null, PortalLook.Submit(T("Continue"), large: true))).Append("</form>");
+			return Page(status, T("Welcome.Title"), body.ToString(), T("Welcome.Description"), step: 1);
+		}
+
+		// A player whose name staff reset learns why before choosing a new one, a new account has no reset to explain
+		private async Task<string?> NameResetNotice(Int64 userID)
+		{
+			await using AppDbContext db = await HttpContext.RequestServices.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+			AuditLogEntry? reset = await Database.Moderation.NameResetEntry(db, userID);
+			if (reset == null)
+			{
+				return null;
+			}
+			return String.IsNullOrEmpty(reset.Reason) ? T("Welcome.NameReset") : T("Welcome.NameResetReason", reset.Reason);
+		}
+
 		[HttpPost("~/users/sign_up/welcome")]
 		public async Task<IActionResult> Welcome([FromForm(Name = "display_name")] string? displayName, [FromForm(Name = ReturnUrlField)] string? returnUrl)
 		{
@@ -598,6 +641,10 @@ namespace GenOnlineService.Identity
 			}
 
 			Realtime.Result<Realtime.Empty> chosen = await m_names.ChooseAsync(user.ID, displayName);
+			if (!chosen.Ok)
+			{
+				return await WelcomeForm(400, target, displayName, NameMessage(chosen.Code), user);
+			}
 
 			NameSuggestion.Clear(HttpContext);
 			User? renamed = await m_users.FindByIdAsync(user.ID.ToString(CultureInfo.InvariantCulture));
@@ -758,6 +805,16 @@ namespace GenOnlineService.Identity
 				}
 
 				return LocalRedirect(ConfirmationPendingUrl(AuthorizeAgain()));
+			}
+
+			if (await m_passwords.MustSetUpTwoFactor(user))
+			{
+				if (request.HasPromptValue(PromptValues.None))
+				{
+					return Forbid(Error(Errors.InteractionRequired, "Two-factor sign-in must be set up first."), OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);
+				}
+
+				return LocalRedirect($"/profile/two_factor_auth?{ReturnUrlField}={Uri.EscapeDataString(AuthorizeAgain())}");
 			}
 
 			if (user.NameRequiredAt != null)
